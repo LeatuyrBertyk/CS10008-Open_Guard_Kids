@@ -4,22 +4,24 @@
     python -m agent.service install
     python -m agent.service start
 
-Service chạy nền, có quyền cao (LocalSystem), chịu trách nhiệm:
-- Heartbeat mỗi 60s
+Service chạy nền với quyền LocalSystem, chịu trách nhiệm:
+- Heartbeat mỗi 60s + WebSocket realtime
 - Chặn ứng dụng
 - DNS proxy
 - Screen time counter
 - Lưu event vào local cache
+- NT1: thông báo khi khởi động
 
 Tray UI là process RIÊNG, chạy dưới quyền user.
-Hai bên giao tiếp qua LocalServer.
+Hai bên giao tiếp qua LocalServer (HTTP 127.0.0.1 có token).
 """
 
 import sys
 import time
+import threading
 import logging
 from pathlib import Path
-from datetime import datetime
+from typing import Optional
 
 # Đảm bảo project root trong sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -67,7 +69,7 @@ class AgentCore:
             on_block_attempt=self._on_app_blocked,
         )
 
-        # DNS proxy - optional (cần dnslib)
+        # DNS proxy - optional
         self.dns_proxy = None
         try:
             from agent.dns_proxy import DNSProxy
@@ -77,6 +79,21 @@ class AgentCore:
             )
         except ImportError:
             self.logger.warning("DNS proxy không khả dụng (thiếu dnslib)")
+
+        # WebSocket client (yêu cầu 2.1: nhận lệnh realtime)
+        self.ws_client = None
+        self._ws_thread = None
+        self._ws_stop = threading.Event()
+        try:
+            from agent.ws_client import AgentWebSocketClient
+            self.ws_client = AgentWebSocketClient(
+                on_lock_now=self._on_force_lock,
+                on_unlock=self._on_unlock,
+                on_policy_update=self._on_policy_update,
+                on_notify=self._on_notify_received,
+            )
+        except Exception as e:
+            self.logger.warning(f"WebSocket client không khả dụng: {e}")
 
         # Local server (cho Tray UI)
         self.local_server = LocalServer(
@@ -107,11 +124,20 @@ class AgentCore:
             except Exception as e:
                 self.logger.warning(f"DNS proxy không khởi động được: {e}")
         self.local_server.start()
+
+        # Khởi động WebSocket client (realtime push từ server)
+        if self.ws_client:
+            self._start_ws_loop()
+
+        # NT1: Thông báo cho con biết agent đang chạy
+        self._notify_startup()
+
         self.logger.info("Agent started")
 
     def stop(self):
-        """Dừng tất cả module (gọi trước khi thoát)."""
+        """Dừng tất cả module."""
         self.logger.info("Agent stopping...")
+        self._ws_stop.set()
         try:
             self.events.flush_now()
         except Exception:
@@ -126,10 +152,55 @@ class AgentCore:
         self.logger.info("Agent stopped")
 
     # ==========================================
+    # WebSocket loop
+    # ==========================================
+    def _start_ws_loop(self):
+        """Chạy WebSocket client trong thread riêng, tự kết nối lại khi mất."""
+        def loop():
+            import asyncio
+            asyncio.run(self._ws_main())
+
+        self._ws_thread = threading.Thread(target=loop, daemon=True, name="ws-client")
+        self._ws_thread.start()
+
+    async def _ws_main(self):
+        """Vòng lặp chính: kết nối lại liên tục nếu rớt."""
+        import asyncio
+        while not self._ws_stop.is_set():
+            try:
+                device_id = self.cache.get_state("device_id")
+                if device_id:
+                    await self.ws_client.connect_and_listen(device_id)
+            except Exception as e:
+                self.logger.warning(f"WS client lỗi: {e}. Thử lại sau 30s")
+            # Chờ rồi thử lại
+            for _ in range(30):
+                if self._ws_stop.is_set():
+                    return
+                await asyncio.sleep(1)
+
+    # ==========================================
+    # NT1: Thông báo khi khởi động
+    # ==========================================
+    def _notify_startup(self):
+        """NT1: thông báo cho con biết agent đang chạy.
+
+        Cách làm: ghi 1 message vào local_server, Tray UI sẽ poll/đọc và
+        hiển thị balloon notification khi user mở máy.
+        """
+        try:
+            from datetime import datetime
+            self.cache.set_state("startup_notified_at", datetime.utcnow().isoformat())
+            self.logger.info("NT1: Đã ghi nhận thời điểm khởi động. "
+                             "Tray UI sẽ hiển thị thông báo khi user mở máy.")
+        except Exception as e:
+            self.logger.warning(f"Không ghi được startup notification: {e}")
+
+    # ==========================================
     # Callback
     # ==========================================
     def _on_policy_update(self, policy: dict):
-        """Khi nhận policy mới từ server."""
+        """Khi nhận policy mới từ server (qua heartbeat HOẶC WebSocket)."""
         self._apply_policy(policy)
 
     def _on_force_lock(self):
@@ -139,6 +210,34 @@ class AgentCore:
         self.app_controller.set_locked(True)
         if self.dns_proxy:
             self.dns_proxy.set_locked(True)
+        # Ghi event để dashboard thấy
+        try:
+            self.events.queue_event(
+                event_type="force_locked",
+                app_name="",
+                duration_seconds=0,
+            )
+        except Exception:
+            pass
+
+    def _on_unlock(self):
+        """Server mở khóa máy."""
+        self.logger.info("Server mở khóa máy")
+        self.cache.set_state("is_locked", False)
+        self.app_controller.set_locked(False)
+        if self.dns_proxy:
+            self.dns_proxy.set_locked(False)
+
+    def _on_notify_received(self, title: str, message: str):
+        """NT1: Nhận notification từ server (qua WS), lưu để Tray UI hiển thị."""
+        from datetime import datetime
+        self.cache.set_state("last_notification", {
+            "title": title,
+            "message": message,
+            "timestamp": datetime.utcnow().isoformat(),
+            "read": False,
+        })
+        self.logger.info(f"NT1: Nhận notification: {title}")
 
     def _on_lock_exceeded(self):
         """Vượt giới hạn thời gian → tự khóa."""
@@ -149,11 +248,11 @@ class AgentCore:
             self.dns_proxy.set_locked(True)
 
     def _on_app_blocked(self, app_name: str):
-        """App bị chặn."""
+        """App bị chặn (NT4: đã ghi event)."""
         self.logger.info(f"App blocked: {app_name}")
 
     def _on_web_blocked(self, domain: str):
-        """Web bị chặn."""
+        """Web bị chặn (NT4: đã ghi event)."""
         self.logger.info(f"Web blocked: {domain}")
 
     def _apply_policy(self, policy: dict):
@@ -173,10 +272,13 @@ class AgentCore:
 
     def _get_status(self) -> dict:
         """Trả về trạng thái hiện tại cho Tray UI."""
+        policy = self.cache.get_state("current_policy", {})
         return {
-            "current_policy": self.cache.get_state("current_policy", {}),
-            "max_minutes_per_day": self.cache.get_state("current_policy", {}).get("max_minutes_per_day", 0),
+            "current_policy": policy,
+            "max_minutes_per_day": policy.get("max_minutes_per_day", 0),
             "is_locked": self.cache.get_state("is_locked", False),
+            "startup_notified_at": self.cache.get_state("startup_notified_at"),
+            "last_notification": self.cache.get_state("last_notification"),
         }
 
     def _handle_extra_time_request(self, body: dict):
@@ -208,7 +310,7 @@ class AgentCore:
 # Windows Service wrapper (pywin32)
 # ==========================================
 def run_as_service():
-    """Chạy Agent như một Windows Service."""
+    """Chạy Agent như một Windows Service chạy LocalSystem."""
     try:
         import win32serviceutil
         import win32service
@@ -219,11 +321,17 @@ def run_as_service():
         sys.exit(1)
 
     class OGKAgentService(win32serviceutil.ServiceFramework):
-        """Windows Service thực sự."""
+        """Windows Service thực sự.
+
+        Chạy với quyền LocalSystem (yêu cầu 2.2: 'Chạy dưới LocalSystem').
+        pywin32 mặc định chạy với LocalSystem khi không chỉ định account.
+        Service Recovery được set qua scripts/install_service.bat.
+        """
 
         _svc_name_ = "OGKAgent"
         _svc_display_name_ = "OGK Parental Control Agent"
-        _svc_description_ = "Giám sát và quản lý việc sử dụng máy tính của trẻ em"
+        _svc_description_ = "Giám sát và hỗ trợ việc sử dụng máy tính của trẻ em - chạy LocalSystem"
+        # pywin32 mặc định dùng LocalSystem nếu không set _svc_account_name_
 
         def __init__(self, args):
             win32serviceutil.ServiceFramework.__init__(self, args)
@@ -243,6 +351,9 @@ def run_as_service():
                 servicemanager.EVENTLOG_INFORMATION_TYPE,
                 servicemanager.PYS_SERVICE_STARTED,
                 (self._svc_name_, ""),
+            )
+            servicemanager.LogInfoMsg(
+                "OGK Agent đang khởi động... Bố mẹ đang hỗ trợ bạn dùng máy an toàn."
             )
             try:
                 self.core = AgentCore()

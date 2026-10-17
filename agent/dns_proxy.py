@@ -114,6 +114,8 @@ class FilteringResolver(BaseResolver if BaseResolver else object):
         # Tìm câu trả lời
         if self._is_blocked(qname):
             logger.info(f"BLOCKED: {qname}")
+            # NT4: ghi notification kèm lý do, để Tray UI hiển thị balloon cho con
+            self._record_block_notification(qname)
             # Trả về 0.0.0.0 để trình duyệt báo "không truy cập được"
             reply.add_answer(RR(request.q.qname, QTYPE.A, rdata=A("0.0.0.0"), ttl=60))
             self.event_queue.record_web_blocked(qname)
@@ -129,6 +131,47 @@ class FilteringResolver(BaseResolver if BaseResolver else object):
                 return upstream_reply
             # Nếu upstream lỗi, trả về empty reply
         return reply
+
+    def _record_block_notification(self, domain: str):
+        """NT4: Ghi notification (kèm lý do) để Tray UI đọc và hiển thị."""
+        try:
+            from datetime import datetime
+            import json
+            from pathlib import Path
+            from agent.config import load_config
+
+            config = load_config()
+            cache_dir = Path(config.get("cache_dir", "data"))
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            notif_file = cache_dir / "block_notifications.jsonl"
+
+            # NT4: lý do cụ thể
+            if self._is_locked:
+                reason = "Máy đang bị khóa - không truy cập web"
+            else:
+                reason = f"Trang web nằm trong danh sách bố mẹ chặn: {domain}"
+
+            entry = {
+                "type": "web_blocked",
+                "app_name": domain,
+                "reason": reason,
+                "timestamp": datetime.utcnow().isoformat(),
+                "read": False,
+            }
+            with open(notif_file, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            # Giữ tối đa 100 dòng
+            try:
+                lines = notif_file.read_text(encoding="utf-8").strip().split("\n")
+                if len(lines) > 100:
+                    notif_file.write_text(
+                        "\n".join(lines[-100:]) + "\n",
+                        encoding="utf-8",
+                    )
+            except Exception:
+                pass
+        except Exception as e:
+            logger.debug(f"Không ghi được block notification: {e}")
 
     def _query_upstream(self, request):
         """Hỏi DNS upstream (8.8.8.8) và trả về kết quả."""

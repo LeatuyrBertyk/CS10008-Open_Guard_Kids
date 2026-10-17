@@ -128,13 +128,29 @@ class AppController:
         return name in self._blocked_apps
 
     def _block_process(self, proc, name: str):
-        """Kết thúc 1 process vi phạm."""
+        """Kết thúc 1 process vi phạm (NT4: thông báo lý do trước khi kill)."""
         try:
             logger.info(f"Killing process: {name} (pid={proc.pid})")
-            # Ghi sự kiện
-            self.event_queue.record_app_blocked(name)
 
-            # Thông báo cho Tray UI
+            # NT4: Xác định lý do chặn để giải thích cho con
+            if self._is_locked:
+                reason = "Máy đang bị khóa (hết giờ/giờ đi ngủ)"
+            else:
+                reason = f"Ứng dụng nằm trong danh sách bố mẹ cấm: {name}"
+
+            # Ghi sự kiện (kèm lý do)
+            self.event_queue.record_app_blocked(name, reason=reason)
+
+            # NT4: Ghi notification để Tray UI hiển thị balloon cho con
+            from agent.local_cache import LocalCache
+            try:
+                # Dùng chung cache với service - dùng module-level cache
+                # Lưu notification vào file mà Tray UI poll được
+                self._write_block_notification(name, reason)
+            except Exception as e:
+                logger.debug(f"Không ghi được block notification: {e}")
+
+            # Thông báo cho Tray UI qua callback
             if self.on_block_attempt:
                 try:
                     self.on_block_attempt(name)
@@ -146,9 +162,45 @@ class AppController:
             try:
                 proc.wait(timeout=APP_KILL_GRACE_PERIOD)
             except psutil.TimeoutExpired:
-                # Nếu process không chịu thoát, kill cứng
                 proc.kill()
         except psutil.NoSuchProcess:
             pass
         except Exception as e:
             logger.error(f"Không thể kill {name}: {e}")
+
+    def _write_block_notification(self, app_name: str, reason: str):
+        """NT4: Ghi notification vào file cache để Tray UI đọc và hiển thị."""
+        from datetime import datetime
+        import json
+        from pathlib import Path
+
+        # File này nằm cùng thư mục với local_cache
+        try:
+            from agent.config import load_config
+            config = load_config()
+            cache_dir = Path(config.get("cache_dir", "data"))
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            notif_file = cache_dir / "block_notifications.jsonl"
+
+            entry = {
+                "type": "app_blocked",
+                "app_name": app_name,
+                "reason": reason,
+                "timestamp": datetime.utcnow().isoformat(),
+                "read": False,
+            }
+            with open(notif_file, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+            # Giữ tối đa 100 dòng
+            try:
+                lines = notif_file.read_text(encoding="utf-8").strip().split("\n")
+                if len(lines) > 100:
+                    notif_file.write_text(
+                        "\n".join(lines[-100:]) + "\n",
+                        encoding="utf-8",
+                    )
+            except Exception:
+                pass
+        except Exception as e:
+            logger.debug(f"Lỗi ghi block notification: {e}")

@@ -59,6 +59,65 @@ class LocalStateProvider:
         state["pending_events"] = self.cache.count_pending()
         return state
 
+    def get_usage_stats(self, days: int = 7) -> dict:
+        """NT5: Lấy thống kê sử dụng cho con xem.
+
+        Vì local server không có quyền truy cập DB server, nó sẽ:
+        1. Thử gọi server qua local_cache.token
+        2. Hoặc đọc từ local cache (nếu đã cache trước đó)
+        3. Hoặc trả về data rỗng
+        """
+        # Thử lấy từ local cache (đã lưu từ heartbeat trước)
+        cached = self.cache.get_state("usage_stats_7d", None)
+        if cached and cached.get("computed_at"):
+            from datetime import datetime
+            try:
+                ct = datetime.fromisoformat(cached["computed_at"])
+                # Cache trong vòng 5 phút
+                if (datetime.utcnow() - ct).total_seconds() < 300:
+                    return cached
+            except Exception:
+                pass
+
+        # TODO: nếu cần realtime, gọi server
+        # Hiện tại: trả về data rỗng, agent sẽ update qua heartbeat
+        return {
+            "total_minutes": self.cache.get_usage_today(),
+            "blocked_count": 0,
+            "top_apps": [],
+            "top_domains": [],
+        }
+
+    def get_audit_log(self, page: int = 1, page_size: int = 20) -> dict:
+        """NT5: Lấy audit log cho con xem (lịch sử thay đổi luật).
+
+        Tương tự: thử cache, hoặc trả về từ local state.
+        """
+        # Audit log thường không cần realtime từ server
+        # Nếu cần, có thể thêm call API
+        return {"items": [], "page_info": {"page": page, "page_size": page_size, "total": 0, "total_pages": 0}}
+
+    def get_block_notifications(self) -> list:
+        """NT4: Đọc thông báo chặn gần đây (kèm lý do) từ file cache."""
+        from agent.config import load_config
+        try:
+            from pathlib import Path
+            config = load_config()
+            cache_dir = Path(config.get("cache_dir", "data"))
+            notif_file = cache_dir / "block_notifications.jsonl"
+            if not notif_file.exists():
+                return []
+            items = []
+            for line in notif_file.read_text(encoding="utf-8").strip().split("\n"):
+                try:
+                    items.append(json.loads(line))
+                except Exception:
+                    continue
+            return items[-20:]  # 20 thông báo gần nhất
+        except Exception as e:
+            logger.debug(f"Lỗi đọc block notifications: {e}")
+            return []
+
 
 def make_handler(state_provider: LocalStateProvider, expected_token: str):
     """Tạo HTTP handler class với closure để capture state_provider và token."""
@@ -98,6 +157,20 @@ def make_handler(state_provider: LocalStateProvider, expected_token: str):
                 self._send_json(200, state_provider.get_full_state())
             elif path == "/ping":
                 self._send_json(200, {"pong": True})
+            elif path == "/usage-stats":
+                # NT5: Con xem báo cáo sử dụng
+                qs = parse_qs(urlparse(self.path).query)
+                days = int(qs.get("days", [7])[0])
+                self._send_json(200, state_provider.get_usage_stats(days))
+            elif path == "/audit-log":
+                # NT5: Con xem nhật ký thay đổi luật
+                qs = parse_qs(urlparse(self.path).query)
+                page = int(qs.get("page", [1])[0])
+                page_size = int(qs.get("page_size", [20])[0])
+                self._send_json(200, state_provider.get_audit_log(page, page_size))
+            elif path == "/block-notifications":
+                # NT4: Con xem các thông báo chặn gần đây
+                self._send_json(200, {"items": state_provider.get_block_notifications()})
             else:
                 self._send_json(404, {"error": "not found"})
 

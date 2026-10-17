@@ -53,9 +53,25 @@ OGK Parental Control có đặc thù là phần mềm giám sát - vốn dễ b�
 - Database lớn sẽ chậm
 - **Cải tiến**: dùng HMAC thay vì bcrypt, hoặc index theo prefix
 
-### H2. Không có rate limiting
-- Ai đó biết JWT có thể spam API
-- **Cải tiến**: thêm `slowapi` rate limit
+### H2. ✅ Rate limiting - ĐÃ TRIỂN KHAI
+- ✅ Tích hợp `slowapi` (v0.1.9) vào FastAPI app
+- ✅ Login: tối đa 5 lần/phút (chống brute-force)
+- ✅ Heartbeat: tối đa 2 lần/phút
+- ✅ Enroll: tối đa 3 lần/giờ
+- ✅ Events: tối đa 30 lần/phút
+- ✅ Requests: tối đa 10 lần/phút
+- ✅ Mặc định: 100 lần/phút cho mọi endpoint
+- ✅ Trả HTTP 429 + `Retry-After: 60` khi vượt giới hạn
+
+### H3. ✅ HTTPS/TLS - ĐÃ TRIỂN KHAI
+- ✅ Tự tạo chứng chỉ self-signed qua `scripts/gen_cert.bat` (openssl)
+- ✅ Bật HTTPS bằng `OGK_USE_HTTPS=true`
+- ✅ Bắt buộc TLS 1.2+ qua `ssl_minimum_version=ssl.TLSVersion.TLSv1_2`
+- ✅ Hạn chế cipher yếu
+
+### H4. ✅ Phân trang - ĐÃ TRIỂN KHAI
+- ✅ Tất cả endpoint list có `page` + `page_size` (1-100)
+- ✅ Trả về `PageResponse[T]` với `items` + `page_info` (page, page_size, total, total_pages, has_next, has_prev)
 
 ### H3. Không có 2FA
 - Chỉ cần username + password

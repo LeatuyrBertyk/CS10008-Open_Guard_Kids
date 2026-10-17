@@ -65,9 +65,21 @@ Xem chi tiết trong `server/db/models.py`. Có 7 bảng:
 
 | NT | Cách hiện thực |
 |---|---|
-| NT1: Con biết | Biểu tượng khay + thông báo |
-| NT2: Tối thiểu | Chỉ lưu metadata, không lưu nội dung |
-| NT3: Con có tiếng nói | API `/api/requests` |
-| NT4: Giải thích được | Tray UI hiện lý do chặn |
-| NT5: Minh bạch 2 chiều | Dashboard + audit_log |
-| NT6: An toàn | `shared/allowlist.py` |
+| NT1: Con biết | Biểu tượng khay + thông báo khởi động (`_show_startup_notification`) |
+| NT2: Tối thiểu | Chỉ lưu metadata (event_type, app_name, domain, duration_seconds, timestamp) |
+| NT3: Con có tiếng nói | API `/api/requests` + nút "Xin thêm giờ" / "Bị chặn nhầm?" |
+| NT4: Giải thích được | `block_notifications.jsonl` ghi lý do (`shared/allowlist.py` + `app_controller.py` + `dns_proxy.py`) |
+| NT5: Minh bạch 2 chiều | Dashboard + audit_log + endpoint `/api/agent/audit-log` + tab "Báo cáo của con" + tab "Lịch sử" trong Tray UI |
+| NT6: An toàn | `shared/allowlist.py` với 111.vn, .gov.vn, .edu.vn, who.int, process whitelist |
+
+## Tính năng kỹ thuật bổ sung (theo yêu cầu 2.2)
+
+| Tính năng | Mô tả | File |
+|---|---|---|
+| **TLS 1.2+** | Bắt buộc khi HTTPS | `server/main.py:ssl_minimum_version` |
+| **WebSocket realtime** | `/ws/agent/{device_id}` đẩy lệnh `lock_now`, `policy_update`, `notify` | `server/main.py`, `server/services/ws_manager.py`, `agent/ws_client.py` |
+| **Rate Limiting** | `slowapi`: 5/min login, 2/min heartbeat, 3/h enroll, 30/min events | `server/rate_limiter.py` |
+| **Phân trang** | `PageResponse[T]` với page, page_size, total, total_pages | `shared/schemas.py` |
+| **Service Recovery** | Tự restart sau 5s/10s/30s khi crash | `scripts/install_service.bat:sc failure` |
+| **Audit log cho con** | Endpoint `/api/agent/audit-log` + `/api/agent/usage-stats` | `server/routers/audit.py` |
+| **Remote lock/unlock** | Phụ huynh khóa từ xa qua WebSocket | `server/routers/devices.py` |

@@ -1,14 +1,23 @@
-"""Router xử lý yêu cầu từ con: 'xin thêm giờ' / 'bị chặn nhầm'."""
+"""Router xử lý yêu cầu từ con: 'xin thêm giờ' / 'bị chặn nhầm'.
+
+Tích hợp rate limiting và phân trang.
+"""
 
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from sqlalchemy.orm import Session
 
 from server.db.session import get_db
 from server.db.models import Device, Child, Request as RequestModel, User
 from server.services import policy_service
 from server.services.audit_service import log_action
+from server.services.ws_manager import send_notify
 from server.auth import get_current_user, get_client_ip
+from server.rate_limiter import limiter
+from shared.constants import (
+    RATE_LIMIT_REQUESTS, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
+)
+from shared.schemas import PageInfo, PageResponse
 
 # 2 router: agent tạo request, parent xem/respond
 agent_router = APIRouter(prefix="/api/requests", tags=["requests-agent"])
@@ -19,22 +28,14 @@ parent_router = APIRouter(prefix="/api/requests", tags=["requests-parent"])
 # Agent tạo request (cần device token)
 # ==========================================
 @agent_router.post("")
-def create_request(
-    payload: dict,
+@limiter.limit(RATE_LIMIT_REQUESTS)
+async def create_request(
     request: Request,
+    payload: dict,
     db: Session = Depends(get_db),
     device: Device = Depends(__import__("server.routers.devices", fromlist=["require_device"]).require_device),
 ):
-    """Con tạo yêu cầu: xin thêm giờ hoặc báo chặn nhầm.
-
-    Payload:
-    {
-        "request_type": "extra_time" | "report_false_block",
-        "reason": "Con cần hoàn thành bài tập",
-        "extra_minutes": 30,
-        "context": {"blocked_domain": "facebook.com"} (optional)
-    }
-    """
+    """Con tạo yêu cầu: xin thêm giờ hoặc báo chặn nhầm."""
     request_type = payload.get("request_type", "")
     if request_type not in ("extra_time", "report_false_block"):
         raise HTTPException(status_code=400, detail="request_type không hợp lệ")
@@ -67,35 +68,47 @@ def create_request(
 
 
 # ==========================================
-# Phụ huynh xem và phản hồi
+# Phụ huynh xem và phản hồi (có phân trang)
 # ==========================================
 @parent_router.get("")
 def list_requests(
     status: str = "pending",
+    page: int = Query(1, ge=1),
+    page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Phụ huynh xem danh sách yêu cầu (mặc định là pending)."""
-    # Lấy tất cả children của parent
+    """Phụ huynh xem danh sách yêu cầu (phân trang)."""
     children = db.query(Child).filter(Child.parent_id == current_user.id).all()
     child_ids = [c.id for c in children]
     devices = db.query(Device).filter(Device.child_id.in_(child_ids)).all() if child_ids else []
     device_ids = [d.id for d in devices]
 
     if not device_ids:
-        return []
+        return PageResponse(items=[], page_info=PageInfo(
+            page=page, page_size=page_size, total=0, total_pages=0,
+            has_next=False, has_prev=False,
+        ))
 
     query = db.query(RequestModel).filter(RequestModel.device_id.in_(device_ids))
     if status != "all":
         query = query.filter(RequestModel.status == status)
 
-    requests = query.order_by(RequestModel.created_at.desc()).limit(200).all()
+    total = query.count()
+    requests = (
+        query
+        .order_by(RequestModel.created_at.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+    total_pages = (total + page_size - 1) // page_size
 
-    result = []
+    items = []
     for r in requests:
         device = db.query(Device).filter(Device.id == r.device_id).first()
         child = db.query(Child).filter(Child.id == device.child_id).first() if device else None
-        result.append({
+        items.append({
             "id": r.id,
             "request_type": r.request_type,
             "reason": r.reason,
@@ -109,31 +122,28 @@ def list_requests(
             "child_name": child.name if child else "?",
             "context": r.context,
         })
-    return result
+    return PageResponse(
+        items=items,
+        page_info=PageInfo(
+            page=page, page_size=page_size, total=total, total_pages=total_pages,
+            has_next=page < total_pages, has_prev=page > 1,
+        ),
+    )
 
 
 @parent_router.post("/{request_id}/respond")
-def respond_request(
+async def respond_request(
     request_id: int,
     payload: dict,
     request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Phụ huynh phản hồi yêu cầu.
-
-    Payload:
-    {
-        "approved": true,
-        "response_message": "Đồng ý, con cố gắng nhé",
-        "grant_minutes": 30
-    }
-    """
+    """Phụ huynh phản hồi yêu cầu + đẩy notification realtime qua WebSocket."""
     req = db.query(RequestModel).filter(RequestModel.id == request_id).first()
     if not req:
         raise HTTPException(status_code=404, detail="Không tìm thấy yêu cầu")
 
-    # Check quyền
     device = db.query(Device).filter(Device.id == req.device_id).first()
     child = db.query(Child).filter(Child.id == device.child_id).first() if device else None
     if not child or (child.parent_id != current_user.id and current_user.role != "admin"):
@@ -157,7 +167,6 @@ def respond_request(
 
     db.commit()
 
-    # Nếu là xin thêm giờ và approved, cộng thêm giờ vào policy
     if approved and grant > 0 and req.request_type == "extra_time" and device:
         policy = policy_service.get_policy_by_device(db, device.id)
         if policy:
@@ -165,7 +174,6 @@ def respond_request(
             policy.updated_at = datetime.utcnow()
             db.commit()
 
-    # Log
     log_action(
         db,
         username=current_user.username,
@@ -175,6 +183,14 @@ def respond_request(
         ip_address=get_client_ip(request),
         user_id=current_user.id,
     )
+
+    # NT1: Đẩy notification realtime tới con qua WebSocket
+    if device:
+        title = "Phụ huynh đã phản hồi" if approved else "Phụ huynh từ chối"
+        msg = f"{response_msg}"
+        if approved and grant > 0:
+            msg += f" (+{grant} phút)"
+        await send_notify(device.id, title, msg)
 
     return {
         "id": req.id,

@@ -106,6 +106,26 @@ class HeartbeatThread:
             if self.on_force_lock:
                 self.on_force_lock()
 
+        # NT5: Mỗi heartbeat cũng lấy usage_stats cho con xem
+        try:
+            stats = self.client.get_usage_stats(days=7)
+            if stats and "error" not in stats:
+                from datetime import datetime
+                stats["computed_at"] = datetime.utcnow().isoformat()
+                self.cache.set_state("usage_stats_7d", stats)
+        except Exception as e:
+            logger.debug(f"Không lấy được usage stats: {e}")
+
+        # NT5: Lấy audit log mới nhất
+        try:
+            audit = self.client.get_audit_log(page=1, page_size=20)
+            if audit and "error" not in audit:
+                from datetime import datetime
+                audit["computed_at"] = datetime.utcnow().isoformat()
+                self.cache.set_state("audit_log_cache", audit)
+        except Exception as e:
+            logger.debug(f"Không lấy được audit log: {e}")
+
     def send_once_sync(self):
         """Gửi heartbeat 1 lần (không qua thread) - dùng khi cần test."""
         self._send_once()

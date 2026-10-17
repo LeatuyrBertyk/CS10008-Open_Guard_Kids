@@ -1,4 +1,9 @@
-"""Router quản lý Policy (luật) - phụ huynh cập nhật luật cho từng thiết bị."""
+"""Router quản lý Policy (luật) - phụ huynh cập nhật luật cho từng thiết bị.
+
+Tích hợp:
+- Rate limiting
+- WebSocket push (policy_update realtime)
+"""
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
@@ -7,7 +12,10 @@ from server.db.session import get_db
 from server.db.models import Device, Child, User
 from server.services import policy_service
 from server.services.audit_service import log_action
+from server.services.ws_manager import send_policy_update, send_notify
 from server.auth import get_current_user, get_client_ip
+from server.rate_limiter import limiter
+from shared.constants import RATE_LIMIT_EVENTS  # dùng 30/min cho mọi update
 
 router = APIRouter(prefix="/api/policies", tags=["policies"])
 
@@ -24,23 +32,15 @@ def _check_permission(db: Session, device_id: int, current_user: User) -> Device
 
 
 @router.put("/{device_id}")
-def update_policy(
+@limiter.limit(RATE_LIMIT_EVENTS)
+async def update_policy(
+    request: Request,
     device_id: int,
     payload: dict,
-    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Cập nhật policy cho 1 thiết bị.
-
-    Payload có thể chứa bất kỳ trường nào (chỉ update trường có trong payload):
-    - max_minutes_per_day
-    - blocked_apps (list)
-    - blocked_domains (list)
-    - allowed_domains (list)
-    - schedule (dict)
-    - bedtime_start, bedtime_end
-    """
+    """Cập nhật policy cho 1 thiết bị + đẩy policy_update qua WebSocket realtime."""
     device = _check_permission(db, device_id, current_user)
 
     policy = policy_service.update_policy(
@@ -59,7 +59,7 @@ def update_policy(
     if not policy:
         raise HTTPException(status_code=404, detail="Chưa có policy")
 
-    # Log
+    # Log (NT5: con xem được lịch sử thay đổi)
     log_action(
         db,
         username=current_user.username,
@@ -70,4 +70,17 @@ def update_policy(
         user_id=current_user.id,
     )
 
-    return policy_service.policy_to_dict(policy)
+    policy_dict = policy_service.policy_to_dict(policy)
+
+    # Đẩy policy mới qua WebSocket realtime (không cần đợi heartbeat 60s)
+    sent = await send_policy_update(device_id, policy_dict)
+
+    # Thông báo cho con biết luật đã đổi
+    if sent > 0:
+        await send_notify(
+            device_id,
+            "Bố mẹ đã cập nhật luật mới",
+            "Mở bảng thông tin để xem chi tiết.",
+        )
+
+    return {**policy_dict, "realtime_sent": sent > 0}

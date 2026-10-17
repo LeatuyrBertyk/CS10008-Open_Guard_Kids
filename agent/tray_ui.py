@@ -11,6 +11,7 @@ Cửa sổ chi tiết cho con thấy:
 - Nút "Xin thêm giờ"
 - Nút "Con nghĩ trang này bị chặn nhầm"
 - Thông tin minh bạch (bố mẹ đặt luật này, lúc nào)
+- NT5: Báo cáo sử dụng (top app, top web) + lịch sử thay đổi luật
 """
 
 import threading
@@ -103,7 +104,7 @@ class InfoWindow:
 
         self.root = tk.Tk()
         self.root.title("OGK - Phụ huynh đang hỗ trợ bạn")
-        self.root.geometry("500x500")
+        self.root.geometry("560x560")
         self.root.resizable(False, False)
 
         # Cố gắng đặt icon
@@ -113,61 +114,165 @@ class InfoWindow:
             pass
 
         # Header
-        header = tk.Frame(self.root, bg="#2c7be5", height=80)
+        header = tk.Frame(self.root, bg="#2c7be5", height=70)
         header.pack(fill="x")
         header.pack_propagate(False)
         tk.Label(
             header, text="🛡️ OGK Parental Control",
-            font=("Arial", 18, "bold"), bg="#2c7be5", fg="white"
-        ).pack(pady=10)
+            font=("Arial", 16, "bold"), bg="#2c7be5", fg="white"
+        ).pack(pady=8)
         tk.Label(
             header, text="Bố mẹ đang hỗ trợ bạn dùng máy an toàn",
             font=("Arial", 10), bg="#2c7be5", fg="white"
         ).pack()
 
-        # Body
-        body = tk.Frame(self.root, padx=20, pady=20)
-        body.pack(fill="both", expand=True)
+        # Tab container (NT5: báo cáo + lịch sử)
+        self.notebook = tk.ttk.Notebook(self.root) if hasattr(tk, 'ttk') else None
+        # Tkinter mặc định không có ttk trên mọi platform, dùng 3 frame giả lập
+        self.tab_frame = tk.Frame(self.root)
+        self.tab_frame.pack(fill="both", expand=True)
 
-        # Thời gian
+        # Tab buttons
+        tab_btns = tk.Frame(self.tab_frame)
+        tab_btns.pack(fill="x")
+        self.current_tab = tk.StringVar(value="current")
+        for text, value in [("⏱️ Hiện tại", "current"), ("📊 Báo cáo của con", "report"), ("📋 Lịch sử", "history")]:
+            rb = tk.Radiobutton(
+                tab_btns, text=text, variable=self.current_tab, value=value,
+                command=self._switch_tab, indicatoron=0,
+                font=("Arial", 10, "bold"), padx=10, pady=5,
+            )
+            rb.pack(side="left", padx=2, pady=4)
+
+        # Body frame
+        self.body = tk.Frame(self.tab_frame, padx=15, pady=10)
+        self.body.pack(fill="both", expand=True)
+
+        # === Tab 1: Hiện tại ===
+        self.tab_current = tk.Frame(self.body)
         self.time_label = tk.Label(
-            body, text="⏱️ Đang tải...", font=("Arial", 14)
+            self.tab_current, text="⏱️ Đang tải...", font=("Arial", 14)
         )
         self.time_label.pack(pady=10)
-
-        # Trạng thái
-        self.status_label = tk.Label(body, text="", font=("Arial", 11), fg="#666")
+        self.status_label = tk.Label(self.tab_current, text="", font=("Arial", 11), fg="#666")
         self.status_label.pack(pady=5)
-
-        # Policy info
-        self.policy_text = tk.Text(body, height=8, font=("Consolas", 10), state="disabled")
+        self.policy_text = tk.Text(self.tab_current, height=8, font=("Consolas", 10), state="disabled")
         self.policy_text.pack(fill="x", pady=10)
+        # Block notifications gần đây (NT4)
+        self.block_notif_label = tk.Label(
+            self.tab_current, text="", font=("Arial", 9), fg="#c0392b", wraplength=520, justify="left"
+        )
+        self.block_notif_label.pack(pady=5, fill="x")
+
+        # === Tab 2: Báo cáo (NT5) ===
+        self.tab_report = tk.Frame(self.body)
+        self.report_text = tk.Text(self.tab_report, font=("Consolas", 10), state="disabled")
+        self.report_text.pack(fill="both", expand=True)
+
+        # === Tab 3: Lịch sử thay đổi luật (NT5) ===
+        self.tab_history = tk.Frame(self.body)
+        self.history_text = tk.Text(self.tab_history, font=("Consolas", 10), state="disabled")
+        self.history_text.pack(fill="both", expand=True)
+
+        self._switch_tab()  # hiển thị tab mặc định
 
         # Buttons
-        btn_frame = tk.Frame(body)
+        btn_frame = tk.Frame(self.body)
         btn_frame.pack(pady=10)
-
         tk.Button(
             btn_frame, text="⏰ Xin thêm giờ", command=self._on_extra_time,
             bg="#f5a623", fg="white", font=("Arial", 11, "bold"),
-            padx=20, pady=8, relief="flat"
+            padx=15, pady=6, relief="flat"
         ).pack(side="left", padx=5)
-
         tk.Button(
             btn_frame, text="🚫 Bị chặn nhầm?", command=self._on_false_block,
             bg="#2c7be5", fg="white", font=("Arial", 11, "bold"),
-            padx=20, pady=8, relief="flat"
+            padx=15, pady=6, relief="flat"
         ).pack(side="left", padx=5)
 
         # Footer
         tk.Label(
-            body, text="(Bố mẹ sẽ nhận được thông báo và phản hồi sớm nhất)",
+            self.body, text="(Bố mẹ sẽ nhận được thông báo và phản hồi sớm nhất)",
             font=("Arial", 9), fg="#888"
-        ).pack(pady=5)
+        ).pack(pady=2)
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.refresh()
         self.root.mainloop()
+
+    def _switch_tab(self):
+        """Chuyển tab."""
+        for tab in (self.tab_current, self.tab_report, self.tab_history):
+            tab.pack_forget()
+        which = self.current_tab.get()
+        if which == "current":
+            self.tab_current.pack(fill="both", expand=True)
+            self.refresh()
+        elif which == "report":
+            self.tab_report.pack(fill="both", expand=True)
+            self._load_report()
+        elif which == "history":
+            self.tab_history.pack(fill="both", expand=True)
+            self._load_history()
+
+    def _load_report(self):
+        """NT5: Tải báo cáo sử dụng của con (7 ngày)."""
+        try:
+            data = self.client.get_usage_stats(days=7)
+            if "error" in data:
+                self._set_text(self.report_text, f"⚠️ Không tải được báo cáo: {data['error']}")
+                return
+            text = "📊 BÁO CÁO 7 NGÀY GẦN NHẤT\n"
+            text += "=" * 50 + "\n\n"
+            text += f"⏱️ Tổng thời gian dùng: {data.get('total_minutes', 0)} phút\n"
+            text += f"🚫 Số lần bị chặn: {data.get('blocked_count', 0)}\n\n"
+            text += "📱 Top ứng dụng:\n"
+            for app in data.get("top_apps", []):
+                text += f"  • {app['name']}: {app['minutes']} phút\n"
+            if not data.get("top_apps"):
+                text += "  (chưa có dữ liệu)\n"
+            text += "\n🌐 Top website:\n"
+            for d in data.get("top_domains", []):
+                text += f"  • {d['name']}: {d['visits']} lượt\n"
+            if not data.get("top_domains"):
+                text += "  (chưa có dữ liệu)\n"
+            self._set_text(self.report_text, text)
+        except Exception as e:
+            self._set_text(self.report_text, f"⚠️ Lỗi: {e}")
+
+    def _load_history(self):
+        """NT5: Tải lịch sử thay đổi luật của bố mẹ."""
+        try:
+            data = self.client.get_audit_log(page=1, page_size=30)
+            if "error" in data:
+                self._set_text(self.history_text, f"⚠️ Không tải được: {data['error']}")
+                return
+            items = data.get("items", [])
+            text = "📋 NHẬT KÝ THAY ĐỔI LUẬT\n"
+            text += "(Minh bạch 2 chiều - bạn xem được mọi thay đổi bố mẹ thực hiện)\n"
+            text += "=" * 50 + "\n\n"
+            if not items:
+                text += "(chưa có thay đổi nào)\n"
+            for entry in items:
+                ts = entry.get("timestamp", "")[:19]
+                actor = entry.get("actor", "?")
+                action = entry.get("action", "?")
+                target = entry.get("target", "")
+                text += f"[{ts}] {actor} → {action}"
+                if target:
+                    text += f" ({target})"
+                text += "\n"
+            self._set_text(self.history_text, text)
+        except Exception as e:
+            self._set_text(self.history_text, f"⚠️ Lỗi: {e}")
+
+    @staticmethod
+    def _set_text(text_widget, text: str):
+        """Đặt text cho widget Text."""
+        text_widget.config(state="normal")
+        text_widget.delete("1.0", "end")
+        text_widget.insert("1.0", text)
+        text_widget.config(state="disabled")
 
     def _icon_photo(self) -> bytes:
         """Tạo ảnh PNG nhỏ làm icon cửa sổ."""
@@ -212,18 +317,39 @@ class InfoWindow:
             )
 
             # Policy info
-            self.policy_text.config(state="normal")
-            self.policy_text.delete("1.0", "end")
             info = f"""📋 Luật hiện tại (đặt bởi bố mẹ):
 • Ứng dụng bị chặn: {', '.join(policy.get('blocked_apps', [])) or '(không)'}
 • Website bị chặn: {', '.join(policy.get('blocked_domains', [])) or '(không)'}
 • Giờ đi ngủ: {policy.get('bedtime_start', '?')} - {policy.get('bedtime_end', '?')}
 • Tối đa/ngày: {policy.get('max_minutes_per_day', '?')} phút
 """
-            self.policy_text.insert("1.0", info)
-            self.policy_text.config(state="disabled")
+            self._set_text(self.policy_text, info)
+
+            # NT4: Hiển thị thông báo chặn gần đây (kèm lý do)
+            notifs = self.client.get_block_notifications()
+            unread = [n for n in notifs if not n.get("read", False)][:2]
+            if unread:
+                lines = ["⚠️ Hoạt động vừa bị chặn:"]
+                for n in unread:
+                    lines.append(f"  • {n.get('reason', n.get('app_name', ''))}")
+                self.block_notif_label.config(text="\n".join(lines))
+            else:
+                self.block_notif_label.config(text="")
         except Exception as e:
             logger.error(f"Lỗi refresh: {e}")
+
+    def _show_startup_notification(self):
+        """NT1: Hiển thị balloon notification khi user mở máy."""
+        if HAS_PYSTRAY and self.icon:
+            try:
+                self.icon.notify(
+                    "🛡️ OGK Parental Control đang chạy\n"
+                    "Bố mẹ đang hỗ trợ bạn dùng máy an toàn. "
+                    "Click vào biểu tượng để xem chi tiết.",
+                    "OGK đã khởi động"
+                )
+            except Exception as e:
+                logger.debug(f"Không hiển thị được notification: {e}")
 
     def _on_extra_time(self):
         """Con bấm 'Xin thêm giờ'."""
@@ -322,6 +448,42 @@ class TrayClient:
             return r.json() if r.status_code == 200 else {"error": "failed"}
         except Exception as e:
             return {"error": str(e)}
+
+    def get_usage_stats(self, days: int = 7) -> dict:
+        """NT5: Con xem báo cáo sử dụng của mình."""
+        try:
+            r = requests.get(
+                f"{self.base}/usage-stats?days={days}",
+                headers={"Authorization": "Bearer " + self.token},
+                timeout=5,
+            )
+            return r.json() if r.status_code == 200 else {"error": "failed"}
+        except Exception as e:
+            return {"error": str(e)}
+
+    def get_audit_log(self, page: int = 1, page_size: int = 20) -> dict:
+        """NT5: Con xem nhật ký thay đổi luật của phụ huynh."""
+        try:
+            r = requests.get(
+                f"{self.base}/audit-log?page={page}&page_size={page_size}",
+                headers={"Authorization": "Bearer " + self.token},
+                timeout=5,
+            )
+            return r.json() if r.status_code == 200 else {"error": "failed"}
+        except Exception as e:
+            return {"error": str(e)}
+
+    def get_block_notifications(self) -> list:
+        """NT4: Đọc các thông báo chặn gần đây (kèm lý do)."""
+        try:
+            r = requests.get(
+                f"{self.base}/block-notifications",
+                headers={"Authorization": "Bearer " + self.token},
+                timeout=2,
+            )
+            return r.json().get("items", []) if r.status_code == 200 else []
+        except Exception:
+            return []
 
 
 # ==========================================

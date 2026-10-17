@@ -220,3 +220,35 @@ class ServerClient:
             return resp.status_code == 200
         except Exception:
             return False
+
+    def get_usage_stats(self, days: int = 7) -> dict:
+        """NT5: Lấy thống kê sử dụng cho con xem (qua agent endpoint)."""
+        if not self.device_token:
+            return {"error": "not_enrolled"}
+        try:
+            resp = self.session.get(
+                self._url(f"/api/agent/usage-stats?days={days}"),
+                headers=self._headers(),
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            )
+            if resp.status_code == 200:
+                return resp.json()
+            return {"error": f"status_{resp.status_code}"}
+        except Exception as e:
+            return {"error": str(e)}
+
+    def get_audit_log(self, page: int = 1, page_size: int = 20) -> dict:
+        """NT5: Lấy audit log cho con xem (lịch sử thay đổi luật)."""
+        if not self.device_token:
+            return {"error": "not_enrolled"}
+        try:
+            resp = self.session.get(
+                self._url(f"/api/agent/audit-log?page={page}&page_size={page_size}"),
+                headers=self._headers(),
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            )
+            if resp.status_code == 200:
+                return resp.json()
+            return {"error": f"status_{resp.status_code}"}
+        except Exception as e:
+            return {"error": str(e)}

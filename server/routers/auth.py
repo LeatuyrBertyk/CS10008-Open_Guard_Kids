@@ -84,7 +84,11 @@ def login(
 
 
 @router.get("/me")
-def get_me(current_user: User = Depends(get_current_user)):
+@limiter.limit(RATE_LIMIT_AUTH_ME)
+def get_me(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+):
     """Lấy thông tin user hiện tại (cần token)."""
     return {
         "id": current_user.id,
