@@ -1,9 +1,10 @@
 """Service ghi nhật ký kiểm toán (Audit Log)."""
 
 from typing import Optional
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from server.db.models import AuditLog, User
+from server.db.models import AuditLog, Device, Policy
 
 
 def log_action(
@@ -15,17 +16,7 @@ def log_action(
     ip_address: Optional[str] = None,
     user_id: Optional[int] = None,
 ) -> AuditLog:
-    """Ghi 1 dòng audit log.
-
-    Args:
-        db: session
-        username: tên user thực hiện (lưu cả khi user bị xóa)
-        action: hành động, ví dụ: 'login', 'update_policy', 'respond_request'
-        target: mô tả đối tượng, ví dụ: 'device:5', 'request:12'
-        details: chi tiết bổ sung dạng dict
-        ip_address: IP của client
-        user_id: ID user (có thể None nếu là hệ thống)
-    """
+    """Ghi 1 dòng audit log."""
     entry = AuditLog(
         user_id=user_id,
         username=username,
@@ -56,16 +47,16 @@ def get_logs_for_child(
     page: int = 1,
     page_size: int = 50,
 ) -> tuple[list[AuditLog], int]:
-    """Lấy audit log liên quan tới 1 trẻ (NT5: con xem được).
+    """Lấy audit log liên quan tới 1 trẻ (NT5: con xem được nhật ký thay đổi luật).
 
-    Liên quan = action ảnh hưởng tới device của trẻ đó.
-    Hiện tại target có dạng 'device:N' hoặc 'policy:N' - lọc theo device_id.
+    Liên quan = action ảnh hưởng tới device của trẻ hoặc policy của device đó.
+    Trong DB:
+    - target = 'device:N' khi action liên quan device N
+    - target = 'policy:N' khi action liên quan policy N
 
     Returns:
         (list_logs, total_count)
     """
-    from server.db.models import Device, Policy
-
     # Lấy tất cả device_id của trẻ
     device_ids = [
         d.id for d in db.query(Device.id).filter(Device.child_id == child_id).all()
@@ -78,34 +69,14 @@ def get_logs_for_child(
         p.id for p in db.query(Policy.id).filter(Policy.device_id.in_(device_ids)).all()
     ]
 
-    # Query logs có target chứa device_id hoặc policy_id
-    query = db.query(AuditLog).filter(
-        # target = 'device:N' với N thuộc device_ids
-        # hoặc target = 'policy:N' với N thuộc policy_ids
-        # Dùng like cho đơn giản
-        AuditLog.action.in_([
-            "update_policy", "create_policy", "delete_policy",
-            "enroll_device", "remove_device", "lock_device", "unlock_device",
-            "respond_request", "create_child", "delete_child",
-        ])
-    )
-
-    # Lọc theo target (dạng 'type:id')
-    # Vì SQLAlchemy không có regex trên SQLite, dùng like
-    for did in device_ids:
-        query = query.filter(
-            (AuditLog.target == f"device:{did}") |
-            (AuditLog.target.like(f"policy:{%"))  # sẽ filter kỹ bên dưới
-        )
-
-    # Cách đơn giản hơn: filter exact
+    # Build filter: target = 'device:X' hoặc 'policy:Y'
     target_filters = [AuditLog.target == f"device:{did}" for did in device_ids]
-    if target_filters:
-        from sqlalchemy import or_
-        query = db.query(AuditLog).filter(or_(*target_filters))
-    else:
+    target_filters += [AuditLog.target == f"policy:{pid}" for pid in policy_ids]
+
+    if not target_filters:
         return [], 0
 
+    query = db.query(AuditLog).filter(or_(*target_filters))
     total = query.count()
     offset = (page - 1) * page_size
     logs = (

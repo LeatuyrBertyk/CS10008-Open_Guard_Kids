@@ -5,7 +5,7 @@ Tích hợp:
 - WebSocket push (policy_update realtime)
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
 
 from server.db.session import get_db
@@ -35,6 +35,7 @@ def _check_permission(db: Session, device_id: int, current_user: User) -> Device
 @limiter.limit(RATE_LIMIT_EVENTS)
 async def update_policy(
     request: Request,
+    response: Response,
     device_id: int,
     payload: dict,
     db: Session = Depends(get_db),

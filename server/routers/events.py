@@ -5,7 +5,7 @@ Tích hợp:
 - Phân trang (page, page_size)
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 from typing import Optional
 from datetime import datetime
@@ -32,6 +32,7 @@ parent_router = APIRouter(prefix="/api/events", tags=["events-parent"])
 @limiter.limit(RATE_LIMIT_EVENTS)
 def push_events(
     request: Request,
+    response: Response,
     payload: dict,
     db: Session = Depends(get_db),
     device: Device = Depends(__import__("server.routers.devices", fromlist=["require_device"]).require_device),

@@ -45,7 +45,7 @@ if (!token) window.location.href = "/login";
 let currentStatus = "pending";
 
 async function loadRequests() {
-    const resp = await fetch(`/api/requests?status=${currentStatus}`, {
+    const resp = await fetch(`/api/requests?status=${currentStatus}&page=1&page_size=20`, {
         headers: {"Authorization": "Bearer " + token},
     });
     if (resp.status === 401) { localStorage.removeItem("ogk_token"); window.location.href = "/login"; return; }
@@ -53,12 +53,13 @@ async function loadRequests() {
 
     document.getElementById("loading").style.display = "none";
     const list = document.getElementById("requests-list");
-    if (data.length === 0) {
+    const items = data.items || [];
+    if (items.length === 0) {
         list.innerHTML = "<p class='empty-state'>Không có yêu cầu nào.</p>";
         return;
     }
 
-    list.innerHTML = data.map(r => {
+    list.innerHTML = items.map(r => {
         const typeLabel = r.request_type === "extra_time" ? "⏰ Xin thêm giờ" : "🚫 Báo chặn nhầm";
         const statusBadge = {
             'pending': '<span class="badge badge-pending">⏳ Chờ</span>',
@@ -76,7 +77,7 @@ async function loadRequests() {
                 <p><strong>👶 ${escapeHtml(r.child_name)}</strong> trên <em>${escapeHtml(r.device_hostname)}</em></p>
                 <p class="request-reason">"${escapeHtml(r.reason)}"</p>
                 ${r.request_type === 'extra_time' ? `<p>Xin thêm: <strong>${r.extra_minutes}</strong> phút</p>` : ''}
-                ${r.context ? `<p>Context: ${JSON.stringify(r.context)}</p>` : ''}
+                ${r.context ? `<p>Context: ${escapeHtml(JSON.stringify(r.context))}</p>` : ''}
                 ${r.parent_response ? `
                     <div class="request-response">
                         <p><strong>Phản hồi của bạn:</strong> ${escapeHtml(r.parent_response)}</p>

@@ -8,7 +8,7 @@ Tích hợp:
 
 import secrets
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, status, Request, Header, Query
+from fastapi import APIRouter, Depends, HTTPException, status, Request, Response, Header, Query
 from sqlalchemy.orm import Session
 from typing import Optional
 
@@ -103,7 +103,7 @@ def list_devices(
             "os_version": d.os_version,
             "child_id": d.child_id,
             "child_name": child.name if child else "?",
-            "is_online": d.last_seen and (datetime.utcnow() - d.last_seen).seconds < 120,
+            "is_online": d.last_seen and (datetime.utcnow() - d.last_seen).total_seconds() < 120,
             "last_seen": d.last_seen.isoformat() if d.last_seen else None,
             "usage_today": d.last_usage_minutes,
             "is_locked": d.is_locked,
@@ -124,6 +124,7 @@ def list_devices(
 @limiter.limit(RATE_LIMIT_ENROLL)
 def enroll_device(
     request: Request,
+    response: Response,
     payload: dict,
     db: Session = Depends(get_db),
 ):
@@ -194,6 +195,7 @@ def enroll_device(
 @limiter.limit(RATE_LIMIT_HEARTBEAT)
 async def heartbeat(
     request: Request,
+    response: Response,
     payload: dict,
     db: Session = Depends(get_db),
     device: Device = Depends(require_device),

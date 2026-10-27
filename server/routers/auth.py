@@ -4,7 +4,7 @@ Tích hợp rate limiting chống brute-force.
 """
 
 from datetime import timedelta
-from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi import APIRouter, Depends, HTTPException, status, Request, Response
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
@@ -18,8 +18,8 @@ from server.auth import (
 )
 from server.services.audit_service import log_action
 from server.config import JWT_EXPIRES_HOURS
-from server.rate_limiter import limiter
-from shared.constants import RATE_LIMIT_LOGIN, RATE_LIMIT_AUTH_ME
+from server.rate_limiter import limiter, RATE_LIMIT_AUTH_ME
+from shared.constants import RATE_LIMIT_LOGIN
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -28,6 +28,7 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 @limiter.limit(RATE_LIMIT_LOGIN)
 def login(
     request: Request,
+    response: Response,
     form_data: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db),
 ):
@@ -87,6 +88,7 @@ def login(
 @limiter.limit(RATE_LIMIT_AUTH_ME)
 def get_me(
     request: Request,
+    response: Response,
     current_user: User = Depends(get_current_user),
 ):
     """Lấy thông tin user hiện tại (cần token)."""

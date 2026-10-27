@@ -35,6 +35,9 @@ from server.routers import auth, devices, policies, events, reports, requests as
 from server.routers import audit as audit_router
 from server.rate_limiter import setup_rate_limiting
 from server.services.ws_manager import ws_manager
+from server.auth import decode_access_token
+from server.db.session import get_db
+from server.db.models import User
 
 # ==========================================
 # Tạo FastAPI app
@@ -142,6 +145,41 @@ def health():
 # ==========================================
 # Trang web (HTML)
 # ==========================================
+def _current_user_from_request(request: Request) -> User | None:
+    """Lấy user hiện tại từ token trong query string (trang web render bằng cookie/localStorage).
+
+    Các trang HTML được mở trực tiếp bằng trình duyệt, token JWT do JS lưu trong
+    localStorage nên không gửi kèm header. Vì vậy các trang đọc token từ
+    query string (?token=...) hoặc từ header Authorization (nếu có).
+
+    Trả về None nếu không có token hợp lệ -> template không render navbar.
+    """
+    token = request.query_params.get("token")
+
+    if not token:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+
+    if not token:
+        return None
+
+    payload = decode_access_token(token)
+    if not payload:
+        return None
+
+    username = payload.get("sub")
+    if not username:
+        return None
+
+    db = next(get_db())
+    try:
+        user = db.query(User).filter(User.username == username).first()
+        return user if user and user.is_active else None
+    finally:
+        db.close()
+
+
 @app.get("/", response_class=HTMLResponse)
 def root(request: Request):
     """Trang chủ: chuyển hướng đến login hoặc dashboard."""
@@ -151,37 +189,41 @@ def root(request: Request):
 @app.get("/login", response_class=HTMLResponse)
 def login_page(request: Request):
     """Trang đăng nhập."""
-    return templates.TemplateResponse("login.html", {"request": request})
+    return templates.TemplateResponse(request, "login.html", {})
 
 
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard_page(request: Request):
     """Trang dashboard chính."""
-    return templates.TemplateResponse("dashboard.html", {"request": request})
+    return templates.TemplateResponse(request, "dashboard.html", {
+        "current_user": _current_user_from_request(request),
+    })
 
 
 @app.get("/child/{child_id}", response_class=HTMLResponse)
 def child_detail_page(request: Request, child_id: int):
     """Trang chi tiết 1 trẻ."""
-    return templates.TemplateResponse("child_detail.html", {
-        "request": request,
+    return templates.TemplateResponse(request, "child_detail.html", {
         "child_id": child_id,
+        "current_user": _current_user_from_request(request),
     })
 
 
 @app.get("/child/{child_id}/policy", response_class=HTMLResponse)
 def policy_edit_page(request: Request, child_id: int):
     """Trang chỉnh sửa policy."""
-    return templates.TemplateResponse("policy_edit.html", {
-        "request": request,
+    return templates.TemplateResponse(request, "policy_edit.html", {
         "child_id": child_id,
+        "current_user": _current_user_from_request(request),
     })
 
 
 @app.get("/requests", response_class=HTMLResponse)
 def requests_page(request: Request):
     """Trang xem các yêu cầu từ con."""
-    return templates.TemplateResponse("requests.html", {"request": request})
+    return templates.TemplateResponse(request, "requests.html", {
+        "current_user": _current_user_from_request(request),
+    })
 
 
 # ==========================================

@@ -212,7 +212,7 @@ class AgentCore:
             self.dns_proxy.set_locked(True)
         # Ghi event để dashboard thấy
         try:
-            self.events.queue_event(
+            self.events.record(
                 event_type="force_locked",
                 app_name="",
                 duration_seconds=0,

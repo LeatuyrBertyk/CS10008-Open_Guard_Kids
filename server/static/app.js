@@ -52,3 +52,43 @@ window.fetch = async function(url, options = {}) {
     }
     return resp;
 };
+
+// ==========================================
+// Navbar: hiện tên user + xử lý nút đăng xuất
+// Token nằm trong localStorage nên server không render được tên user.
+// Navbar được render với style="display:none" trong base.html, JS bật lại.
+// ==========================================
+(function initNavbar() {
+    const nav = document.getElementById("main-nav");
+    if (!nav) return;
+
+    const token = OGK.getToken();
+    if (!token) {
+        // Chưa đăng nhập: nếu không phải trang login thì chuyển hướng
+        if (window.location.pathname !== "/login") {
+            window.location.href = "/login";
+        }
+        return;
+    }
+
+    nav.style.display = "flex";
+
+    // Tên user lấy từ API (nếu API lỗi thì vẫn hiện navbar, chỉ thiếu tên)
+    fetch("/api/auth/me", { headers: { "Authorization": "Bearer " + token } })
+        .then(r => r.ok ? r.json() : null)
+        .then(u => {
+            const el = document.getElementById("nav-username");
+            if (el && u && u.username) el.textContent = u.username;
+        })
+        .catch(() => {});
+
+    // Nút đăng xuất
+    const logoutBtn = document.getElementById("logout-btn");
+    if (logoutBtn) {
+        logoutBtn.addEventListener("click", (e) => {
+            e.preventDefault();
+            OGK.clearToken();
+            window.location.href = "/login";
+        });
+    }
+})();

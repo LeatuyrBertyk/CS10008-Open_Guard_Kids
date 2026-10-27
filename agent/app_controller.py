@@ -138,14 +138,11 @@ class AppController:
             else:
                 reason = f"Ứng dụng nằm trong danh sách bố mẹ cấm: {name}"
 
-            # Ghi sự kiện (kèm lý do)
-            self.event_queue.record_app_blocked(name, reason=reason)
+            # Ghi sự kiện
+            self.event_queue.record_app_blocked(name)
 
             # NT4: Ghi notification để Tray UI hiển thị balloon cho con
-            from agent.local_cache import LocalCache
             try:
-                # Dùng chung cache với service - dùng module-level cache
-                # Lưu notification vào file mà Tray UI poll được
                 self._write_block_notification(name, reason)
             except Exception as e:
                 logger.debug(f"Không ghi được block notification: {e}")

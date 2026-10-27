@@ -70,7 +70,7 @@ def get_child_summary(
             "id": device.id,
             "hostname": device.hostname,
             "last_seen": device.last_seen.isoformat() if device.last_seen else None,
-            "is_online": device.last_seen and (datetime.utcnow() - device.last_seen).seconds < 120,
+            "is_online": device.last_seen and (datetime.utcnow() - device.last_seen).total_seconds() < 120,
         } if device else None,
     }
 
@@ -88,7 +88,7 @@ def get_all_children_summary(db: Session, parent_id: int) -> List[dict]:
             "device_hostname": device.hostname if device else "Chưa đăng ký",
             "is_online": (
                 device.last_seen is not None
-                and (datetime.utcnow() - device.last_seen).seconds < 120
+                and (datetime.utcnow() - device.last_seen).total_seconds() < 120
             ) if device else False,
             "last_seen": device.last_seen.isoformat() if device and device.last_seen else None,
             "usage_today": device.last_usage_minutes if device else 0,

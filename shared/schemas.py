@@ -277,7 +277,7 @@ class SummaryReport(_Base):
 class AuditLogEntry(_Base):
     """1 dòng nhật ký kiểm toán."""
     id: int
-    actor: str  # username
+    username: str  # maps from AuditLog.username
     action: str  # "login", "update_policy", "respond_request", ...
     target: Optional[str]  # mô tả đối tượng bị tác động
     details: Optional[dict]

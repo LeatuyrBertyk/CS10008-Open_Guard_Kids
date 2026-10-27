@@ -4,7 +4,7 @@ Tích hợp rate limiting và phân trang.
 """
 
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, Request, Query
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, Query
 from sqlalchemy.orm import Session
 
 from server.db.session import get_db
@@ -31,6 +31,7 @@ parent_router = APIRouter(prefix="/api/requests", tags=["requests-parent"])
 @limiter.limit(RATE_LIMIT_REQUESTS)
 async def create_request(
     request: Request,
+    response: Response,
     payload: dict,
     db: Session = Depends(get_db),
     device: Device = Depends(__import__("server.routers.devices", fromlist=["require_device"]).require_device),

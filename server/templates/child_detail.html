@@ -49,6 +49,11 @@
 
 {% block scripts %}
 <script>
+function escapeHtml(s) {
+    if (s == null) return "";
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
 const token = localStorage.getItem("ogk_token");
 if (!token) window.location.href = "/login";
 
@@ -66,7 +71,7 @@ async function loadChildDetail() {
     document.getElementById("blocked-count").textContent = summary.blocked_count;
     if (summary.device) {
         document.getElementById("device-info").innerHTML =
-            `<strong>${summary.device.hostname}</strong><br>
+            `<strong>${escapeHtml(summary.device.hostname)}</strong><br>
              ${summary.device.is_online ? '🟢 Online' : '⚪ Offline'}<br>
              Lần cuối: ${summary.device.last_seen ? new Date(summary.device.last_seen).toLocaleString('vi-VN') : '?'}`;
     }
@@ -85,11 +90,12 @@ async function loadChildDetail() {
 
     // Events
     if (summary.device) {
-        const evResp = await fetch(`/api/events?device_id=${summary.device.id}&limit=50&days=7`, {
+        const evResp = await fetch(`/api/events?device_id=${summary.device.id}&page_size=50&days=7`, {
             headers: {"Authorization": "Bearer " + token},
         });
         if (evResp.ok) {
-            const events = await evResp.json();
+            const resp = await evResp.json();
+            const events = resp.items || [];
             const evList = document.getElementById("events-list");
             if (events.length === 0) {
                 evList.innerHTML = "<p>Chưa có sự kiện nào.</p>";

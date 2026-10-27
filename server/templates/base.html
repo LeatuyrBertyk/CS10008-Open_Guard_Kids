@@ -8,8 +8,9 @@
     {% block head_extra %}{% endblock %}
 </head>
 <body>
-    {% if current_user %}
-    <nav class="navbar">
+    {# Navbar luôn được render. Việc hiển thị tên user phụ thuộc token trong localStorage
+       nên được xử lý bằng JS (xem static/app.js), vì server không đọc được localStorage. #}
+    <nav class="navbar" id="main-nav" style="display:none;">
         <div class="nav-brand">
             <span class="brand-icon">🛡️</span>
             <span class="brand-text">OGK Parental Control</span>
@@ -19,11 +20,10 @@
             <li><a href="/requests">📬 Yêu cầu</a></li>
         </ul>
         <div class="nav-user">
-            <span>👤 {{ current_user.username }}</span>
+            <span>👤 <span id="nav-username">…</span></span>
             <a href="#" id="logout-btn" class="btn-logout">Đăng xuất</a>
         </div>
     </nav>
-    {% endif %}
 
     <main class="container">
         {% block content %}{% endblock %}
