@@ -173,6 +173,12 @@ class Policy(Base):
     # Lưu dạng JSON array: ["chrome", "steam", "discord"]
     blocked_apps = Column(JSON, default=list, nullable=False)
 
+    # Mã băm SHA-256 của tệp thực thi (spec F2: "đổi tên notepad.exe thành
+    # game.exe vẫn bị nhận diện đúng"). Cặp name -> sha256 (hex, lower):
+    #   {"steam": "a1b2...", "notepad": "c3d4..."}
+    # Nullable để ALTER TABLE trên DB cũ không cần default; code đọc qua `or {}`.
+    blocked_app_hashes = Column(JSON, nullable=True, default=dict)
+
     # Danh sách domain bị chặn
     # Lưu dạng JSON array: ["facebook.com", "youtube.com"]
     blocked_domains = Column(JSON, default=list, nullable=False)

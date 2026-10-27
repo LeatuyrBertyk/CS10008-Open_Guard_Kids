@@ -53,6 +53,7 @@ def create_default_policy(db: Session, device_id: int) -> Policy:
         device_id=device_id,
         max_minutes_per_day=120,
         blocked_apps=[],
+        blocked_app_hashes={},
         blocked_domains=[],
         allowed_domains=[],
         schedule={},
@@ -70,6 +71,7 @@ def update_policy(
     device_id: int,
     max_minutes_per_day: Optional[int] = None,
     blocked_apps: Optional[list] = None,
+    blocked_app_hashes: Optional[dict] = None,
     blocked_domains: Optional[list] = None,
     allowed_domains: Optional[list] = None,
     schedule: Optional[dict] = None,
@@ -86,6 +88,8 @@ def update_policy(
         policy.max_minutes_per_day = max_minutes_per_day
     if blocked_apps is not None:
         policy.blocked_apps = blocked_apps
+    if blocked_app_hashes is not None:
+        policy.blocked_app_hashes = blocked_app_hashes
     if blocked_domains is not None:
         policy.blocked_domains = blocked_domains
     if allowed_domains is not None:
@@ -118,6 +122,7 @@ def policy_to_dict(policy: Policy, extra_minutes: int = 0) -> dict:
         "max_minutes_per_day": policy.max_minutes_per_day + extra_minutes,
         "granted_minutes_today": extra_minutes,
         "blocked_apps": policy.blocked_apps or [],
+        "blocked_app_hashes": policy.blocked_app_hashes or {},
         "blocked_domains": policy.blocked_domains or [],
         "allowed_domains": policy.allowed_domains or [],
         "schedule": policy.schedule or {},

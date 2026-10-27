@@ -16,7 +16,7 @@ Tuân thủ nguyên tắc NT4 (giải thích) và NT6 (an toàn):
 import threading
 import time
 import logging
-from typing import Optional, Callable, List
+from typing import Optional, Callable, List, Dict
 
 try:
     import psutil
@@ -26,12 +26,13 @@ except ImportError:
 from shared.constants import APP_SCAN_INTERVAL, APP_KILL_GRACE_PERIOD
 from shared.allowlist import is_process_allowed
 from agent.events import EventQueue
+from agent.app_hashes import ExecutableHashCache, process_executable_path
 
 logger = logging.getLogger("ogk.agent.app_controller")
 
 
 class AppController:
-    """Chặn ứng dụng theo policy."""
+    """Chặn ứng dụng theo policy (tên tiến trình HOẶC SHA-256 tệp thực thi)."""
 
     def __init__(
         self,
@@ -49,10 +50,16 @@ class AppController:
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._blocked_apps: List[str] = []  # danh sách từ policy
+        self._blocked_hashes: Dict[str, str] = {}  # name -> sha256 (spec F2)
+        self._hash_cache = ExecutableHashCache()
         self._is_locked = False  # khi True, chặn tất cả app không thiết yếu
 
-    def update_policy(self, blocked_apps: List[str]):
-        """Cập nhật danh sách app bị chặn từ policy."""
+    def update_policy(self, blocked_apps: List[str], blocked_app_hashes: Optional[Dict[str, str]] = None):
+        """Cập nhật danh sách app bị chặn từ policy.
+
+        blocked_app_hashes: dict {tên_app: sha256hex} (spec F2 - nhận diện
+        app dù đổi tên tệp thực thi).
+        """
         # Normalize: lowercase, bỏ .exe
         normalized = []
         for app in blocked_apps:
@@ -62,7 +69,13 @@ class AppController:
             if app:
                 normalized.append(app)
         self._blocked_apps = normalized
-        logger.info(f"Blocked apps updated: {normalized}")
+        self._blocked_hashes = {
+            str(k).lower(): str(v).lower()
+            for k, v in (blocked_app_hashes or {}).items()
+            if v
+        }
+        logger.info(f"Blocked apps updated: {normalized} "
+                    f"({len(self._blocked_hashes)} hash băm SHA-256)")
 
     def set_locked(self, locked: bool):
         """Đặt trạng thái khóa máy (chặn mọi app không thiết yếu)."""
@@ -98,19 +111,20 @@ class AppController:
             self._stop_event.wait(APP_SCAN_INTERVAL)
 
     def _scan_once(self):
-        """Quét 1 lần, kill các app vi phạm."""
-        for proc in psutil.process_iter(["name", "pid"]):
+        """Quét 1 lần, kill các app vi phạm (tên HOẶC hash tệp thực thi)."""
+        for proc in psutil.process_iter(["name", "pid", "exe"]):
             try:
                 name = proc.info["name"]
                 if not name:
                     continue
-                if self._should_block(name):
+                if self._should_block(name, proc.info.get("pid"), proc.info.get("exe")):
                     self._block_process(proc, name)
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
 
-    def _should_block(self, process_name: str) -> bool:
-        """Kiểm tra process có nên bị chặn không."""
+    def _should_block(self, process_name: str, pid: Optional[int] = None,
+                      exe: Optional[str] = None) -> bool:
+        """Kiểm tra process có nên bị chặn không (tên HOẶC SHA-256)."""
         # Luôn cho phép các process trong allowlist
         if is_process_allowed(process_name):
             return False
@@ -124,8 +138,19 @@ class AppController:
             # Chỉ cho phép process thiết yếu (allowlist đã xử lý ở trên)
             return True
 
-        # Nếu không lock, chỉ chặn app trong danh sách
-        return name in self._blocked_apps
+        # Tên khớp danh sách chặn
+        if name in self._blocked_apps:
+            return True
+
+        # SHA-256 khớp (spec F2: đổi tên tệp vẫn bị nhận diện)
+        if self._blocked_hashes:
+            exe_path = exe or process_executable_path(name, pid)
+            if exe_path:
+                digest = self._hash_cache.get_or_compute(exe_path)
+                if digest and digest in self._blocked_hashes.values():
+                    return True
+
+        return False
 
     def _block_process(self, proc, name: str):
         """Kết thúc 1 process vi phạm (NT4: thông báo lý do trước khi kill)."""

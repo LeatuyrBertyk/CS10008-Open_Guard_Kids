@@ -49,6 +49,7 @@ async def update_policy(
         device_id=device_id,
         max_minutes_per_day=payload.get("max_minutes_per_day"),
         blocked_apps=payload.get("blocked_apps"),
+        blocked_app_hashes=payload.get("blocked_app_hashes"),
         blocked_domains=payload.get("blocked_domains"),
         allowed_domains=payload.get("allowed_domains"),
         schedule=payload.get("schedule"),

@@ -29,8 +29,21 @@ from server.config import (
 
 def create_all_tables() -> None:
     """Tạo tất cả bảng trong database (nếu chưa tồn tại)."""
+    import sqlite3
     print("[1/3] Tạo bảng...")
     Base.metadata.create_all(bind=engine)
+
+    # Migration nhẹ: thêm cột mới cho DB cũ (create_all không thêm cột).
+    try:
+        conn = sqlite3.connect(str(DB_PATH))
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(policies)").fetchall()]
+        if "blocked_app_hashes" not in cols:
+            conn.execute("ALTER TABLE policies ADD COLUMN blocked_app_hashes JSON")
+            conn.commit()
+            print("      (migration) thêm cột policies.blocked_app_hashes (SHA-256, spec F2)")
+        conn.close()
+    except Exception as e:
+        print(f"      (lưu ý) migration cột blocked_app_hashes: {e}")
     print(f"      OK - database: {DB_PATH}")
 
 

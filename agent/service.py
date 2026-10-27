@@ -313,7 +313,10 @@ class AgentCore:
         if "max_minutes_per_day" in policy:
             self.screentime.set_limit(policy["max_minutes_per_day"])
         if "blocked_apps" in policy:
-            self.app_controller.update_policy(policy["blocked_apps"])
+            self.app_controller.update_policy(
+                policy.get("blocked_apps", []),
+                blocked_app_hashes=policy.get("blocked_app_hashes"),
+            )
         if self.dns_proxy and "blocked_domains" in policy:
             self.dns_proxy.update_policy(
                 policy.get("blocked_domains", []),

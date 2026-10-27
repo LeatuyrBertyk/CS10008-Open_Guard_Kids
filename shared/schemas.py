@@ -176,6 +176,8 @@ class PolicySchema(_Base):
     device_id: int
     max_minutes_per_day: int = Field(120, ge=0, le=1440)
     blocked_apps: List[str] = []
+    # Mã băm SHA-256 của tệp thực thi (spec F2) - nhận diện app dù bị đổi tên
+    blocked_app_hashes: dict = {}
     blocked_domains: List[str] = []
     allowed_domains: List[str] = []
     schedule: dict = {}  # format: {"mon": [{"start": "HH:MM", "end": "HH:MM"}], ...}

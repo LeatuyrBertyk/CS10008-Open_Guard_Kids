@@ -38,6 +38,14 @@
         </div>
 
         <div class="form-section">
+            <h2>🔐 Nhận diện app qua mã băm SHA-256 (tùy chọn)</h2>
+            <p class="muted">Mỗi dòng: <code>tênapp:sha256hex</code> (64 ký tự hex). Giúp nhận diện đúng app
+            dù bị đổi tên tệp thực thi (ví dụ: notepad.exe → game.exe vẫn bị chặn).
+            Nếu bỏ trống thì chặn theo tên ở trên.</p>
+            <textarea id="blocked-app-hashes" rows="3" placeholder="steam:0a1b2c...&#10;notepad:de99..."></textarea>
+        </div>
+
+        <div class="form-section">
             <h2>✅ Website được phép (ngoài danh sách mặc định)</h2>
             <textarea id="allowed-domains" rows="3" placeholder="vd: wikipedia.org"></textarea>
         </div>
@@ -88,6 +96,15 @@ async function loadPolicy() {
     document.getElementById("blocked-domains").value = (p.blocked_domains || []).join("\n");
     document.getElementById("allowed-domains").value = (p.allowed_domains || []).join("\n");
 
+    // blocked_app_hashes: dict {app: sha256hex} -> mỗi dòng "app:hex"
+    const hashLines = [];
+    if (p.blocked_app_hashes) {
+        for (const [app, hex] of Object.entries(p.blocked_app_hashes)) {
+            hashLines.push(`${app}:${hex}`);
+        }
+    }
+    document.getElementById("blocked-app-hashes").value = hashLines.join("\n");
+
     // schedule là dict, cần chuyển thành text
     const schLines = [];
     if (p.schedule) {
@@ -116,6 +133,21 @@ function parseSchedule(text) {
     return schedule;
 }
 
+function parseAppHashes(text) {
+    // Mỗi dòng "tênapp:sha256hex" -> {tenapp: hex}; bỏ dòng không hợp lệ
+    const out = {};
+    for (const line of text.split("\n")) {
+        const t = line.trim();
+        if (!t) continue;
+        const idx = t.lastIndexOf(":");
+        if (idx <= 0) continue;
+        const app = t.slice(0, idx).trim();
+        const hex = t.slice(idx + 1).trim().toLowerCase();
+        if (app && /^[0-9a-f]{64}$/.test(hex)) out[app] = hex;
+    }
+    return out;
+}
+
 document.getElementById("policy-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const payload = {
@@ -123,6 +155,7 @@ document.getElementById("policy-form").addEventListener("submit", async (e) => {
         bedtime_start: document.getElementById("bedtime-start").value || null,
         bedtime_end: document.getElementById("bedtime-end").value || null,
         blocked_apps: document.getElementById("blocked-apps").value.split("\n").map(s => s.trim()).filter(s => s),
+        blocked_app_hashes: parseAppHashes(document.getElementById("blocked-app-hashes").value),
         blocked_domains: document.getElementById("blocked-domains").value.split("\n").map(s => s.trim()).filter(s => s),
         allowed_domains: document.getElementById("allowed-domains").value.split("\n").map(s => s.trim()).filter(s => s),
         schedule: parseSchedule(document.getElementById("schedule").value),
