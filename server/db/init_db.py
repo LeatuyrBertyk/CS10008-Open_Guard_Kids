@@ -41,9 +41,15 @@ def create_all_tables() -> None:
             conn.execute("ALTER TABLE policies ADD COLUMN blocked_app_hashes JSON")
             conn.commit()
             print("      (migration) thêm cột policies.blocked_app_hashes (SHA-256, spec F2)")
+        if "version" not in cols:
+            conn.execute(
+                "ALTER TABLE policies ADD COLUMN version INTEGER NOT NULL DEFAULT 1"
+            )
+            conn.commit()
+            print("      (migration) thêm cột policies.version (F4: đánh số phiên bản)")
         conn.close()
     except Exception as e:
-        print(f"      (lưu ý) migration cột blocked_app_hashes: {e}")
+        print(f"      (lưu ý) migration cột policies: {e}")
     print(f"      OK - database: {DB_PATH}")
 
 

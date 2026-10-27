@@ -139,6 +139,7 @@ EVENT_UNLOCK = "unlock"
 EVENT_REQUEST_EXTRA_TIME = "request_extra_time"
 EVENT_REPORT_FALSE_BLOCK = "report_false_block"
 EVENT_OFFLINE_FAIL_CLOSED = "offline_fail_closed"
+EVENT_POLICY_TAMPERED = "policy_tampered"
 
 # ==========================================
 # Trạng thái yêu cầu

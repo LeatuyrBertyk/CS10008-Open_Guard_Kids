@@ -1,5 +1,6 @@
 """Service xử lý logic về Policy (luật áp dụng cho thiết bị)."""
 
+import json
 from typing import Optional
 from datetime import datetime, timedelta
 from sqlalchemy import func
@@ -7,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from server.db.models import Policy, Device, Request as RequestModel
 from shared.constants import REQUEST_APPROVED
+from shared.policy_integrity import sign_policy
 
 
 def get_policy_by_device(db: Session, device_id: int) -> Optional[Policy]:
@@ -66,6 +68,22 @@ def create_default_policy(db: Session, device_id: int) -> Policy:
     return policy
 
 
+def _content_fingerprint(policy: Policy) -> str:
+    """Nhỏ nội dung policy (để phát hiện thay đổi => bump version)."""
+    return json.dumps(
+        {
+            "max": policy.max_minutes_per_day,
+            "apps": policy.blocked_apps or [],
+            "app_hashes": policy.blocked_app_hashes or {},
+            "domains": policy.blocked_domains or [],
+            "allowed": policy.allowed_domains or [],
+            "schedule": policy.schedule or {},
+            "bedtime": [policy.bedtime_start, policy.bedtime_end],
+        },
+        sort_keys=True,
+    )
+
+
 def update_policy(
     db: Session,
     device_id: int,
@@ -79,10 +97,16 @@ def update_policy(
     bedtime_end: Optional[str] = None,
     user_id: Optional[int] = None,
 ) -> Optional[Policy]:
-    """Cập nhật policy. Chỉ update những trường được truyền vào (không None)."""
+    """Cập nhật policy. Chỉ update những trường được truyền vào (không None).
+
+    Nội dung đổi => version +1 (spec F4: đánh số phiên bản). Agent so
+    policy_version; lệch thì GET /policy.
+    """
     policy = get_policy_by_device(db, device_id)
     if not policy:
         return None
+
+    before = _content_fingerprint(policy)
 
     if max_minutes_per_day is not None:
         policy.max_minutes_per_day = max_minutes_per_day
@@ -101,6 +125,10 @@ def update_policy(
     if bedtime_end is not None:
         policy.bedtime_end = bedtime_end
 
+    # Bump version khi nội dung thực sự đổi (spec F4)
+    if _content_fingerprint(policy) != before:
+        policy.version = int(getattr(policy, "version", 1) or 1) + 1
+
     policy.updated_at = datetime.utcnow()
     if user_id is not None:
         policy.updated_by_user_id = user_id
@@ -116,8 +144,11 @@ def policy_to_dict(policy: Policy, extra_minutes: int = 0) -> dict:
     extra_minutes: phút 'xin thêm giờ' được duyệt CHO HÔM NAY (audit #13,
     one-time — tự revert qua ngày). Thêm vào max_minutes_per_day để agent
     nhận đúng hạn mức hiệu lực, đồng thời giữ trường gốc không đổi.
+
+    F4: dict được KÝ (policy_signature = HMAC-SHA256) kèm policy_version;
+    agent từ chối nếu chữ ký sai.
     """
-    return {
+    out = {
         "device_id": policy.device_id,
         "max_minutes_per_day": policy.max_minutes_per_day + extra_minutes,
         "granted_minutes_today": extra_minutes,
@@ -128,5 +159,7 @@ def policy_to_dict(policy: Policy, extra_minutes: int = 0) -> dict:
         "schedule": policy.schedule or {},
         "bedtime_start": policy.bedtime_start,
         "bedtime_end": policy.bedtime_end,
+        "policy_version": int(getattr(policy, "version", 1) or 1),
         "updated_at": policy.updated_at.isoformat() if policy.updated_at else None,
     }
+    return sign_policy(out)

@@ -306,10 +306,29 @@ class AgentCore:
         self.logger.info(f"Web blocked: {domain}")
 
     def _apply_policy(self, policy: dict):
-        """Áp dụng policy vào các module."""
+        """Áp dụng policy vào các module (kiểm tra toàn vẹn F4 trước)."""
         if not policy:
             return
-        self.logger.info(f"Applying policy: max={policy.get('max_minutes_per_day')}min")
+
+        # F4: kiểm tra chữ ký HMAC (spec F4: "agent từ chối chính sách
+        # bị sửa đổi"). Policy KỊP có chữ ký mà SAI -> từ chối, giữ policy
+        # cũ (fail-safe), ghi sự kiện + thông báo cho con (NT4).
+        from shared.policy_integrity import verify_policy
+        ok, reason = verify_policy(policy)
+        if not ok:
+            self.logger.warning(f"Từ chối policy: {reason}")
+            self.cache.set_state("policy_rejected", {
+                "reason": reason,
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            })
+            try:
+                self.events.record(event_type="policy_tampered", app_name="", domain="")
+            except Exception:
+                pass
+            return
+
+        self.logger.info(f"Applying policy v{policy.get('policy_version', '?')}: "
+                         f"max={policy.get('max_minutes_per_day')}min")
         if "max_minutes_per_day" in policy:
             self.screentime.set_limit(policy["max_minutes_per_day"])
         if "blocked_apps" in policy:

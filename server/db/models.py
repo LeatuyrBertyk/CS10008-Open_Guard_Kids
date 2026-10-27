@@ -197,6 +197,10 @@ class Policy(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     updated_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
 
+    # Đánh số phiên bản (spec F4): tăng 1 mỗi lần policy đổi nội dung.
+    # Agent so policy_version để biết có cần GET /policy khi lệch.
+    version = Column(Integer, default=1, nullable=False)
+
     # Quan hệ
     device = relationship("Device", back_populates="policy")
 
