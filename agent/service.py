@@ -64,6 +64,9 @@ class AgentCore:
         self.screentime = ScreenTimeCounter(
             self.cache,
             on_limit_exceeded=self._on_lock_exceeded,
+            on_quota_warning=self._on_quota_warning,
+            on_clock_tamper=self._on_clock_tamper,
+            event_queue=self.events,
         )
         self.app_controller = AppController(
             self.events,
@@ -268,12 +271,31 @@ class AgentCore:
         self.logger.info(f"NT1: Nhận notification: {title}")
 
     def _on_lock_exceeded(self):
-        """Vượt giới hạn thời gian → tự khóa."""
+        """Vượt giới hạn thời gian (đã qua ân hạn) → tự khóa máy."""
         self.logger.warning("Vượt giới hạn thời gian - tự khóa máy")
         self.cache.set_state("is_locked", True)
         self.app_controller.set_locked(True)
         if self.dns_proxy:
             self.dns_proxy.set_locked(True)
+
+    def _on_quota_warning(self, remaining: int, threshold: int):
+        """Cảnh báo quota (spec F1: 10/5/1 phút) - hiển thị cho con qua Tray UI."""
+        self.logger.info(f"Cảnh báo quota: còn {remaining} phút (ngưỡng {threshold})")
+        self.cache.set_state("quota_warning", {
+            "remaining_minutes": remaining,
+            "threshold": threshold,
+            "grace_seconds": 60,
+            "message": f"Còn {remaining} phút trước khi máy bị khóa. Hãy lưu bài nhé!",
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        })
+
+    def _on_clock_tamper(self, rollback_seconds: int):
+        """Phát hiện lùi đồng hồ (spec F1): quota không tăng, ghi nhận sự kiện."""
+        self.logger.warning(f"Đồng hồ bị lùi {rollback_seconds}s - quota không thay đổi")
+        self.cache.set_state("clock_tamper_detected", {
+            "rollback_seconds": rollback_seconds,
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        })
 
     def _on_app_blocked(self, app_name: str):
         """App bị chặn (NT4: đã ghi event)."""

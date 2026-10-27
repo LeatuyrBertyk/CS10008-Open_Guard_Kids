@@ -69,6 +69,18 @@ SCREENTIME_CHECK_INTERVAL = 30
 # Ngưỡng idle (giây) - nếu không có thao tác trong khoảng này thì tính là idle
 IDLE_THRESHOLD_SECONDS = 120
 
+# Cảnh báo trước khi hết hạn mức (spec F1): cảnh báo tại 10, 5, 1 phút
+QUOTA_WARNING_THRESHOLDS = [10, 5, 1]
+
+# Khoảng ân hạn (giây) để trẻ lưu bài trước khi khóa máy (spec F1)
+QUOTA_GRACE_SECONDS = 60
+
+# Dung sai đồng hồ ngược (giây) - lệch NTP bình thường không kích hoạt cảnh báo
+CLOCK_BACKWARD_TOLERANCE_SECONDS = 30
+
+# Làm mát (giây) giữa 2 sự kiện clock_tamper liên tiếp
+CLOCK_TAMPER_COOLDOWN_SECONDS = 300
+
 # ==========================================
 # App Controller
 # ==========================================

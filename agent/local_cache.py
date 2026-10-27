@@ -222,21 +222,53 @@ class LocalCache:
     # ==========================================
     # Screen time
     # ==========================================
+    @staticmethod
+    def _today_str() -> str:
+        return datetime.now().strftime("%Y-%m-%d")
+
+    def _usage_state(self) -> dict:
+        return self.get_state("usage_today", {"date": "", "minutes": 0}) or {
+            "date": "", "minutes": 0
+        }
+
+    def _monotonic_day(self, state_date: str) -> str:
+        """Ngày 'logic' không bao giờ lùi (chống chỉnh đồng hồ, spec F1).
+
+        Lùi đồng hồ về hôm trước không reset quota về 0: nếu ngày hiện tại
+        (wall-clock) sớm hơn ngày đã lưu, giữ ngày đã lưu.
+        """
+        today = self._today_str()
+        # Chuỗi 'YYYY-MM-DD' so bằng lexicographic tương đương so ngày
+        return today if today > state_date else state_date
+
     def get_usage_today(self) -> int:
-        """Lấy số phút đã dùng hôm nay (tính từ lần reset gần nhất)."""
-        state = self.get_state("usage_today", {"date": "", "minutes": 0})
-        today = datetime.now().strftime("%Y-%m-%d")
-        if state.get("date") != today:
-            # Ngày mới, reset về 0
+        """Lấy số phút đã dùng hôm nay (tính từ lần reset gần nhất).
+
+        Chống chỉnh đồng hồ: nếu wall-clock lùi về ngày trước, quota KHÔNG
+        được reset về 0 (giữ ngày watermark đã lưu).
+        """
+        state = self._usage_state()
+        state_date = state.get("date", "")
+        if state_date == "":
+            # Chưa có dữ liệu: khởi tạo theo ngày hiện tại
+            today = self._today_str()
             self.set_state("usage_today", {"date": today, "minutes": 0})
             return 0
+        # Nếu ngày hiện tại SÁNG hơn ngày đã lưu → ngày mới thật, reset
+        today = self._today_str()
+        if today > state_date:
+            self.set_state("usage_today", {"date": today, "minutes": 0})
+            return 0
+        # Bằng hoặc (lùi) sớm hơn ngày đã lưu → giữ số phút
         return int(state.get("minutes", 0))
 
     def add_usage_minutes(self, minutes: int):
-        """Cộng thêm số phút đã dùng."""
-        today = datetime.now().strftime("%Y-%m-%d")
-        state = self.get_state("usage_today", {"date": today, "minutes": 0})
-        if state.get("date") != today:
-            state = {"date": today, "minutes": 0}
+        """Cộng thêm số phút đã dùng (đảm bảo ngày watermark không lùi)."""
+        state = self._usage_state()
+        state_date = state.get("date", "")
+        if state_date == "":
+            state = {"date": self._today_str(), "minutes": 0}
+        else:
+            state["date"] = self._monotonic_day(state_date)
         state["minutes"] = int(state.get("minutes", 0)) + minutes
         self.set_state("usage_today", state)
