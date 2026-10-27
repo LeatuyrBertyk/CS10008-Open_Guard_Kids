@@ -77,7 +77,7 @@ Mở trình duyệt: http://127.0.0.1:8000
 Terminal 2:
 ```bash
 conda activate computer_network
-python -m agent.enroll --code DEMO2024
+python -m agent.enroll --code <MÃ_TỪ_DASHBOARD>
 ```
 
 ### Bước 4: Chạy Agent

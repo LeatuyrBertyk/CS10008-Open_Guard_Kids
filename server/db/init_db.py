@@ -16,7 +16,7 @@ if str(PROJECT_ROOT) not in sys.path:
 import bcrypt
 
 from server.db.session import engine, Base, SessionLocal
-from server.db.models import User, Child, Device, Policy
+from server.db.models import User, Child, Device, Policy, EnrollCode
 from server.config import (
     DEFAULT_ADMIN_USERNAME,
     DEFAULT_ADMIN_PASSWORD,
@@ -129,11 +129,25 @@ def create_demo_data() -> None:
         db.add(policy)
         db.commit()
 
-        # Tạo mã enroll để dễ test (in ra console)
-        demo_enroll_code = "DEMO2024"
+        # Tạo 1 mã enroll demo (spec §2.3: mã 8 ký tự, hạn 10 phút)
+        from datetime import datetime, timedelta
+        import secrets as _secrets
+        _alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+        demo_enroll_code = "".join(_secrets.choice(_alphabet) for _ in range(8))
+        now = datetime.utcnow()
+        enroll_row = EnrollCode(
+            code=demo_enroll_code,
+            parent_id=admin.id,
+            child_id=child.id,
+            created_at=now,
+            expires_at=now + timedelta(minutes=10),
+        )
+        db.add(enroll_row)
+        db.commit()
+
         print(f"      OK - child: {child.name}")
         print(f"      OK - device: {device.hostname}")
-        print(f"      OK - enroll code demo: {demo_enroll_code}")
+        print(f"      OK - enroll code demo: {demo_enroll_code} (hạn 10 phút)")
         print(f"      OK - device token demo: demo-device-token-12345")
     finally:
         db.close()

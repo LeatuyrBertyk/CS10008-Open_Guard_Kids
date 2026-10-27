@@ -36,15 +36,37 @@ curl http://localhost:8000/api/auth/me \
 
 ### POST /api/devices/enroll
 
+Mã `device_code` là mã ghép đôi **8 ký tự** do phụ huynh tạo trên dashboard
+(`POST /api/devices/enroll-codes?child_id=N`), **hạn 10 phút, dùng 1 lần**
+(spec §2.3, Nghị định 13/2023). Mã sai / đã dùng / hết hạn → `404`.
+
 ```bash
 curl -X POST http://localhost:8000/api/devices/enroll \
   -H "Content-Type: application/json" \
   -d '{
-    "device_code": "DEMO2024",
+    "device_code": "K7M2PX9Q",
     "hostname": "LAPTOP-AN",
     "os_version": "Windows 11 Pro",
     "mac_address": "AA:BB:CC:DD:EE:FF"
   }'
+```
+
+### POST /api/devices/enroll-codes (JWT phụ huynh)
+
+```bash
+curl -X POST "http://localhost:8000/api/devices/enroll-codes?child_id=1" \
+  -H "Authorization: Bearer <token>"
+```
+
+Response:
+```json
+{
+  "code": "K7M2PX9Q",
+  "child_id": 1,
+  "child_name": "Nguyễn Văn An",
+  "expires_at": "2026-10-27T09:40:00",
+  "ttl_minutes": 10
+}
 ```
 
 Response:

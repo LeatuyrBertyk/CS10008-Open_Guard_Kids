@@ -7,8 +7,9 @@ from sqlalchemy.orm import sessionmaker
 def _create_full_setup(engine):
     """Tạo user admin + child, trả về dict thông tin."""
     import bcrypt
+    from datetime import datetime, timedelta
     from server.config import BCRYPT_ROUNDS
-    from server.db.models import User, Child, Device, Policy
+    from server.db.models import User, Child, Device, Policy, EnrollCode
     Session = sessionmaker(bind=engine)
     db = Session()
     try:
@@ -34,7 +35,20 @@ def _create_full_setup(engine):
         )
         db.add(policy)
         db.commit()
-        return {"child_id": child.id, "admin_id": admin.id, "policy_id": policy.id}
+
+        # Mã enroll hợp lệ (spec §2.3: mã 8 ký tự, hạn 10 phút, dùng 1 lần)
+        now = datetime.utcnow()
+        code = EnrollCode(
+            code="TESTCODE",
+            parent_id=admin.id,
+            child_id=child.id,
+            created_at=now,
+            expires_at=now + timedelta(minutes=10),
+        )
+        db.add(code)
+        db.commit()
+        return {"child_id": child.id, "admin_id": admin.id, "policy_id": policy.id,
+                "enroll_code": code.code}
     finally:
         db.close()
 
@@ -63,12 +77,12 @@ def _create_device_with_token(engine, child_id, hostname="TEST-PC", token="test-
         db.close()
 
 
-def test_enroll_with_demo_code(client, temp_db):
-    """Enroll máy mới với mã DEMO2024."""
-    _create_full_setup(temp_db[1])
+def test_enroll_with_valid_code(client, temp_db):
+    """Enroll máy mới với mã ghép đôi hợp lệ (spec §2.3)."""
+    info = _create_full_setup(temp_db[1])
 
     resp = client.post("/api/devices/enroll", json={
-        "device_code": "DEMO2024",
+        "device_code": info["enroll_code"],
         "hostname": "TEST-PC",
         "os_version": "Windows 11",
         "mac_address": "AA:BB:CC:DD:EE:FF",
@@ -82,6 +96,46 @@ def test_enroll_with_demo_code(client, temp_db):
     assert data["policy"]["max_minutes_per_day"] == 120
 
 
+def test_enroll_code_single_use(client, temp_db):
+    """Mã enroll chỉ dùng được 1 lần: enroll lần 2 cùng mã → 404."""
+    info = _create_full_setup(temp_db[1])
+    code = info["enroll_code"]
+
+    r1 = client.post("/api/devices/enroll", json={
+        "device_code": code, "hostname": "TEST-PC-1",
+    })
+    assert r1.status_code == 200
+
+    r2 = client.post("/api/devices/enroll", json={
+        "device_code": code, "hostname": "TEST-PC-2",
+    })
+    assert r2.status_code == 404
+
+
+def test_enroll_code_expired(client, temp_db):
+    """Mã enroll hết hạn (>10 phút) → 404."""
+    from datetime import datetime, timedelta
+    from sqlalchemy.orm import sessionmaker
+    from server.db.models import EnrollCode
+
+    info = _create_full_setup(temp_db[1])
+    # Chuyển mã sang trạng thái hết hạn
+    Session = sessionmaker(bind=temp_db[1])
+    db = Session()
+    try:
+        c = db.query(EnrollCode).filter(EnrollCode.code == info["enroll_code"]).first()
+        c.expires_at = datetime.utcnow() - timedelta(minutes=1)
+        db.commit()
+    finally:
+        db.close()
+
+    resp = client.post("/api/devices/enroll", json={
+        "device_code": info["enroll_code"],
+        "hostname": "TEST-PC",
+    })
+    assert resp.status_code == 404
+
+
 def test_enroll_invalid_code(client, temp_db):
     """Enroll với mã sai → 404."""
     _create_full_setup(temp_db[1])
@@ -92,6 +146,76 @@ def test_enroll_invalid_code(client, temp_db):
         "os_version": "Windows 11",
     })
     assert resp.status_code == 404
+
+
+def test_create_enroll_code_endpoint(client, temp_db):
+    """Phụ huynh tạo mã ghép đôi: 200, mã 8 ký tự, hạn ~10 phút. (audit #14)"""
+    from sqlalchemy.orm import sessionmaker
+    from server.db.models import EnrollCode
+
+    info = _create_full_setup(temp_db[1])
+
+    # Xóa mã fixture để endpoint tự sinh mã mới
+    Session = sessionmaker(bind=temp_db[1])
+    db = Session()
+    db.query(EnrollCode).delete()
+    db.commit()
+    db.close()
+
+    # Login admin (sở hữu child trong fixture) để lấy JWT
+    login = client.post("/api/auth/login", data={"username": "admin", "password": "admin123"})
+    assert login.status_code == 200
+    token = login.json()["access_token"]
+
+    resp = client.post(
+        f"/api/devices/enroll-codes?child_id={info['child_id']}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data["code"]) == 8
+    assert data["child_name"] == "Test Child"
+    assert data["ttl_minutes"] == 10
+
+    # Mã vừa tạo dùng được ngay trong endpoint enroll
+    enroll = client.post("/api/devices/enroll", json={
+        "device_code": data["code"],
+        "hostname": "UI-TEST-PC",
+    })
+    assert enroll.status_code == 200
+
+
+def test_create_enroll_code_forbidden_for_other_parent(client, temp_db):
+    """Phụ huynh khác (không sở hữu child) không được tạo mã. (IDOR, audit #14)"""
+    from sqlalchemy.orm import sessionmaker
+    from server.db.models import EnrollCode, User, Child
+    import bcrypt
+    from server.config import BCRYPT_ROUNDS
+
+    info = _create_full_setup(temp_db[1])
+
+    # Tạo phụ huynh thứ 2 (role parent, không sở hữu child)
+    Session = sessionmaker(bind=temp_db[1])
+    db = Session()
+    other = User(
+        username="parent2",
+        password_hash=bcrypt.hashpw(
+            b"password2", bcrypt.gensalt(rounds=BCRYPT_ROUNDS)
+        ).decode("utf-8"),
+        role="parent",
+    )
+    db.add(other)
+    db.commit()
+    db.close()
+
+    login = client.post("/api/auth/login", data={"username": "parent2", "password": "password2"})
+    token = login.json()["access_token"]
+
+    resp = client.post(
+        f"/api/devices/enroll-codes?child_id={info['child_id']}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 403
 
 
 def test_heartbeat_success(client, temp_db):

@@ -75,7 +75,7 @@ def run_tray_only():
     print("=" * 60)
 
     if not is_enrolled():
-        print("⚠️  Chưa enroll! Chạy: python -m agent.enroll --code DEMO2024")
+        print("⚠️  Chưa enroll! Chạy: python -m agent.enroll --code <MÃ_TỪ_DASHBOARD>")
         return
 
     client = ServerClient()
@@ -132,7 +132,7 @@ def main():
     from agent.config import is_enrolled
     if not is_enrolled() and not args.tray:
         print("⚠️  Máy chưa được đăng ký với server.")
-        print("Chạy: python -m agent.enroll --code DEMO2024")
+        print("Chạy: python -m agent.enroll --code <MÃ_TỪ_DASHBOARD>")
         return
 
     if args.tray:

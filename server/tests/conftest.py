@@ -13,6 +13,22 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 
+@pytest.fixture(autouse=True)
+def _reset_rate_limiter():
+    """Mỗi test được bộ đếm rate-limit sạch (limiter dùng storage memory toàn cục).
+
+    Không reset, các test gọi /enroll nhiều lần (giới hạn 3/hour)
+    sẽ nhận 429 do đếm dồn tích giữa các test.
+
+    Dùng reset NƠI CHỐ (in-place) vì slowapi giữ tham chiếu storage cũ
+    trong strategy (FixedWindowRateLimiter) — gán _storage mới chỉ cách ly
+    bộ đếm cũ, không làm sạch được.
+    """
+    from server.rate_limiter import limiter
+    limiter.reset()  # gọi limiter._storage.reset() trên đúng storage đang dùng
+    yield
+
+
 @pytest.fixture
 def temp_db(monkeypatch, tmp_path):
     """Tạo database file tạm thời cho mỗi test."""

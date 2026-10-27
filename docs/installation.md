@@ -62,7 +62,7 @@ Kết quả:
 [2/3] Tạo user admin... OK - user: admin / admin123
 [3/3] Tạo dữ liệu mẫu... OK - child: Nguyễn Văn An (demo)
                                  OK - device: LAPTOP-DEMO
-                                 OK - enroll code demo: DEMO2024
+                                 OK - enroll code demo: K7M2PX9Q (hạn 10 phút)
                                  OK - device token demo: demo-device-token-12345
 ```
 
@@ -105,11 +105,11 @@ Server chạy tại: **http://127.0.0.1:8000**
 
 ## 4. Cài đặt Agent
 
-### 4.1 Chuẩn bị mã enroll
+### 4.1 Chuẩn bị mã enroll (spec §2.3)
 
 1. Mở Dashboard http://127.0.0.1:8000/dashboard
-2. Vào menu "Children" → tạo hồ sơ trẻ (tên, ngày sinh)
-3. Mã enroll được tạo tự động, hoặc dùng `DEMO2024` cho demo
+2. Mở trang hồ sơ con → bấm **"Tạo mã mới"**
+3. Nhận mã 8 ký tự (hạn 10 phút, dùng 1 lần). Mã hết hạn → tạo lại.
 
 ### 4.2 Cài đặt trên máy con
 
@@ -119,7 +119,7 @@ Có 2 cách:
 
 ```bash
 # Bước 1: enroll
-python -m agent.enroll --code DEMO2024
+python -m agent.enroll --code <MÃ_VỪA_TẠO>
 
 # Bước 2: chạy
 python -m agent.main --dev

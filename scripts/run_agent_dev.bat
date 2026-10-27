@@ -19,7 +19,7 @@ cd /d "%~dp0.."
 
 REM Kiểm tra đã enroll chưa
 if not exist "agent\config.json" (
-    echo [INFO] Chưa enroll. Chạy: python -m agent.enroll --code DEMO2024
+    echo [INFO] Chưa enroll. Chạy: python -m agent.enroll --code <MÃ_TỪ_DASHBOARD>
     echo.
     set /p code="Nhập mã enroll (hoặc Enter để thoát): "
     if "%code%"=="" exit /b 1

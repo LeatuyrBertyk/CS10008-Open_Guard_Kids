@@ -21,6 +21,14 @@
             <h3>🖥️ Thiết bị</h3>
             <p id="device-info">--</p>
         </div>
+        <div class="info-card">
+            <h3>🔑 Mã ghép đôi (hạn 10 phút)</h3>
+            <p style="font-size:0.85rem;color:#5a6675;margin:0 0 8px">
+                Tạo mã để con đăng ký máy mới (spec §2.3). Dùng 1 lần.
+            </p>
+            <button id="btn-gen-code" class="btn btn-primary" type="button">Tạo mã mới</button>
+            <p id="gen-code-out" style="margin-top:8px;font-family:monospace;font-size:1.1rem;letter-spacing:2px;display:none"></p>
+        </div>
     </div>
 
     <div class="row">
@@ -119,5 +127,22 @@ async function loadChildDetail() {
 }
 
 loadChildDetail();
+
+// Nút "Tạo mã mới": gọi API tạo mã ghép đôi, hiện mã + thời điểm hết hạn.
+(function initEnrollCode() {
+    const btn = document.getElementById("btn-gen-code");
+    const out = document.getElementById("gen-code-out");
+    if (!btn || !out) return;
+    btn.addEventListener("click", async () => {
+        const r = await fetch(`/api/devices/enroll-codes?child_id=${childId}`, {
+            headers: {"Authorization": "Bearer " + token},
+        });
+        out.style.display = "block";
+        if (!r.ok) { out.textContent = "⚠️ Lỗi: " + (await r.json()).detail; return; }
+        const d = await r.json();
+        out.textContent = d.code + "  (hết hạn " + new Date(d.expires_at + "Z").toLocaleTimeString('vi-VN') + ")";
+        btn.textContent = "Tạo mã khác";
+    });
+})();
 </script>
 {% endblock %}

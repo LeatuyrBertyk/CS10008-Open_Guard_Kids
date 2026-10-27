@@ -112,6 +112,46 @@ class Device(Base):
 
 
 # ==========================================
+# Bảng EnrollCode - Mã ghép đôi (enrollment)
+# ==========================================
+class EnrollCode(Base):
+    """Mã ghép đôi thiết bị do phụ huynh tạo trên dashboard (spec §2.3).
+
+    - 8 ký tự, do server sinh ngẫu nhiên (secrets)
+    - Có hạn 10 phút (expires_at)
+    - Dùng 1 lần: khi agent enroll thành công thì code bị tiêu (used_at)
+
+    Đây là điểm ghi nhận sự đồng ý của cha mẹ (Nghị định 13/2023):
+    chỉ phụ huynh tạo mã được phép ghép thêm máy cho con mình.
+    """
+    __tablename__ = "enroll_codes"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    code = Column(String(8), unique=True, nullable=False, index=True)
+    parent_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    child_id = Column(Integer, ForeignKey("children.id", ondelete="CASCADE"), nullable=False)
+
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=False)      # created_at + 10 phút
+    used_at = Column(DateTime, nullable=True)          # không null = đã tiêu
+
+    # Quan hệ
+    child = relationship("Child", foreign_keys=[child_id])
+    parent = relationship("User", foreign_keys=[parent_id])
+
+    @property
+    def is_consumed(self) -> bool:
+        return self.used_at is not None
+
+    @property
+    def is_expired(self) -> bool:
+        return datetime.utcnow() > self.expires_at
+
+    def __repr__(self):
+        return f"<EnrollCode child={self.child_id} exp={self.expires_at}>"
+
+
+# ==========================================
 # Bảng Policy - Bộ luật áp dụng cho Device
 # ==========================================
 class Policy(Base):

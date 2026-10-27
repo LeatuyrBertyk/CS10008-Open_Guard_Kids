@@ -7,7 +7,7 @@ Tích hợp:
 """
 
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Response, Header, Query
 from sqlalchemy.orm import Session
 from typing import Optional
@@ -15,7 +15,7 @@ from typing import Optional
 import bcrypt
 
 from server.db.session import get_db
-from server.db.models import Device, Child, Policy, User
+from server.db.models import Device, Child, Policy, User, EnrollCode
 from server.services import policy_service
 from server.services.audit_service import log_action
 from server.services.ws_manager import send_lock_now, send_notify
@@ -28,6 +28,16 @@ from shared.constants import (
 from shared.schemas import PageInfo, PageResponse
 
 router = APIRouter(prefix="/api/devices", tags=["devices"])
+
+# Hạn sử dụng mã enroll (spec §2.3: mã 8 ký tự, có hạn 10 phút)
+ENROLL_CODE_LENGTH = 8
+ENROLL_CODE_TTL_MINUTES = 10
+_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # không I/L/O/0/1 để dễ đọc
+
+
+def _generate_enroll_code() -> str:
+    """Sinh mã enroll 8 ký tự ngẫu nhiên."""
+    return "".join(secrets.choice(_ALPHABET) for _ in range(ENROLL_CODE_LENGTH))
 
 
 # ==========================================
@@ -118,6 +128,91 @@ def list_devices(
 
 
 # ==========================================
+# Enroll codes (spec §2.3): phụ huynh tạo mã ghép 8 ký tự, hạn 10 phút
+# ==========================================
+@router.post("/enroll-codes")
+def create_enroll_code(
+    child_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Phụ huynh tạo mã ghép đôi mới cho 1 con (dùng 1 lần, hạn 10 phút).
+
+    Mã là điểm ghi nhận sự đồng ý của cha mẹ (Nghị định 13/2023) —
+    chỉ phụ huynh sở hữu child này (hoặc admin) được tạo mã.
+    """
+    child = db.query(Child).filter(Child.id == child_id).first()
+    if not child:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy hồ sơ trẻ")
+    if current_user.role != "admin" and child.parent_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Không có quyền")
+
+    now = datetime.utcnow()
+    enroll_code = EnrollCode(
+        code=_generate_enroll_code(),
+        parent_id=current_user.id,
+        child_id=child.id,
+        created_at=now,
+        expires_at=now + timedelta(minutes=ENROLL_CODE_TTL_MINUTES),
+    )
+    db.add(enroll_code)
+    db.commit()
+    db.refresh(enroll_code)
+
+    log_action(
+        db,
+        username=current_user.username,
+        action="create_enroll_code",
+        target=f"child:{child.id}",
+        details={"expires_at": enroll_code.expires_at.isoformat()},
+    )
+
+    return {
+        "code": enroll_code.code,
+        "child_id": child.id,
+        "child_name": child.name,
+        "expires_at": enroll_code.expires_at.isoformat(),
+        "ttl_minutes": ENROLL_CODE_TTL_MINUTES,
+    }
+
+
+@router.get("/enroll-codes")
+def list_enroll_codes(
+    child_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Phụ huynh xem danh sách mã ghép đôi (còn hạn / đã dùng / hết hạn)."""
+    child = db.query(Child).filter(Child.id == child_id).first()
+    if not child:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy hồ sơ trẻ")
+    if current_user.role != "admin" and child.parent_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Không có quyền")
+
+    now = datetime.utcnow()
+    rows = (
+        db.query(EnrollCode)
+        .filter(EnrollCode.child_id == child.id)
+        .order_by(EnrollCode.created_at.desc())
+        .limit(20)
+        .all()
+    )
+    return {
+        "items": [
+            {
+                "code": r.code,
+                "created_at": r.created_at.isoformat(),
+                "expires_at": r.expires_at.isoformat(),
+                "used_at": r.used_at.isoformat() if r.used_at else None,
+                "status": "used" if r.is_consumed else ("expired" if r.is_expired else "active"),
+            }
+            for r in rows
+        ],
+        "now": now.isoformat(),
+    }
+
+
+# ==========================================
 # Endpoints cho Agent (dùng device token)
 # ==========================================
 @router.post("/enroll")
@@ -128,8 +223,11 @@ def enroll_device(
     payload: dict,
     db: Session = Depends(get_db),
 ):
-    """Agent đăng ký máy mới. Cần mã enroll_code hợp lệ."""
-    device_code = payload.get("device_code", "")
+    """Agent đăng ký máy mới bằng mã ghép đôi do phụ huynh tạo (spec §2.3).
+
+    Mã phải tồn tại trong bảng EnrollCode, chưa dùng và chưa hết hạn.
+    """
+    device_code = (payload.get("device_code") or "").strip()
     hostname = payload.get("hostname", "")
     os_version = payload.get("os_version", "")
     mac_address = payload.get("mac_address")
@@ -140,22 +238,32 @@ def enroll_device(
             detail="Thiếu device_code hoặc hostname",
         )
 
-    # Tìm child theo mã enroll
-    child = None
-    if device_code.upper() == "DEMO2024":
-        child = db.query(Child).first()
-    else:
-        try:
-            child_id = int(device_code)
-            child = db.query(Child).filter(Child.id == child_id).first()
-        except ValueError:
-            pass
+    # Tra mã ghép đôi trong bảng EnrollCode (thay cho backdoor cũ)
+    now = datetime.utcnow()
+    enroll_code = (
+        db.query(EnrollCode)
+        .filter(
+            EnrollCode.code == device_code.upper(),
+            EnrollCode.used_at.is_(None),
+            EnrollCode.expires_at > now,
+        )
+        .first()
+    )
+    if not enroll_code:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Mã ghép đôi không hợp lệ, đã dùng, hoặc hết hạn (hạn 10 phút)",
+        )
 
+    child = db.query(Child).filter(Child.id == enroll_code.child_id).first()
     if not child:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Mã đăng ký không hợp lệ hoặc không tìm thấy trẻ tương ứng",
+            detail="Hồ sơ trẻ tương ứng với mã không còn tồn tại",
         )
+
+    # Tiêu code trước khi tạo device (chống enroll song song 2 máy với 1 mã)
+    enroll_code.used_at = now
 
     new_token = secrets.token_urlsafe(32)
     token_hash = bcrypt.hashpw(new_token.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")

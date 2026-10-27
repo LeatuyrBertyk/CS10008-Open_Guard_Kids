@@ -1,10 +1,11 @@
 """Module đăng ký máy (enrollment) - chạy lần đầu tiên.
 
 Luồng:
-1. Người dùng chạy: python -m agent.enroll --code DEMO2024
-2. Script gọi ServerClient.enroll(code)
-3. Lưu device_token vào config
-4. In hướng dẫn tiếp theo
+1. Phụ huynh tạo mã ghép đôi trên dashboard (8 ký tự, hạn 10 phút)
+2. Người dùng chạy: python -m agent.enroll --code <mã>
+3. Script gọi ServerClient.enroll(code)
+4. Lưu device_token vào config
+5. In hướng dẫn tiếp theo
 """
 
 import sys
@@ -77,7 +78,7 @@ def main():
     parser.add_argument(
         "--code", "-c",
         required=True,
-        help="Mã đăng ký do phụ huynh cấp (ví dụ: DEMO2024)",
+        help="Mã 8 ký tự do phụ huynh tạo trên dashboard (hạn 10 phút)",
     )
     args = parser.parse_args()
     run_enrollment(args.code)
