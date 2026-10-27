@@ -338,19 +338,6 @@ class InfoWindow:
         except Exception as e:
             logger.error(f"Lỗi refresh: {e}")
 
-    def _show_startup_notification(self):
-        """NT1: Hiển thị balloon notification khi user mở máy."""
-        if HAS_PYSTRAY and self.icon:
-            try:
-                self.icon.notify(
-                    "🛡️ OGK Parental Control đang chạy\n"
-                    "Bố mẹ đang hỗ trợ bạn dùng máy an toàn. "
-                    "Click vào biểu tượng để xem chi tiết.",
-                    "OGK đã khởi động"
-                )
-            except Exception as e:
-                logger.debug(f"Không hiển thị được notification: {e}")
-
     def _on_extra_time(self):
         """Con bấm 'Xin thêm giờ'."""
         if HAS_TK:
@@ -539,6 +526,19 @@ class TrayApp:
                 self.icon.notify(message, title)
             except Exception:
                 pass
+
+    def _show_startup_notification(self):
+        """NT1: Hiển thị balloon notification khi user mở máy."""
+        if HAS_PYSTRAY and self.icon:
+            try:
+                self.icon.notify(
+                    "🛡️ OGK Parental Control đang chạy\n"
+                    "Bố mẹ đang hỗ trợ bạn dùng máy an toàn. "
+                    "Click vào biểu tượng để xem chi tiết.",
+                    "OGK đã khởi động"
+                )
+            except Exception as e:
+                logger.debug(f"Không hiển thị được notification: {e}")
 
     def _show_info(self, icon, item):
         """Mở cửa sổ thông tin."""

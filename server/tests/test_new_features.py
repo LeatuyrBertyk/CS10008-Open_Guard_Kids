@@ -134,11 +134,12 @@ class TestBlockNotifications:
         """Local server phải có endpoint /block-notifications."""
         # Kiểm tra bằng cách tạo LocalStateProvider
         import tempfile
+        from pathlib import Path
         from agent.local_cache import LocalCache
         from agent.local_server import LocalStateProvider
 
         with tempfile.TemporaryDirectory() as tmp:
-            cache = LocalCache(cache_dir=tmp)
+            cache = LocalCache(db_path=Path(tmp) / "test.db")
             provider = LocalStateProvider(cache, get_status_func=lambda: {})
             notifs = provider.get_block_notifications()
             assert isinstance(notifs, list)
