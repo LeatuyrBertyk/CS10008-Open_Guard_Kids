@@ -32,6 +32,7 @@ from server.config import (
     PROJECT_ROOT, print_config, is_production,
 )
 from server.routers import auth, devices, policies, events, reports, requests as requests_router
+from server.routers.devices import get_device_by_token
 from server.routers import audit as audit_router
 from server.rate_limiter import setup_rate_limiting
 from server.services.ws_manager import ws_manager
@@ -102,8 +103,21 @@ async def websocket_agent_endpoint(websocket: WebSocket, device_id: int):
     - {"action": "lock_now"} - khóa máy ngay
     - {"action": "policy_update", "policy": {...}} - đổi policy ngay
     - {"action": "reboot_required"} - yêu cầu restart
+
+    Xác thực (audit #15, spec F5): agent phải kèm device token hợp lệ
+    (?token=...) khớp với device_id trong path. Không khớp → close 1008.
     """
-    # TODO: xác thực qua token query param
+    token = websocket.query_params.get("token", "")
+    db = next(get_db())
+    try:
+        device = get_device_by_token(db, token)
+    finally:
+        db.close()
+    if device is None or device.id != device_id:
+        # Từ chối ngay trước accept (hoặc close với 1008 nếu chưa accept được)
+        await websocket.close(code=1008, reason="Unauthorized device token")
+        return
+
     await ws_manager.connect(websocket, device_id)
     try:
         # Gửi hello message

@@ -44,9 +44,14 @@ class AgentWebSocketClient:
         server_url = config.get("server_url", "http://localhost:8000")
         # Đổi http → ws, https → wss
         ws_url = server_url.replace("https://", "wss://").replace("http://", "ws://")
-        url = f"{ws_url}/ws/agent/{device_id}"
 
-        logger.info(f"WS client kết nối tới {url}")
+        # Xác thực (audit #15, spec F5): server yêu cầu device token
+        # (?token=...) khớp device_id. Không có token → server close 1008.
+        device_token = config.get("device_token", "")
+        token_qs = f"?token={device_token}" if device_token else ""
+        url = f"{ws_url}/ws/agent/{device_id}{token_qs}"
+
+        logger.info(f"WS client kết nối tới {ws_url}/ws/agent/{device_id} (token={'có' if device_token else 'thiếu'})")
         try:
             async with websockets.connect(url) as ws:
                 self._ws = ws

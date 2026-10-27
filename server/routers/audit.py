@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Request, Query
 from sqlalchemy.orm import Session
 
 from server.db.session import get_db
-from server.services.audit_service import get_logs_for_child, log_action
+from server.services.audit_service import get_logs_for_child, get_logs_for_parent, log_action
 from server.services.event_service import get_usage_stats_for_child
 from server.services.ws_manager import ws_manager
 from server.routers.devices import get_device_by_token, get_device_or_401
@@ -71,15 +71,12 @@ def list_audit_logs(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Phụ huynh xem nhật ký kiểm toán (mọi action, có phân trang)."""
-    total = db.query(AuditLog).count()
-    logs = (
-        db.query(AuditLog)
-        .order_by(AuditLog.timestamp.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
+    """Phụ huynh xem nhật ký kiểm toán của CON MÌNH (audit #16, spec F5).
+
+    Không còn trả mọi log của mọi user: parent chỉ thấy log của
+    devices/policies thuộc children của họ; admin thấy tất cả.
+    """
+    logs, total = get_logs_for_parent(db, current_user, page=page, page_size=page_size)
     total_pages = (total + page_size - 1) // page_size if page_size > 0 else 0
 
     items = [AuditLogEntry.model_validate(log) for log in logs]
