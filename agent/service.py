@@ -59,6 +59,7 @@ class AgentCore:
             self.cache,
             on_policy_update=self._on_policy_update,
             on_force_lock=self._on_force_lock,
+            on_offline_fail_closed=self._on_offline_fail_closed,
         )
         self.screentime = ScreenTimeCounter(
             self.cache,
@@ -214,6 +215,33 @@ class AgentCore:
         try:
             self.events.record(
                 event_type="force_locked",
+                app_name="",
+                duration_seconds=0,
+            )
+        except Exception:
+            pass
+
+    def _on_offline_fail_closed(self):
+        """Offline >= N ngày (spec §2.3 - quyết định fail-closed của nhóm):
+
+        Giữ chính sách ĐÃ CẤU (cache) + tự động khóa máy, KHÔNG mở tự do.
+        Agent tiếp tục đếm giờ và đệm sự kiện trong khi offline; khi server
+        trở lại, fail-closed được reset sau 1 heartbeat thành công.
+        """
+        self.logger.warning(
+            "Fail-closed: giữ chính sách cache + khóa máy vì offline quá lâu"
+        )
+        # Áp lại policy cache (nếu có) để chặn app/domain vẫn hoạt động
+        cached_policy = self.cache.get_state("current_policy", {})
+        if cached_policy:
+            self._apply_policy(cached_policy)
+        self.cache.set_state("is_locked", True)
+        self.app_controller.set_locked(True)
+        if self.dns_proxy:
+            self.dns_proxy.set_locked(True)
+        try:
+            self.events.record(
+                event_type="offline_fail_closed",
                 app_name="",
                 duration_seconds=0,
             )

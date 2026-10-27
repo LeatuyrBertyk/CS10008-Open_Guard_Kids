@@ -2,14 +2,20 @@
 
 Đồng thời nhận policy mới (nếu phụ huynh vừa thay đổi) và lệnh
 force_lock (nếu hết giờ).
+
+Chế độ offline (spec §2.3, fail-closed): nếu không liên lạc được với
+server >= OFFLINE_FAIL_CLOSED_DAYS ngày, agent giữ chính sách ĐÃ CẤU
+(cache) và tự chuyển sang chế độ khóa — không bao giờ "mở tự do" chỉ
+vì server vắng mặt (quyết định của nhóm, bảo vệ khi vấn đáp).
 """
 
 import threading
 import time
 import logging
 from typing import Optional, Callable
+from datetime import datetime
 
-from shared.constants import HEARTBEAT_INTERVAL_SECONDS
+from shared.constants import HEARTBEAT_INTERVAL_SECONDS, OFFLINE_FAIL_CLOSED_DAYS
 from agent.client import ServerClient
 from agent.local_cache import LocalCache
 
@@ -25,19 +31,22 @@ class HeartbeatThread:
         cache: LocalCache,
         on_policy_update: Optional[Callable[[dict], None]] = None,
         on_force_lock: Optional[Callable[[], None]] = None,
+        on_offline_fail_closed: Optional[Callable[[], None]] = None,
     ):
         """Khởi tạo.
 
         Args:
             client: ServerClient
-            cache: LocalCache (để lấy usage_today và pending count)
+            cache: LocalCache (để lấy usage_today, pending count, last success)
             on_policy_update: callback khi nhận policy mới
             on_force_lock: callback khi server yêu cầu khóa máy
+            on_offline_fail_closed: callback khi offline >= N ngày (fail-closed)
         """
         self.client = client
         self.cache = cache
         self.on_policy_update = on_policy_update
         self.on_force_lock = on_force_lock
+        self.on_offline_fail_closed = on_offline_fail_closed
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._current_policy: dict = {}
@@ -85,8 +94,15 @@ class HeartbeatThread:
             )
         except Exception as e:
             logger.warning(f"Heartbeat thất bại: {e}")
+            # Fail-closed (spec §2.3): theo dõi thời gian mất liên lạc;
+            # khi vượt ngưỡng N ngày → khóa máy, không mở tự do.
+            self._check_offline_fail_closed()
             return
 
+        # Ghi nhận thời điểm liên lạc thành công (reset bộ đếm offline)
+        self.cache.set_state(
+            "last_heartbeat_success_at", datetime.utcnow().isoformat()
+        )
         logger.debug(f"Heartbeat OK: usage={usage}min, pending={pending}")
 
         # Xử lý policy update
@@ -110,7 +126,6 @@ class HeartbeatThread:
         try:
             stats = self.client.get_usage_stats(days=7)
             if stats and "error" not in stats:
-                from datetime import datetime
                 stats["computed_at"] = datetime.utcnow().isoformat()
                 self.cache.set_state("usage_stats_7d", stats)
         except Exception as e:
@@ -120,11 +135,34 @@ class HeartbeatThread:
         try:
             audit = self.client.get_audit_log(page=1, page_size=20)
             if audit and "error" not in audit:
-                from datetime import datetime
                 audit["computed_at"] = datetime.utcnow().isoformat()
                 self.cache.set_state("audit_log_cache", audit)
         except Exception as e:
             logger.debug(f"Không lấy được audit log: {e}")
+
+    def _check_offline_fail_closed(self):
+        """Nếu đã >= OFFLINE_FAIL_CLOSED_DAYS ngày không liên lạc được
+        với server, kích hoạt chế độ khóa (fail-closed)."""
+        last = self.cache.get_state("last_heartbeat_success_at")
+        if not last:
+            # Chưa từng liên lạc được (hoặc máy mới): chưa có policy nào
+            # để áp → giữ chế độ khóa cho tới khi enroll + heartbeat OK.
+            # Đây là hành vi fail-closed an toàn theo NT6.
+            if self.on_offline_fail_closed:
+                self.on_offline_fail_closed()
+            return
+        try:
+            last_dt = datetime.fromisoformat(last)
+        except ValueError:
+            return
+        offline_days = (datetime.utcnow() - last_dt).days
+        if offline_days >= OFFLINE_FAIL_CLOSED_DAYS:
+            logger.warning(
+                f"Offline {offline_days} ngày (>= {OFFLINE_FAIL_CLOSED_DAYS}) "
+                f"→ fail-closed: giữ chính sách cache + khóa máy"
+            )
+            if self.on_offline_fail_closed:
+                self.on_offline_fail_closed()
 
     def send_once_sync(self):
         """Gửi heartbeat 1 lần (không qua thread) - dùng khi cần test."""

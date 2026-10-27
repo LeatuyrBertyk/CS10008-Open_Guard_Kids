@@ -1,15 +1,47 @@
 """Service xử lý logic về Policy (luật áp dụng cho thiết bị)."""
 
 from typing import Optional
-from datetime import datetime
+from datetime import datetime, timedelta
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from server.db.models import Policy, Device
+from server.db.models import Policy, Device, Request as RequestModel
+from shared.constants import REQUEST_APPROVED
 
 
 def get_policy_by_device(db: Session, device_id: int) -> Optional[Policy]:
     """Lấy policy hiện tại của 1 device."""
     return db.query(Policy).filter(Policy.device_id == device_id).first()
+
+
+def today_granted_minutes(db: Session, device_id: int, now: Optional[datetime] = None) -> int:
+    """Tổng số phút được phụ huynh cộng thêm CHO HÔM NAY (UTC day boundary).
+
+    Ngữ nghĩa grant (quyết định của nhóm, audit #13): 'xin thêm giờ' là
+    one-time — chỉ hiệu lực trong ngày được duyệt, tự revert khi sang ngày
+    mới (không tăng vĩnh viễn max_minutes_per_day).
+    """
+    now = now or datetime.utcnow()
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    total = (
+        db.query(func.coalesce(func.sum(RequestModel.grant_minutes), 0))
+        .filter(
+            RequestModel.device_id == device_id,
+            RequestModel.status == REQUEST_APPROVED,
+            RequestModel.request_type == "extra_time",
+            RequestModel.grant_minutes > 0,
+            RequestModel.responded_at >= day_start,
+            RequestModel.responded_at < day_start + timedelta(days=1),
+        )
+        .scalar()
+    )
+    return int(total or 0)
+
+
+def effective_max_minutes_per_day(db: Session, device_id: int, policy: Policy,
+                                  now: Optional[datetime] = None) -> int:
+    """Hạn mức hiệu lực = hạn mức gốc + phút được cộng trong hôm nay."""
+    return policy.max_minutes_per_day + today_granted_minutes(db, device_id, now)
 
 
 def create_default_policy(db: Session, device_id: int) -> Policy:
@@ -74,11 +106,17 @@ def update_policy(
     return policy
 
 
-def policy_to_dict(policy: Policy) -> dict:
-    """Chuyển Policy ORM object thành dict (để gửi cho Agent)."""
+def policy_to_dict(policy: Policy, extra_minutes: int = 0) -> dict:
+    """Chuyển Policy ORM object thành dict (để gửi cho Agent).
+
+    extra_minutes: phút 'xin thêm giờ' được duyệt CHO HÔM NAY (audit #13,
+    one-time — tự revert qua ngày). Thêm vào max_minutes_per_day để agent
+    nhận đúng hạn mức hiệu lực, đồng thời giữ trường gốc không đổi.
+    """
     return {
         "device_id": policy.device_id,
-        "max_minutes_per_day": policy.max_minutes_per_day,
+        "max_minutes_per_day": policy.max_minutes_per_day + extra_minutes,
+        "granted_minutes_today": extra_minutes,
         "blocked_apps": policy.blocked_apps or [],
         "blocked_domains": policy.blocked_domains or [],
         "allowed_domains": policy.allowed_domains or [],

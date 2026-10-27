@@ -318,11 +318,13 @@ async def heartbeat(
     db.commit()
 
     policy = policy_service.get_policy_by_device(db, device.id)
-    policy_dict = policy_service.policy_to_dict(policy) if policy else None
+    # Hạn mức hiệu lực = gốc + phút 'xin thêm giờ' được duyệt hôm nay (audit #13, one-time)
+    granted = policy_service.today_granted_minutes(db, device.id) if policy else 0
+    policy_dict = policy_service.policy_to_dict(policy, extra_minutes=granted) if policy else None
 
-    # Kiểm tra xem có cần force lock không (vd quá giờ)
+    # Kiểm tra xem có cần force lock không (vd quá giờ) — so với hạn mức hiệu lực
     force_lock = False
-    if policy and usage_minutes >= policy.max_minutes_per_day and not is_locked:
+    if policy and policy_dict and usage_minutes >= policy_dict["max_minutes_per_day"] and not is_locked:
         force_lock = True
         device.is_locked = True
         db.commit()
@@ -330,7 +332,7 @@ async def heartbeat(
         # Agent có thể nhận lệnh này ngay, không cần đợi heartbeat kế tiếp
         await send_lock_now(
             device.id,
-            reason=f"Đã dùng {usage_minutes}/{policy.max_minutes_per_day} phút hôm nay",
+            reason=f"Đã dùng {usage_minutes}/{policy_dict['max_minutes_per_day']} phút hôm nay",
         )
 
     return {
@@ -360,7 +362,9 @@ def get_device_policy(
     policy = policy_service.get_policy_by_device(db, device_id)
     if not policy:
         raise HTTPException(status_code=404, detail="Chưa có policy")
-    return policy_service.policy_to_dict(policy)
+    # Hạn mức hiệu lực = gốc + phút 'xin thêm giờ' được duyệt hôm nay (audit #13)
+    granted = policy_service.today_granted_minutes(db, device_id)
+    return policy_service.policy_to_dict(policy, extra_minutes=granted)
 
 
 # ==========================================

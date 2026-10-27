@@ -11,7 +11,7 @@ from server.db.session import get_db
 from server.db.models import Device, Child, Request as RequestModel, User
 from server.services import policy_service
 from server.services.audit_service import log_action
-from server.services.ws_manager import send_notify
+from server.services.ws_manager import send_notify, send_policy_update
 from server.auth import get_current_user, get_client_ip
 from server.rate_limiter import limiter
 from shared.constants import (
@@ -168,12 +168,18 @@ async def respond_request(
 
     db.commit()
 
+    # Grant 'xin thêm giờ' (quyết định của nhóm, audit #13): one-time,
+    # HẾT HIỆU LỰC KHI SANG NGÀY MỚI. Không tăng vĩnh viễn
+    # policy.max_minutes_per_day — hạn mức hiệu lực được tính động từ
+    # Request.grant_minutes trong policy_service.today_granted_minutes().
+    # Agent nhận hạn mức hiệu lực qua heartbeat / WS push (policy_to_dict
+    # có extra_minutes) — nếu agent đang online, đẩy ngay policy mới.
     if approved and grant > 0 and req.request_type == "extra_time" and device:
         policy = policy_service.get_policy_by_device(db, device.id)
         if policy:
-            policy.max_minutes_per_day += grant
-            policy.updated_at = datetime.utcnow()
-            db.commit()
+            granted = policy_service.today_granted_minutes(db, device.id)
+            policy_dict = policy_service.policy_to_dict(policy, extra_minutes=granted)
+            await send_policy_update(device.id, policy_dict)
 
     log_action(
         db,

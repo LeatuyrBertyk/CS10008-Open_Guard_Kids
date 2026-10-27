@@ -126,6 +126,7 @@ EVENT_LOCK_SCREEN = "lock_screen"
 EVENT_UNLOCK = "unlock"
 EVENT_REQUEST_EXTRA_TIME = "request_extra_time"
 EVENT_REPORT_FALSE_BLOCK = "report_false_block"
+EVENT_OFFLINE_FAIL_CLOSED = "offline_fail_closed"
 
 # ==========================================
 # Trạng thái yêu cầu
@@ -133,3 +134,12 @@ EVENT_REPORT_FALSE_BLOCK = "report_false_block"
 REQUEST_PENDING = "pending"
 REQUEST_APPROVED = "approved"
 REQUEST_REJECTED = "rejected"
+
+# ==========================================
+# Offline / fail-closed (spec §2.3 - quyết định của nhóm)
+# ==========================================
+# Khi agent mất kết nối >= N ngày rồi mới reconnect, chế độ EXTERNAL là
+# fail-closed: máy được giữ/đặt CHẾ ĐỘ KHÓA (không cho chạy tự do).
+# Lý do (dùng khi vấn đáp): đúng tinh thần NT6 "an toàn có ưu tiên tuyệt đối" -
+# nếu fail-open, chỉ cần rút mạng N ngày là vô hiệu hóa toàn bộ kiểm soát.
+OFFLINE_FAIL_CLOSED_DAYS = 7
