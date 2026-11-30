@@ -9,25 +9,34 @@ Dùng SQLite (không phải JSON file) vì:
 - Dễ query: lấy N sự kiện cũ nhất
 """
 
-import sqlite3
 import json
-import threading
 import logging
+import sqlite3
+import threading
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Dict, Any
+from typing import Any, Dict, List, Optional
+
+
+def _local_now():
+    from agent import clock
+
+    return clock.local_now()
+
 
 from shared.constants import (
-    EVENT_TYPES,
     AGENT_LOCAL_DB,
-    MAX_LOCAL_EVENTS,
     EVENT_FLUSH_BATCH_SIZE,
+    EVENT_TYPES,
+    MAX_LOCAL_EVENTS,
 )
 
 logger = logging.getLogger("ogk.agent.cache")
 
+
 def default_db_path() -> Path:
     from agent.config import data_dir
+
     return data_dir() / Path(AGENT_LOCAL_DB).name
 
 
@@ -36,8 +45,11 @@ DB_PATH = None
 
 # Bản cũ dùng tên loại sự kiện khác → ánh xạ sang tập đóng của spec F3
 _LEGACY_TYPES = {
-    "app_end": "app_stop", "app_blocked": "blocked_app", "web_visit": "domain_query",
-    "web_blocked": "blocked_domain", "force_locked": "locked",
+    "app_end": "app_stop",
+    "app_blocked": "blocked_app",
+    "web_visit": "domain_query",
+    "web_blocked": "blocked_domain",
+    "force_locked": "locked",
 }
 
 
@@ -92,8 +104,10 @@ class LocalCache:
     @staticmethod
     def _migrate_legacy(conn: sqlite3.Connection) -> None:
         """Chuyển hàng đợi lược đồ cũ (event_type/app_name/domain) sang lược đồ spec."""
-        rows = conn.execute("SELECT event_type, app_name, domain, duration_seconds, timestamp, "
-                            "client_event_id FROM pending_events WHERE sent = 0").fetchall()
+        rows = conn.execute(
+            "SELECT event_type, app_name, domain, duration_seconds, timestamp, "
+            "client_event_id FROM pending_events WHERE sent = 0"
+        ).fetchall()
         conn.execute("ALTER TABLE pending_events RENAME TO pending_events_legacy")
         conn.execute("""CREATE TABLE pending_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, subject TEXT,
@@ -103,8 +117,11 @@ class LocalCache:
             et = _LEGACY_TYPES.get(et, et)
             if et not in EVENT_TYPES:
                 continue  # cảnh báo hệ thống cũ không thuộc lược đồ sự kiện
-            conn.execute("INSERT INTO pending_events (type, subject, duration_sec, ts, client_event_id) "
-                         "VALUES (?, ?, ?, ?, ?)", (et, dom or app or None, dur or 0, ts, cid))
+            conn.execute(
+                "INSERT INTO pending_events (type, subject, duration_sec, ts, client_event_id) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (et, dom or app or None, dur or 0, ts, cid),
+            )
         conn.execute("DROP TABLE pending_events_legacy")
 
     # ==========================================
@@ -192,9 +209,7 @@ class LocalCache:
             conn = sqlite3.connect(str(self.db_path))
             try:
                 cur = conn.execute("DELETE FROM pending_events")
-                conn.execute(
-                    "DELETE FROM app_state WHERE key NOT IN ('device_id', 'my_key')"
-                )
+                conn.execute("DELETE FROM app_state WHERE key NOT IN ('device_id', 'my_key')")
                 conn.commit()
                 return int(cur.rowcount)
             finally:
@@ -202,9 +217,7 @@ class LocalCache:
 
     def _cleanup_if_needed(self, conn: sqlite3.Connection):
         """Nếu số event chưa gửi vượt quá MAX_LOCAL_EVENTS, xóa bớt cũ nhất."""
-        count = conn.execute(
-            "SELECT COUNT(*) FROM pending_events WHERE sent = 0"
-        ).fetchone()[0]
+        count = conn.execute("SELECT COUNT(*) FROM pending_events WHERE sent = 0").fetchone()[0]
         if count >= MAX_LOCAL_EVENTS:
             # Xóa 10% cũ nhất
             to_delete = MAX_LOCAL_EVENTS // 10
@@ -221,9 +234,7 @@ class LocalCache:
         with self._lock:
             conn = sqlite3.connect(str(self.db_path))
             try:
-                return conn.execute(
-                    "SELECT COUNT(*) FROM pending_events WHERE sent = 0"
-                ).fetchone()[0]
+                return conn.execute("SELECT COUNT(*) FROM pending_events WHERE sent = 0").fetchone()[0]
             finally:
                 conn.close()
 
@@ -248,9 +259,7 @@ class LocalCache:
         with self._lock:
             conn = sqlite3.connect(str(self.db_path))
             try:
-                row = conn.execute(
-                    "SELECT value FROM app_state WHERE key = ?", (key,)
-                ).fetchone()
+                row = conn.execute("SELECT value FROM app_state WHERE key = ?", (key,)).fetchone()
                 if row is None:
                     return default
                 return json.loads(row[0])
@@ -264,12 +273,12 @@ class LocalCache:
     # ==========================================
     @staticmethod
     def _today_str() -> str:
-        return datetime.now().strftime("%Y-%m-%d")
+        from agent import clock  # giờ tin cậy (không theo múi giờ Windows)
+
+        return clock.today_str()
 
     def _usage_state(self) -> dict:
-        return self.get_state("usage_today", {"date": "", "minutes": 0}) or {
-            "date": "", "minutes": 0
-        }
+        return self.get_state("usage_today", {"date": "", "minutes": 0}) or {"date": "", "minutes": 0}
 
     def _monotonic_day(self, state_date: str) -> str:
         """Ngày 'logic' không bao giờ lùi (chống chỉnh đồng hồ, spec F1).
@@ -300,7 +309,7 @@ class LocalCache:
         st = self._today_activity()
         st["blocked"] = int(st.get("blocked", 0)) + 1
         recent = st.setdefault("recent_blocked", [])
-        recent.append({"kind": kind, "subject": subject, "at": datetime.now().strftime("%H:%M")})
+        recent.append({"kind": kind, "subject": subject, "at": _local_now().strftime("%H:%M")})
         st["recent_blocked"] = recent[-10:]
         self.set_state("today_activity", st)
 

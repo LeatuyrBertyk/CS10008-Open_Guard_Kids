@@ -14,8 +14,9 @@ Thứ tự quyết định cho mỗi truy vấn:
    safe.duckduckgo.com, restrict.youtube.com)
 9. Còn lại → chuyển tiếp tới DNS gốc của mạng
 
-Chặn: A → 0.0.0.0, AAAA → ::, kiểu khác → rỗng. Tray UI hiện popup kèm lý
-do + ai đặt luật (NT4).
+Chặn: A → 127.0.0.2 nếu trang chặn (agent/block_page.py) mở được cổng 80,
+ngược lại 0.0.0.0; AAAA → rỗng (khi có trang chặn, để trình duyệt dùng IPv4)
+hoặc ::; kiểu khác → rỗng. Tray UI hiện popup kèm lý do + ai đặt luật (NT4).
 
 DNS gốc (upstream): máy chủ DNS sẵn có của mạng (router/nhà mạng — đọc từ
 cấu hình Windows hoặc `dns_upstream` trong config), tức là y như khi không
@@ -31,7 +32,6 @@ import logging
 import os
 import re
 import socket
-import threading
 from typing import Callable, List, Optional, Tuple
 
 try:
@@ -42,13 +42,16 @@ except ImportError:  # pragma: no cover
     BaseResolver = None
     DNSServer = None
 
+from agent import notifications
 from shared.allowlist import is_domain_allowed
 from shared.classification import (
-    CATEGORY_LABELS_VI, DOH_CANARY_DOMAIN, classify_domain, is_doh_endpoint,
+    CATEGORY_LABELS_VI,
+    DOH_CANARY_DOMAIN,
+    classify_domain,
+    is_doh_endpoint,
 )
 from shared.constants import DNS_PROXY_PORT, DNS_UPSTREAM_HOST, DNS_UPSTREAM_PORT
 from shared.domains import domain_matches, normalize_domain
-from agent import notifications
 
 logger = logging.getLogger("ogk.agent.dns_proxy")
 
@@ -56,10 +59,14 @@ ALLOW, BLOCK, NXDOMAIN, SAFESEARCH = "allow", "block", "nxdomain", "safesearch"
 
 _GOOGLE_RE = re.compile(r"^(www\.)?google\.[a-z]{2,3}(\.[a-z]{2})?$")
 _SAFESEARCH_EXACT = {
-    "bing.com": "strict.bing.com", "www.bing.com": "strict.bing.com",
-    "duckduckgo.com": "safe.duckduckgo.com", "www.duckduckgo.com": "safe.duckduckgo.com",
-    "youtube.com": "restrict.youtube.com", "www.youtube.com": "restrict.youtube.com",
-    "m.youtube.com": "restrict.youtube.com", "youtubei.googleapis.com": "restrict.youtube.com",
+    "bing.com": "strict.bing.com",
+    "www.bing.com": "strict.bing.com",
+    "duckduckgo.com": "safe.duckduckgo.com",
+    "www.duckduckgo.com": "safe.duckduckgo.com",
+    "youtube.com": "restrict.youtube.com",
+    "www.youtube.com": "restrict.youtube.com",
+    "m.youtube.com": "restrict.youtube.com",
+    "youtubei.googleapis.com": "restrict.youtube.com",
     "youtube.googleapis.com": "restrict.youtube.com",
     "www.youtube-nocookie.com": "restrict.youtube.com",
 }
@@ -79,6 +86,7 @@ def detect_system_dns() -> Optional[str]:
     """DNS gốc của mạng (bỏ qua 127.0.0.1 — chính proxy này)."""
     try:
         import winreg
+
         base = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces"
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as root:
             for i in range(winreg.QueryInfoKey(root)[0]):
@@ -101,6 +109,7 @@ def resolve_upstream_host() -> str:
     lưu DNS gốc trước khi chuyển card mạng sang 127.0.0.1) → registry → hằng dự phòng."""
     try:
         from agent.config import get
+
         configured = get("dns_upstream")
         if configured:
             return configured
@@ -113,10 +122,13 @@ def resolve_upstream_host() -> str:
 
 
 class FilteringResolver(BaseResolver if BaseResolver else object):
-
-    def __init__(self, event_queue, upstream_host: Optional[str] = None,
-                 upstream_port: int = DNS_UPSTREAM_PORT,
-                 on_block: Optional[Callable[[str, str], None]] = None):
+    def __init__(
+        self,
+        event_queue,
+        upstream_host: Optional[str] = None,
+        upstream_port: int = DNS_UPSTREAM_PORT,
+        on_block: Optional[Callable[[str, str], None]] = None,
+    ):
         if BaseResolver:
             super().__init__()
         self.event_queue = event_queue
@@ -131,19 +143,35 @@ class FilteringResolver(BaseResolver if BaseResolver else object):
         self._lock_reason = ""
         self._rule_owner: Optional[str] = None
         self._rule_updated_at: Optional[str] = None
+        self.block_ip = "0.0.0.0"  # 127.0.0.2 khi trang chặn đang chạy
 
-    def update_policy(self, blocked_domains: List[str], allowed_domains: Optional[List[str]] = None,
-                      blocked_categories: Optional[List[str]] = None, safesearch: bool = False,
-                      updated_by: Optional[str] = None, updated_at: Optional[str] = None):
+    def explain(self, domain: str) -> Tuple[str, str, str]:
+        """Cho trang chặn: (lý do, người đặt luật, thời điểm cập nhật)."""
+        action, reason = self.decide(domain)
+        if action not in (BLOCK, NXDOMAIN):
+            reason = "Trang vừa được bỏ chặn — hãy tải lại trang sau ít phút"
+        return reason, self._rule_owner or "", self._rule_updated_at or ""
+
+    def update_policy(
+        self,
+        blocked_domains: List[str],
+        allowed_domains: Optional[List[str]] = None,
+        blocked_categories: Optional[List[str]] = None,
+        safesearch: bool = False,
+        updated_by: Optional[str] = None,
+        updated_at: Optional[str] = None,
+    ):
         self._blocked_domains = [normalize_domain(d) for d in (blocked_domains or []) if d]
         self._allowed_domains_extra = [normalize_domain(d) for d in (allowed_domains or []) if d]
         self._blocked_categories = set(blocked_categories or [])
         self._safesearch = bool(safesearch)
         self._rule_owner = updated_by
         self._rule_updated_at = updated_at
-        logger.info(f"Luật web: chặn {len(self._blocked_domains)} tên miền, cho phép "
-                    f"{len(self._allowed_domains_extra)}, nhóm {sorted(self._blocked_categories)}, "
-                    f"SafeSearch={'bật' if self._safesearch else 'tắt'}")
+        logger.info(
+            f"Luật web: chặn {len(self._blocked_domains)} tên miền, cho phép "
+            f"{len(self._allowed_domains_extra)}, nhóm {sorted(self._blocked_categories)}, "
+            f"SafeSearch={'bật' if self._safesearch else 'tắt'}"
+        )
 
     def set_locked(self, locked: bool, reason: str = ""):
         self._is_locked = bool(locked)
@@ -158,10 +186,13 @@ class FilteringResolver(BaseResolver if BaseResolver else object):
             return ALLOW, ""
         if d == DOH_CANARY_DOMAIN:
             return NXDOMAIN, "Tắt DNS-over-HTTPS của trình duyệt để bộ lọc hoạt động"
+        # "Cho phép" nghĩa là KHÔNG CHẶN, không phải tắt SafeSearch: phụ huynh
+        # cho phép youtube.com / google.com thì vẫn cưỡng chế chế độ an toàn (F2)
+        safe = SAFESEARCH if self._safesearch and safesearch_target(qname) else ALLOW
         if is_domain_allowed(d):
-            return ALLOW, ""
+            return safe, ""
         if any(domain_matches(d, a) for a in self._allowed_domains_extra):
-            return ALLOW, ""
+            return safe, ""
         if is_doh_endpoint(d):
             return BLOCK, "Máy chủ DNS mã hóa (DoH) bị chặn để bộ lọc không bị vượt qua"
         if self._is_locked:
@@ -192,9 +223,11 @@ class FilteringResolver(BaseResolver if BaseResolver else object):
             return reply
 
         if action == BLOCK:
+            page = self.block_ip != "0.0.0.0" and not is_doh_endpoint(qname)
             if qtype == QTYPE.A:
-                reply.add_answer(RR(request.q.qname, QTYPE.A, rdata=A("0.0.0.0"), ttl=60))
-            elif qtype == QTYPE.AAAA:
+                ip = self.block_ip if page else "0.0.0.0"
+                reply.add_answer(RR(request.q.qname, QTYPE.A, rdata=A(ip), ttl=60))
+            elif qtype == QTYPE.AAAA and not page:
                 reply.add_answer(RR(request.q.qname, QTYPE.AAAA, rdata=AAAA("::"), ttl=60))
             if qtype in (QTYPE.A, QTYPE.AAAA) and not is_doh_endpoint(qname):
                 self._on_blocked(qname, reason)
@@ -230,9 +263,14 @@ class FilteringResolver(BaseResolver if BaseResolver else object):
         try:
             if self.event_queue is not None:
                 self.event_queue.blocked_domain(qname)
-            notifications.add(kind="web_blocked", subject=normalize_domain(qname), reason=reason,
-                              rule_owner=self._rule_owner, rule_updated_at=self._rule_updated_at,
-                              locked=self._is_locked)
+            notifications.add(
+                kind="web_blocked",
+                subject=normalize_domain(qname),
+                reason=reason,
+                rule_owner=self._rule_owner,
+                rule_updated_at=self._rule_updated_at,
+                locked=self._is_locked,
+            )
         except Exception as e:
             logger.debug(f"Không ghi được thông báo chặn: {e}")
         if self.on_block:
@@ -255,13 +293,14 @@ class FilteringResolver(BaseResolver if BaseResolver else object):
 
 
 class DNSProxy:
-
     def __init__(self, event_queue, on_block: Optional[Callable[[str, str], None]] = None):
         if not DNSRecord or not DNSServer:
             raise ImportError("Cần cài 'dnslib' để chạy DNS proxy: pip install dnslib")
-        self.resolver = FilteringResolver(event_queue, upstream_host=resolve_upstream_host(),
-                                          on_block=on_block)
+        self.resolver = FilteringResolver(
+            event_queue, upstream_host=resolve_upstream_host(), on_block=on_block
+        )
         self.servers: list = []
+        self.block_page = None
         logger.info(f"DNS gốc của mạng: {self.resolver.upstream_host}")
 
     def update_policy(self, *args, **kwargs):
@@ -278,13 +317,31 @@ class DNSProxy:
                 srv = DNSServer(self.resolver, port=port, address="127.0.0.1", tcp=tcp)
                 srv.start_thread()
                 self.servers.append(srv)
-            except PermissionError:
-                logger.error(f"Không có quyền mở cổng {port} — cần quyền Administrator")
-                break
+            except PermissionError as e:
+                # Windows: WinError 10013 KHÔNG phải do thiếu quyền admin (Windows
+                # không giới hạn cổng < 1024) mà do cổng đang bị tiến trình khác
+                # giữ độc quyền hoặc nằm trong dải cổng bị hệ thống loại trừ.
+                logger.error(
+                    f"Không mở được DNS proxy ({'TCP' if tcp else 'UDP'}) tại 127.0.0.1:{port}: "
+                    f"cổng đang bị chương trình khác dùng hoặc bị hệ thống chặn ({e}). "
+                    f"Kiểm tra: netstat -ano | findstr :{port}"
+                )
+                continue
             except OSError as e:
                 logger.error(f"Không mở được DNS proxy ({'TCP' if tcp else 'UDP'}): {e}")
         if self.servers:
             logger.info(f"DNS proxy chạy tại 127.0.0.1:{port}")
+            self._start_block_page()
+
+    def _start_block_page(self):
+        try:
+            from agent.block_page import BLOCK_PAGE_HOST, BlockPageServer
+
+            self.block_page = BlockPageServer(self.resolver.explain)
+            if self.block_page.start():
+                self.resolver.block_ip = BLOCK_PAGE_HOST
+        except Exception as e:
+            logger.debug(f"Trang chặn không khả dụng: {e}")
 
     def stop(self):
         for srv in self.servers:
@@ -293,3 +350,7 @@ class DNSProxy:
             except Exception:
                 pass
         self.servers = []
+        if self.block_page:
+            self.block_page.stop()
+            self.block_page = None
+        self.resolver.block_ip = "0.0.0.0"

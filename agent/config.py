@@ -80,8 +80,11 @@ def load_config() -> dict:
 
 def save_config(config: dict) -> None:
     with _lock:
-        clean = {k: v for k, v in config.items()
-                 if k not in ("device_token", "access_token", "refresh_token", "policy_signing_key")}
+        clean = {
+            k: v
+            for k, v in config.items()
+            if k not in ("device_token", "access_token", "refresh_token", "policy_signing_key")
+        }
         path = config_path()
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(clean, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -112,6 +115,7 @@ def load_credentials() -> dict:
             raw = path.read_bytes()
             if raw.startswith(b"DPAPI:"):
                 from shared import dpapi
+
                 plain = dpapi.unprotect(base64.b64decode(raw[6:]))
                 if plain is None:
                     return {}
@@ -130,6 +134,7 @@ def save_credentials(updates: dict) -> dict:
         creds.update(updates)
         plain = json.dumps(creds).encode("utf-8")
         from shared import dpapi
+
         blob = dpapi.protect(plain, machine_scope=True)
         content = (b"DPAPI:" + base64.b64encode(blob)) if blob else (b"B64:" + base64.b64encode(plain))
         path = credentials_path()

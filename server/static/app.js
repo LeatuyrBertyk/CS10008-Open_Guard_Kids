@@ -65,6 +65,9 @@ const OGK = {
         blocked_apps: "Ứng dụng bị chặn", blocked_app_hashes: "Mã băm ứng dụng", blocked_domains: "Tên miền bị chặn",
         allowed_domains: "Tên miền luôn cho phép", schedule: "Lịch tuần", bedtime_start: "Giờ ngủ từ",
         bedtime_end: "Giờ ngủ đến", blocked_categories: "Nhóm bị chặn", safesearch_enabled: "SafeSearch",
+        app_allowlist_mode: "Chế độ chỉ cho phép ứng dụng trong danh sách", allowed_apps: "Ứng dụng được phép",
+        allowed_app_hashes: "Mã băm ứng dụng được phép", category_budgets: "Ngân sách theo nhóm",
+        quota_exempt_categories: "Nhóm không trừ vào hạn mức",
         name: "Tên", birth_year: "Năm sinh" },
     CAT_VI: { education: "Giáo dục", entertainment: "Giải trí", social: "Mạng xã hội", games: "Trò chơi",
         inappropriate: "Không phù hợp lứa tuổi", unclassified: "Chưa phân loại" },
@@ -85,13 +88,17 @@ const OGK = {
 
     fmtPolicyValue(field, v) {
         if (v == null || v === "") return "(trống)";
-        if (field === "blocked_categories" && Array.isArray(v))
+        if (field === "category_budgets" && typeof v === "object" && !Array.isArray(v)) {
+            const e = Object.entries(v);
+            return e.length ? e.map(([c, m]) => `${OGK.CAT_VI[c] || c} ${m} phút`).join(", ") : "(không)";
+        }
+        if ((field === "blocked_categories" || field === "quota_exempt_categories") && Array.isArray(v))
             return v.length ? v.map(c => OGK.CAT_VI[c] || c).join(", ") : "(không)";
         if (field === "schedule" && typeof v === "object") {
             const parts = Object.entries(v).map(([d, b]) => [d, OGK.blockedRanges(b)]).filter(([, r]) => r);
             return parts.length ? "chặn " + parts.map(([d, r]) => `${OGK.DAY_VI[d] || d} ${r}`).join("; ") : "cả tuần được dùng";
         }
-        if (field === "blocked_app_hashes" && typeof v === "object") {
+        if ((field === "blocked_app_hashes" || field === "allowed_app_hashes") && typeof v === "object") {
             const e = Object.entries(v);
             return e.length ? e.map(([k, h]) => `${k} (${String(h).slice(0, 8)}…)`).join(", ") : "(trống)";
         }

@@ -22,8 +22,11 @@ DATA = ROOT / "docs" / "testdata"
 
 
 def load(name: str) -> list:
-    return [ln.strip() for ln in (DATA / name).read_text(encoding="utf-8").splitlines()
-            if ln.strip() and not ln.startswith("#")]
+    return [
+        ln.strip()
+        for ln in (DATA / name).read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.startswith("#")
+    ]
 
 
 def default_resolver() -> FilteringResolver:
@@ -39,9 +42,12 @@ def evaluate() -> dict:
     missed = [d for d in should_block if r.decide(d)[0] not in (BLOCK, NXDOMAIN)]
     false_pos = [d for d in education if r.decide(d)[0] in (BLOCK, NXDOMAIN)]
     return {
-        "block_total": len(should_block), "blocked": len(should_block) - len(missed),
-        "block_rate": (len(should_block) - len(missed)) / len(should_block), "missed": missed,
-        "edu_total": len(education), "false_positives": false_pos,
+        "block_total": len(should_block),
+        "blocked": len(should_block) - len(missed),
+        "block_rate": (len(should_block) - len(missed)) / len(should_block),
+        "missed": missed,
+        "edu_total": len(education),
+        "false_positives": false_pos,
     }
 
 

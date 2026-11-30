@@ -38,3 +38,6 @@ dependencies:
       - pytest-cov>=4.1.0
       - httpx>=0.24.0
       - pytest-asyncio>=0.21.0
+
+      # Định dạng & kiểm tra mã (cấu hình trong pyproject.toml)
+      - ruff>=0.6.0

@@ -20,6 +20,7 @@ DEDUP_SECONDS = 30
 
 def _path() -> Path:
     from agent.config import data_dir
+
     return data_dir() / "block_notifications.jsonl"
 
 
@@ -37,14 +38,21 @@ def _read(path: Path) -> List[dict]:
 
 def _write(path: Path, items: List[dict]) -> None:
     tmp = path.with_suffix(".tmp")
-    tmp.write_text("".join(json.dumps(i, ensure_ascii=False) + "\n" for i in items[-MAX_LINES:]),
-                   encoding="utf-8")
+    tmp.write_text(
+        "".join(json.dumps(i, ensure_ascii=False) + "\n" for i in items[-MAX_LINES:]), encoding="utf-8"
+    )
     tmp.replace(path)
 
 
-def add(kind: str, subject: str, reason: str, rule_owner: Optional[str] = None,
-        rule_updated_at: Optional[str] = None, locked: bool = False,
-        title: Optional[str] = None) -> Optional[dict]:
+def add(
+    kind: str,
+    subject: str,
+    reason: str,
+    rule_owner: Optional[str] = None,
+    rule_updated_at: Optional[str] = None,
+    locked: bool = False,
+    title: Optional[str] = None,
+) -> Optional[dict]:
     key = (kind, subject)
     now = time.monotonic()
     with _lock:

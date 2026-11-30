@@ -23,13 +23,18 @@ if str(PROJECT_ROOT) not in sys.path:
 
 def setup_logging():
     from agent.config import data_dir
+
     handlers = [logging.StreamHandler()]
     try:
         handlers.append(logging.FileHandler(data_dir() / "agent.log", encoding="utf-8"))
     except OSError:
         pass
-    logging.basicConfig(level=logging.INFO, handlers=handlers,
-                        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s", datefmt="%H:%M:%S")
+    logging.basicConfig(
+        level=logging.INFO,
+        handlers=handlers,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+    )
     for noisy in ("urllib3", "requests", "websockets", "PIL"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
@@ -68,13 +73,16 @@ def run_tray_only() -> int:
     (chỉ SYSTEM/Administrators đọc được); chỉ cần token cục bộ do service tạo."""
     from agent.local_server import token_path
     from agent.tray_ui import TrayUI
+
     try:
         ok = token_path().read_text().strip() != ""
     except OSError:
         ok = False
     if not ok:
-        print("Không thấy token cục bộ — service OGKAgent chưa chạy hoặc máy chưa được ghép đôi.\n"
-              "Ghép đôi: python -m agent.enroll --code <MÃ>; rồi: sc start OGKAgent")
+        print(
+            "Không thấy token cục bộ — service OGKAgent chưa chạy hoặc máy chưa được ghép đôi.\n"
+            "Ghép đôi: python -m agent.enroll --code <MÃ>; rồi: sc start OGKAgent"
+        )
         return 1
     return TrayUI().run()
 
@@ -87,6 +95,7 @@ def main():
 
     setup_logging()
     from agent.config import is_enrolled
+
     if not is_enrolled() and not args.tray:
         print("Máy chưa được ghép đôi với tài khoản phụ huynh.")
         print("Chạy: python -m agent.enroll --code <MÃ_8_KÝ_TỰ_TỪ_DASHBOARD>")
@@ -98,6 +107,7 @@ def main():
         sys.exit(run_dev_mode())
     else:
         from agent.service import run_as_service
+
         run_as_service()
 
 

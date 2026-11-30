@@ -13,7 +13,6 @@ Tính năng đã tích hợp (theo yêu cầu 2.2):
 """
 
 import sys
-import ssl
 import threading
 from pathlib import Path
 
@@ -23,24 +22,32 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from fastapi.middleware.cors import CORSMiddleware
 
-from server.config import (
-    SERVER_HOST, SERVER_PORT, USE_HTTPS, SSL_CERTFILE, SSL_KEYFILE,
-    PROJECT_ROOT, print_config, is_production,
-)
-from server.routers import auth, devices, policies, events, reports, requests as requests_router
-from server.routers import children as children_router
-from server.routers.devices import get_device_by_token
-from server.routers import audit as audit_router
-from server.rate_limiter import setup_rate_limiting
-from server.services.ws_manager import ws_manager
 from server.auth import resolve_user
-from server.db.session import get_db
+from server.config import (
+    PROJECT_ROOT,
+    SERVER_HOST,
+    SERVER_PORT,
+    SSL_CERTFILE,
+    SSL_KEYFILE,
+    USE_HTTPS,
+    is_production,
+    print_config,
+)
 from server.db.models import User
+from server.db.session import get_db
+from server.rate_limiter import setup_rate_limiting
+from server.routers import audit as audit_router
+from server.routers import auth, devices, events, policies, reports
+from server.routers import children as children_router
+from server.routers import requests as requests_router
+from server.routers import tasks as tasks_router
+from server.routers.devices import get_device_by_token
+from server.services.ws_manager import ws_manager
 
 # ==========================================
 # Tạo FastAPI app
@@ -57,6 +64,7 @@ app = FastAPI(
 # CORS: dashboard phục vụ cùng origin nên KHÔNG cần CORS. Chỉ bật khi
 # cấu hình rõ danh sách origin (không bao giờ "*" kèm cookie phiên).
 import os as _os
+
 _cors = [o.strip() for o in _os.environ.get("OGK_CORS_ORIGINS", "").split(",") if o.strip()]
 if _cors:
     app.add_middleware(
@@ -78,6 +86,7 @@ async def _security_headers(request: Request, call_next):
     if USE_HTTPS:
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
     return response
+
 
 # ==========================================
 # Rate Limiting (yêu cầu 2.2: giới hạn tần suất)
@@ -107,6 +116,7 @@ app.include_router(children_router.router)  # F4: 1:n:m + F3 delete-data
 app.include_router(reports.router)
 app.include_router(requests_router.agent_router)
 app.include_router(requests_router.parent_router)
+app.include_router(tasks_router.router)  # F1: nhiệm vụ thưởng giờ
 app.include_router(audit_router.router)  # NT5: con xem audit log
 
 
@@ -119,9 +129,10 @@ app.include_router(audit_router.router)  # NT5: con xem audit log
 def _retention_purge_loop():
     """Vòng lặp purge định kỳ (chạy trong daemon thread)."""
     import logging
-    from shared.constants import RETENTION_PURGE_INTERVAL_SECONDS
-    from server.services import retention_service
+
     from server.db.session import SessionLocal
+    from server.services import retention_service
+    from shared.constants import RETENTION_PURGE_INTERVAL_SECONDS
 
     log = logging.getLogger("ogk.server.retention")
     while True:
@@ -135,19 +146,21 @@ def _retention_purge_loop():
             # Không được phép crash thread vì purge lỗi (DB khóa, ...)
             log.warning(f"Purge retention thất bại (thử lại chu kỳ sau): {e}")
         import time
+
         time.sleep(RETENTION_PURGE_INTERVAL_SECONDS)
 
 
 def _start_retention_purge():
     """Khởi tạo tác vụ purge: chạy 1 lần ngay + thread nền định kỳ."""
-    from server.services import retention_service
     from server.db.session import SessionLocal
+    from server.services import retention_service
 
     db = SessionLocal()
     try:
         retention_service.purge_expired_data(db)  # purge ngay khi boot
     except Exception:
         import logging
+
         logging.getLogger("ogk.server.retention").warning(
             "Purge khi khởi động thất bại (tác vụ nền sẽ thử lại)", exc_info=True
         )
@@ -163,14 +176,24 @@ def _start_retention_purge():
 
 @app.on_event("startup")
 def _on_app_startup():
+    # Spec F5: production mà không có TLS → không phục vụ (kể cả khi chạy bằng
+    # `uvicorn server.main:app` thay vì `python -m server.main`)
+    from server.tls import transport_problem
+
+    problem = transport_problem()
+    if problem:
+        raise RuntimeError(problem)
     # Lược đồ DB phải khớp phiên bản mã (DB cũ: sao lưu + tạo mới, hoặc thêm cột)
     import logging
+
     from server.db.init_db import ensure_schema
+
     try:
         if ensure_schema():
             logging.getLogger("ogk.server").warning(
                 "DB cũ không tương thích đã được sao lưu (*.legacy-*.db) và tạo mới — "
-                "cần tạo tài khoản và ghép đôi lại agent")
+                "cần tạo tài khoản và ghép đôi lại agent"
+            )
     except Exception:
         logging.getLogger("ogk.server").exception("Không kiểm tra được lược đồ DB")
     _start_retention_purge()
@@ -194,7 +217,9 @@ async def websocket_agent_endpoint(websocket: WebSocket, device_id: int):
     (không lộ vào access log); ?token= chỉ để tương thích. Sai → close 1008.
     """
     auth = websocket.headers.get("authorization", "")
-    token = auth[7:].strip() if auth.lower().startswith("bearer ") else websocket.query_params.get("token", "")
+    token = (
+        auth[7:].strip() if auth.lower().startswith("bearer ") else websocket.query_params.get("token", "")
+    )
     db = next(get_db())
     try:
         device = get_device_by_token(db, token)
@@ -208,11 +233,13 @@ async def websocket_agent_endpoint(websocket: WebSocket, device_id: int):
     await ws_manager.connect(websocket, device_id)
     try:
         # Gửi hello message
-        await websocket.send_json({
-            "type": "hello",
-            "device_id": device_id,
-            "message": "Kết nối thành công. Sẵn sàng nhận lệnh.",
-        })
+        await websocket.send_json(
+            {
+                "type": "hello",
+                "device_id": device_id,
+                "message": "Kết nối thành công. Sẵn sàng nhận lệnh.",
+            }
+        )
 
         # Vòng lặp nhận message từ Agent
         while True:
@@ -259,15 +286,14 @@ def _current_user_from_request(request: Request) -> User | None:
         db.close()
 
 
-def _page(request: Request, template: str, need_login: bool = True,
-          roles: tuple = (), **ctx):
+def _page(request: Request, template: str, need_login: bool = True, roles: tuple = (), **ctx):
     user = _current_user_from_request(request)
     if need_login and user is None:
         return RedirectResponse(url="/login", status_code=302)
     if user is not None and roles and user.role not in roles:
         # child-view chỉ được vào trang báo cáo của chính mình
         if user.role == "child_view" and user.child_id:
-            return RedirectResponse(url=f"/me", status_code=302)
+            return RedirectResponse(url="/me", status_code=302)
         return RedirectResponse(url="/dashboard", status_code=302)
     return templates.TemplateResponse(request, template, {"current_user": user, **ctx})
 
@@ -306,8 +332,7 @@ def child_detail_page(request: Request, child_id: int):
 
 @app.get("/child/{child_id}/policy", response_class=HTMLResponse)
 def policy_edit_page(request: Request, child_id: int, device_id: int | None = None):
-    return _page(request, "policy_edit.html", roles=_WRITERS, child_id=child_id,
-                 device_id=device_id or 0)
+    return _page(request, "policy_edit.html", roles=_WRITERS, child_id=child_id, device_id=device_id or 0)
 
 
 @app.get("/requests", response_class=HTMLResponse)
@@ -328,8 +353,9 @@ def child_view_page(request: Request):
         return RedirectResponse(url="/login", status_code=302)
     if user.role != "child_view":
         return RedirectResponse(url="/dashboard", status_code=302)
-    return templates.TemplateResponse(request, "child_view.html",
-                                      {"current_user": user, "child_id": user.child_id})
+    return templates.TemplateResponse(
+        request, "child_view.html", {"current_user": user, "child_id": user.child_id}
+    )
 
 
 # ==========================================
@@ -342,24 +368,35 @@ def main():
     print_config()
     print()
 
+    from server.tls import transport_problem
+
+    problem = transport_problem()
+    if problem:
+        raise SystemExit(f"[TỪ CHỐI KHỞI ĐỘNG] {problem}")
+    if _os.environ.get("OGK_ALLOW_INSECURE_HTTP", "").lower() == "true" and not USE_HTTPS:
+        print("[CẢNH BÁO] Đang chạy HTTP KHÔNG mã hóa (OGK_ALLOW_INSECURE_HTTP) — chỉ dùng trong lab!")
+
     ssl_kwargs = {}
+    reload = not is_production()
     if USE_HTTPS:
-        # Yêu cầu 2.1: TLS 1.2+ tường minh
-        ssl_kwargs = {
-            "ssl_certfile": SSL_CERTFILE,
-            "ssl_keyfile": SSL_KEYFILE,
-            "ssl_minimum_version": ssl.TLSVersion.TLSv1_2,  # ép dùng TLS 1.2+
-            "ssl_ciphers": "TLSv1.2:!eNULL:!aNULL",  # chỉ dùng cipher an toàn
-        }
+        # Spec F5: TLS 1.2+ tường minh (xem server/tls.py — uvicorn.run không có
+        # tham số ssl_minimum_version, truyền vào sẽ crash khi khởi động)
+        from server.tls import uvicorn_ssl_kwargs
+
+        for f in (SSL_CERTFILE, SSL_KEYFILE):
+            if not Path(f).is_file():
+                raise SystemExit(f"[HTTPS] Không thấy {f}. Tạo chứng chỉ: python scripts/gen_cert.py")
+        ssl_kwargs, reload_ok = uvicorn_ssl_kwargs(SSL_CERTFILE, SSL_KEYFILE)
+        reload = reload and reload_ok
         print(f"[HTTPS] cert: {SSL_CERTFILE}")
         print(f"[HTTPS] key:  {SSL_KEYFILE}")
-        print(f"[HTTPS] TLS 1.2+ enforced")
+        print("[HTTPS] TLS 1.2+ enforced")
 
     uvicorn.run(
         "server.main:app",
         host=SERVER_HOST,
         port=SERVER_PORT,
-        reload=not is_production(),
+        reload=reload,
         log_level="info",
         **ssl_kwargs,
     )

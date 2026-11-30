@@ -9,7 +9,6 @@ Lệnh nào không giao được qua WS sẽ nằm trong hàng lệnh chờ củ
 được trả về ở heartbeat kế tiếp — không mất lệnh khi máy offline.
 """
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -20,11 +19,17 @@ logger = logging.getLogger("ogk.agent.ws")
 
 
 class AgentWebSocketClient:
-
-    def __init__(self, on_lock_now=None, on_unlock=None, on_policy_update=None, on_notify=None,
-                 on_delete_local_data=None, on_add_time=None,
-                 on_command: Optional[Callable[[dict], None]] = None,
-                 token_provider: Optional[Callable[[], str]] = None):
+    def __init__(
+        self,
+        on_lock_now=None,
+        on_unlock=None,
+        on_policy_update=None,
+        on_notify=None,
+        on_delete_local_data=None,
+        on_add_time=None,
+        on_command: Optional[Callable[[dict], None]] = None,
+        token_provider: Optional[Callable[[], str]] = None,
+    ):
         self.on_lock_now = on_lock_now
         self.on_unlock = on_unlock
         self.on_policy_update = on_policy_update
@@ -51,8 +56,9 @@ class AgentWebSocketClient:
         except ImportError:
             logger.error("websockets chưa cài: pip install websockets")
             return
-        from agent.config import load_config
         from agent.client import normalize_fingerprint
+        from agent.config import load_config
+
         cfg = load_config()
         server_url = cfg.get("server_url", "http://127.0.0.1:8000").rstrip("/")
         ws_url = server_url.replace("https://", "wss://").replace("http://", "ws://")

@@ -97,4 +97,5 @@ coverage.xml
 agent/credentials.bin
 agent/local_token.txt
 agent/notifications.jsonl
+agent/block_notifications.jsonl
 local_token.txt

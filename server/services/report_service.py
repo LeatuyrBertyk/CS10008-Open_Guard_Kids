@@ -1,7 +1,7 @@
 """Service tổng hợp báo cáo cho dashboard (mô hình 1 phụ huynh : n trẻ : m thiết bị)."""
 
 from datetime import datetime
-from typing import Optional, List
+from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -12,8 +12,10 @@ ONLINE_THRESHOLD_SECONDS = 150  # > 2 nhịp heartbeat 60s
 
 
 def is_online(device: Device) -> bool:
-    return bool(device.last_seen) and \
-        (datetime.utcnow() - device.last_seen).total_seconds() < ONLINE_THRESHOLD_SECONDS
+    return (
+        bool(device.last_seen)
+        and (datetime.utcnow() - device.last_seen).total_seconds() < ONLINE_THRESHOLD_SECONDS
+    )
 
 
 def device_to_dict(db: Session, device: Device, with_policy: bool = False) -> dict:
@@ -33,8 +35,9 @@ def device_to_dict(db: Session, device: Device, with_policy: bool = False) -> di
     return out
 
 
-def get_child_summary(db: Session, child_id: int, days: int = 7,
-                      tz_offset_minutes: int = 0) -> Optional[dict]:
+def get_child_summary(
+    db: Session, child_id: int, days: int = 7, tz_offset_minutes: int = 0
+) -> Optional[dict]:
     """Báo cáo đầy đủ cho 1 trẻ: mọi thiết bị + biểu đồ + top 10 + yêu cầu."""
     child = db.query(Child).filter(Child.id == child_id).first()
     if not child:
@@ -42,9 +45,9 @@ def get_child_summary(db: Session, child_id: int, days: int = 7,
 
     devices = db.query(Device).filter(Device.child_id == child_id).order_by(Device.id).all()
     device_ids = [d.id for d in devices]
-    report = event_service.build_report(db, child_id, days=days,
-                                        tz_offset_minutes=tz_offset_minutes,
-                                        device_ids=device_ids)
+    report = event_service.build_report(
+        db, child_id, days=days, tz_offset_minutes=tz_offset_minutes, device_ids=device_ids
+    )
     dev_dicts = [device_to_dict(db, d, with_policy=True) for d in devices]
     first = dev_dicts[0] if dev_dicts else None
     return {
@@ -68,17 +71,19 @@ def get_all_children_summary(db: Session, parent_id: int) -> List[dict]:
         devices = db.query(Device).filter(Device.child_id == child.id).order_by(Device.id).all()
         dev_dicts = [device_to_dict(db, d) for d in devices]
         first = dev_dicts[0] if dev_dicts else None
-        results.append({
-            "child_id": child.id,
-            "child_name": child.name,
-            "birth_year": child.birth_year,
-            "devices": dev_dicts,
-            "device_count": len(dev_dicts),
-            # Tương thích ngược (thiết bị đầu tiên)
-            "device_id": first["id"] if first else None,
-            "device_hostname": first["hostname"] if first else "Chưa đăng ký",
-            "is_online": any(d["is_online"] for d in dev_dicts),
-            "last_seen": first["last_seen"] if first else None,
-            "usage_today": sum(d["usage_today"] or 0 for d in dev_dicts),
-        })
+        results.append(
+            {
+                "child_id": child.id,
+                "child_name": child.name,
+                "birth_year": child.birth_year,
+                "devices": dev_dicts,
+                "device_count": len(dev_dicts),
+                # Tương thích ngược (thiết bị đầu tiên)
+                "device_id": first["id"] if first else None,
+                "device_hostname": first["hostname"] if first else "Chưa đăng ký",
+                "is_online": any(d["is_online"] for d in dev_dicts),
+                "last_seen": first["last_seen"] if first else None,
+                "usage_today": sum(d["usage_today"] or 0 for d in dev_dicts),
+            }
+        )
     return results

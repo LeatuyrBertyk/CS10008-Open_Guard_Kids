@@ -13,7 +13,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from server.db.models import Child, Device, User
-from shared.constants import ROLE_ADMIN, ROLE_PARENT, ROLE_CHILD_VIEW
+from shared.constants import ROLE_ADMIN, ROLE_CHILD_VIEW, ROLE_PARENT
 
 
 def _forbidden():

@@ -5,8 +5,9 @@ Pydantic tự động validate kiểu dữ liệu khi nhận request,
 """
 
 from datetime import datetime
-from typing import Optional, List, Generic, TypeVar
-from pydantic import BaseModel, Field, ConfigDict
+from typing import Generic, List, Optional, TypeVar
+
+from pydantic import BaseModel, ConfigDict, Field
 
 
 # ==========================================
@@ -18,6 +19,7 @@ class _Base(BaseModel):
     - from_attributes=True: cho phép tạo schema từ SQLAlchemy ORM object
     - str_strip_whitespace=True: tự động strip whitespace
     """
+
     model_config = ConfigDict(
         from_attributes=True,
         str_strip_whitespace=True,
@@ -38,6 +40,7 @@ class PaginationParams(_Base):
         def list_items(params: PaginationParams = Depends()):
             ...
     """
+
     page: int = Field(1, ge=1, description="Số trang, bắt đầu từ 1")
     page_size: int = Field(20, ge=1, le=100, description="Số item mỗi trang (1-100)")
 
@@ -52,6 +55,7 @@ class PaginationParams(_Base):
 
 class PageInfo(_Base):
     """Thông tin về 1 trang."""
+
     page: int
     page_size: int
     total: int
@@ -66,6 +70,7 @@ class PageResponse(_Base, Generic[T]):
     Sử dụng:
         PageResponse[EventInfo](items=events, page_info=info)
     """
+
     items: List[T]
     page_info: PageInfo
 
@@ -75,12 +80,14 @@ class PageResponse(_Base, Generic[T]):
 # ==========================================
 class LoginRequest(_Base):
     """Schema cho POST /api/auth/login."""
+
     username: str = Field(..., min_length=1, max_length=64, examples=["admin"])
     password: str = Field(..., min_length=1, max_length=128, examples=["mat-khau-cua-ban"])
 
 
 class TokenResponse(_Base):
     """Schema trả về sau khi đăng nhập thành công."""
+
     access_token: str
     token_type: str = "bearer"
     expires_in: int  # số giây
@@ -88,6 +95,7 @@ class TokenResponse(_Base):
 
 class UserInfo(_Base):
     """Thông tin user trả về cho client."""
+
     id: int
     username: str
     role: str
@@ -102,12 +110,14 @@ class EnrollRequest(_Base):
 
     Agent gửi lên lần đầu tiên để đăng ký máy với server.
     """
-    device_code: str = Field(..., min_length=4, max_length=64,
-                             description="Mã đăng ký do phụ huynh tạo trên web")
-    hostname: str = Field(..., min_length=1, max_length=128,
-                          description="Tên máy tính của con")
-    os_version: str = Field(..., max_length=128,
-                            description="Phiên bản Windows, ví dụ: 'Windows 11 Pro 23H2'")
+
+    device_code: str = Field(
+        ..., min_length=4, max_length=64, description="Mã đăng ký do phụ huynh tạo trên web"
+    )
+    hostname: str = Field(..., min_length=1, max_length=128, description="Tên máy tính của con")
+    os_version: str = Field(
+        ..., max_length=128, description="Phiên bản Windows, ví dụ: 'Windows 11 Pro 23H2'"
+    )
     mac_address: Optional[str] = Field(None, max_length=32)
 
 
@@ -117,6 +127,7 @@ class EnrollResponse(_Base):
     device_token phải được lưu an toàn trên máy con,
     dùng cho mọi request sau này.
     """
+
     device_id: int
     device_token: str
     child_name: str
@@ -128,6 +139,7 @@ class HeartbeatRequest(_Base):
 
     Agent gửi định kỳ mỗi 60s để báo "tôi vẫn sống".
     """
+
     usage_minutes_today: int = Field(..., ge=0, description="Số phút đã dùng hôm nay")
     is_locked: bool = Field(False, description="Máy đang trong trạng thái khóa")
     pending_events_count: int = Field(0, ge=0, description="Số sự kiện chưa gửi lên server")
@@ -138,6 +150,7 @@ class HeartbeatResponse(_Base):
 
     Có thể kèm policy mới nếu phụ huynh vừa thay đổi.
     """
+
     ack: bool = True
     server_time: datetime
     policy_updated: bool = False
@@ -147,6 +160,7 @@ class HeartbeatResponse(_Base):
 
 class DeviceInfo(_Base):
     """Thông tin thiết bị trả về cho dashboard."""
+
     id: int
     hostname: str
     os_version: str
@@ -173,6 +187,7 @@ class PolicySchema(_Base):
             ...
         }
     """
+
     device_id: int
     max_minutes_per_day: int = Field(120, ge=0, le=1440)
     blocked_apps: List[str] = []
@@ -196,21 +211,23 @@ class EventSchema(_Base):
     thiểu (NT2): subject là TÊN ỨNG DỤNG hoặc TÊN MIỀN ĐĂNG KÝ (eTLD+1) —
     KHÔNG URL đầy đủ, tiêu đề cửa sổ, nội dung gõ phím, ảnh màn hình.
     """
+
     type: str = Field(..., max_length=32, description="Một trong shared.constants.EVENT_TYPES")
     subject: Optional[str] = Field(None, max_length=255)
     duration_sec: int = Field(0, ge=0)
     ts: datetime
-    client_event_id: Optional[str] = Field(None, max_length=64,
-                                          description="Khóa chống trùng phía agent")
+    client_event_id: Optional[str] = Field(None, max_length=64, description="Khóa chống trùng phía agent")
 
 
 class EventBatchRequest(_Base):
     """Gửi nhiều sự kiện cùng lúc để tiết kiệm băng thông."""
+
     events: List[EventSchema]
 
 
 class EventBatchResponse(_Base):
     """Server trả về số sự kiện đã nhận."""
+
     accepted: int
     duplicates: int = 0
     rejected: int = 0
@@ -221,15 +238,16 @@ class EventBatchResponse(_Base):
 # ==========================================
 class RequestCreate(_Base):
     """Con tạo yêu cầu gửi lên server."""
-    request_type: str = Field(..., pattern="^(extra_time|report_false_block)$")
-    reason: str = Field(..., min_length=1, max_length=500,
-                        help="Lý do, ví dụ: 'Con cần hoàn thành bài tập'")
+
+    request_type: str = Field(..., pattern="^(extra_time|report_false_block|unlock)$")
+    reason: str = Field(..., min_length=1, max_length=500, help="Lý do, ví dụ: 'Con cần hoàn thành bài tập'")
     extra_minutes: int = Field(15, ge=1, le=120, description="Số phút xin thêm")
     context: Optional[dict] = Field(None, description="Thông tin kèm theo, ví dụ domain bị chặn nhầm")
 
 
 class RequestInfo(_Base):
     """Thông tin 1 yêu cầu cho dashboard."""
+
     id: int
     request_type: str
     reason: str
@@ -244,10 +262,10 @@ class RequestInfo(_Base):
 
 class RequestRespond(_Base):
     """Phụ huynh phản hồi yêu cầu."""
+
     approved: bool
     response_message: str = Field(..., min_length=1, max_length=500)
-    grant_minutes: int = Field(0, ge=0, le=120,
-                               description="Nếu approved, cộng thêm bao nhiêu phút")
+    grant_minutes: int = Field(0, ge=0, le=120, description="Nếu approved, cộng thêm bao nhiêu phút")
 
 
 # ==========================================
@@ -255,6 +273,7 @@ class RequestRespond(_Base):
 # ==========================================
 class DailyUsageReport(_Base):
     """Báo cáo 1 ngày."""
+
     date: str  # YYYY-MM-DD
     total_minutes: int
     top_apps: List[dict]  # [{"name": "chrome", "minutes": 45}, ...]
@@ -264,6 +283,7 @@ class DailyUsageReport(_Base):
 
 class SummaryReport(_Base):
     """Báo cáo tổng hợp 7 ngày gần nhất."""
+
     child_id: int
     child_name: str
     period_start: str
@@ -278,6 +298,7 @@ class SummaryReport(_Base):
 # ==========================================
 class AuditLogEntry(_Base):
     """1 dòng nhật ký kiểm toán."""
+
     id: int
     username: str  # maps from AuditLog.username
     action: str  # "login", "update_policy", "respond_request", ...

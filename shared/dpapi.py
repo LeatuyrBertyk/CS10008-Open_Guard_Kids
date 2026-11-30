@@ -30,12 +30,24 @@ def _api():
     crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     crypt32.CryptProtectData.argtypes = [
-        ctypes.POINTER(DATA_BLOB), wintypes.LPCWSTR, ctypes.POINTER(DATA_BLOB),
-        ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(DATA_BLOB)]
+        ctypes.POINTER(DATA_BLOB),
+        wintypes.LPCWSTR,
+        ctypes.POINTER(DATA_BLOB),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(DATA_BLOB),
+    ]
     crypt32.CryptProtectData.restype = wintypes.BOOL
     crypt32.CryptUnprotectData.argtypes = [
-        ctypes.POINTER(DATA_BLOB), ctypes.c_void_p, ctypes.POINTER(DATA_BLOB),
-        ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(DATA_BLOB)]
+        ctypes.POINTER(DATA_BLOB),
+        ctypes.c_void_p,
+        ctypes.POINTER(DATA_BLOB),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(DATA_BLOB),
+    ]
     crypt32.CryptUnprotectData.restype = wintypes.BOOL
     kernel32.LocalFree.argtypes = [ctypes.c_void_p]
     return ctypes, DATA_BLOB, crypt32, kernel32
@@ -55,8 +67,9 @@ def protect(data: bytes, machine_scope: bool = True) -> Optional[bytes]:
         ent, _b2 = _blob(ctypes, DATA_BLOB, _ENTROPY)
         out = DATA_BLOB()
         flags = CRYPTPROTECT_UI_FORBIDDEN | (CRYPTPROTECT_LOCAL_MACHINE if machine_scope else 0)
-        if not crypt32.CryptProtectData(ctypes.byref(inp), "ogk", ctypes.byref(ent),
-                                        None, None, flags, ctypes.byref(out)):
+        if not crypt32.CryptProtectData(
+            ctypes.byref(inp), "ogk", ctypes.byref(ent), None, None, flags, ctypes.byref(out)
+        ):
             return None
         try:
             return ctypes.string_at(out.pbData, out.cbData)
@@ -74,8 +87,15 @@ def unprotect(blob: bytes) -> Optional[bytes]:
         inp, _b1 = _blob(ctypes, DATA_BLOB, blob)
         ent, _b2 = _blob(ctypes, DATA_BLOB, _ENTROPY)
         out = DATA_BLOB()
-        if not crypt32.CryptUnprotectData(ctypes.byref(inp), None, ctypes.byref(ent),
-                                          None, None, CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out)):
+        if not crypt32.CryptUnprotectData(
+            ctypes.byref(inp),
+            None,
+            ctypes.byref(ent),
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            ctypes.byref(out),
+        ):
             return None
         try:
             return ctypes.string_at(out.pbData, out.cbData)

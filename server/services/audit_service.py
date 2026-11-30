@@ -1,10 +1,11 @@
 """Service ghi nhật ký kiểm toán (Audit Log)."""
 
 from typing import Optional
+
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from server.db.models import AuditLog, Device, Policy, Child, User
+from server.db.models import AuditLog, Child, Device, Policy, User
 
 
 def log_action(
@@ -33,12 +34,7 @@ def log_action(
 
 def get_recent_logs(db: Session, limit: int = 100) -> list[AuditLog]:
     """Lấy các log gần đây nhất (cho admin/parent)."""
-    return (
-        db.query(AuditLog)
-        .order_by(AuditLog.timestamp.desc())
-        .limit(limit)
-        .all()
-    )
+    return db.query(AuditLog).order_by(AuditLog.timestamp.desc()).limit(limit).all()
 
 
 def _targets_for_children(db: Session, child_ids: list) -> list:
@@ -47,14 +43,21 @@ def _targets_for_children(db: Session, child_ids: list) -> list:
         return []
     device_ids = [d.id for d in db.query(Device.id).filter(Device.child_id.in_(child_ids)).all()]
     policy_ids = [p.id for p in db.query(Policy.id).filter(Policy.device_id.in_(device_ids or [-1])).all()]
-    return ([f"child:{c}" for c in child_ids] + [f"device:{d}" for d in device_ids]
-            + [f"policy:{p}" for p in policy_ids])
+    return (
+        [f"child:{c}" for c in child_ids]
+        + [f"device:{d}" for d in device_ids]
+        + [f"policy:{p}" for p in policy_ids]
+    )
 
 
 def _paginate(query, page: int, page_size: int):
     total = query.count()
-    logs = (query.order_by(AuditLog.timestamp.desc(), AuditLog.id.desc())
-            .offset((page - 1) * page_size).limit(page_size).all())
+    logs = (
+        query.order_by(AuditLog.timestamp.desc(), AuditLog.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
     return logs, total
 
 

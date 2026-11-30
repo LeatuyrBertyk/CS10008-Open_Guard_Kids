@@ -9,10 +9,10 @@ Sử dụng:
     await ws_manager.send_to_device(device_id, {"action": "lock_now"})
 """
 
-from typing import Dict, Set
-from fastapi import WebSocket
 import asyncio
-import json
+from typing import Dict, Set
+
+from fastapi import WebSocket
 
 
 class ConnectionManager:
@@ -108,15 +108,17 @@ ws_manager = ConnectionManager()
 # ==========================================
 async def send_command(device_id: int, action: str, **payload) -> int:
     """Gửi 1 lệnh khẩn (lock_now / unlock / add_time ...) tới agent."""
-    return await ws_manager.send_to_device(device_id, {
-        "type": "command",
-        "action": action,
-        **payload,
-    })
+    return await ws_manager.send_to_device(
+        device_id,
+        {
+            "type": "command",
+            "action": action,
+            **payload,
+        },
+    )
 
 
-async def send_lock_now(device_id: int, reason: str = "Phụ huynh yêu cầu", by: str = "",
-                        command_id=None):
+async def send_lock_now(device_id: int, reason: str = "Phụ huynh yêu cầu", by: str = "", command_id=None):
     """Lệnh: khóa máy ngay lập tức (NT4: kèm lý do + ai ra lệnh)."""
     return await send_command(device_id, "lock_now", reason=reason, by=by, command_id=command_id)
 
@@ -128,20 +130,26 @@ async def send_unlock(device_id: int, by: str = "", command_id=None):
 
 async def send_policy_update(device_id: int, policy: dict):
     """Lệnh: cập nhật policy ngay lập tức (không đợi heartbeat 60s)."""
-    return await ws_manager.send_to_device(device_id, {
-        "type": "command",
-        "action": "policy_update",
-        "policy": policy,
-    })
+    return await ws_manager.send_to_device(
+        device_id,
+        {
+            "type": "command",
+            "action": "policy_update",
+            "policy": policy,
+        },
+    )
 
 
 async def send_notify(device_id: int, title: str, message: str):
     """Lệnh: hiển thị thông báo (NT1) cho con."""
-    return await ws_manager.send_to_device(device_id, {
-        "type": "notify",
-        "title": title,
-        "message": message,
-    })
+    return await ws_manager.send_to_device(
+        device_id,
+        {
+            "type": "notify",
+            "title": title,
+            "message": message,
+        },
+    )
 
 
 async def send_delete_local_data(device_id: int, reason: str = "Phụ huynh yêu cầu"):
@@ -150,8 +158,11 @@ async def send_delete_local_data(device_id: int, reason: str = "Phụ huynh yêu
     Agent nhận lệnh → purge cache SQLite (sự kiện chưa gửi + state),
     giữ lại định danh thiết bị (device_id, my_key) để còn reconnect được.
     """
-    return await ws_manager.send_to_device(device_id, {
-        "type": "command",
-        "action": "delete_local_data",
-        "reason": reason,
-    })
+    return await ws_manager.send_to_device(
+        device_id,
+        {
+            "type": "command",
+            "action": "delete_local_data",
+            "reason": reason,
+        },
+    )

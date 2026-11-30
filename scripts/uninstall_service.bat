@@ -24,6 +24,8 @@ python -m agent.service remove
 taskkill /f /fi "WINDOWTITLE eq OGK*" >nul 2>&1
 reg delete "HKLM\Software\Microsoft\Windows\CurrentVersion\Run" /v OGKTray /f >nul 2>&1
 reg delete "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v OGK_AGENT_DATA_DIR /f >nul 2>&1
+REM Trả quyền thư mục mã nguồn về mặc định (install_service.bat đã khóa quyền ghi)
+icacls "%CD%" /reset /T /Q >nul 2>&1
 
 set /p WIPE="Xóa luôn dữ liệu trong %ProgramData%\OGK? (y/N): "
 if /i "%WIPE%"=="y" rmdir /s /q "%ProgramData%\OGK"

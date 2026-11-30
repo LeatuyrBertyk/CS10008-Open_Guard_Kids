@@ -25,6 +25,15 @@
         </div>
 
         <div class="card">
+            <h3>Ngân sách theo nhóm ứng dụng (phút / ngày)</h3>
+            <p class="muted">Bộ đếm riêng cho từng nhóm, độc lập với hạn mức tổng. Để trống = không giới hạn riêng.
+                Hết ngân sách nhóm thì ứng dụng của nhóm đó bị dừng (kèm lý do), các ứng dụng khác vẫn dùng được.</p>
+            <div class="inline-form" id="budgets"></div>
+            <p>Không trừ vào hạn mức tổng (vd học tập không giới hạn):</p>
+            <div id="exempt"></div>
+        </div>
+
+        <div class="card">
             <h3>Giờ đi ngủ</h3>
             <div class="inline-form">
                 <label>Từ<br><input type="time" id="bed-start"></label>
@@ -62,6 +71,14 @@
                 <label>Mã băm SHA-256 của file .exe (chặn cả khi đổi tên file) — mỗi dòng <code>tên=sha256</code><br>
                     <textarea id="hashes" rows="3" style="width:100%" placeholder="game.exe=3f5a…(64 ký tự hex)"></textarea></label>
                 <p class="muted">Lấy mã băm trên máy: <code>certutil -hashfile đường_dẫn.exe SHA256</code></p>
+                <hr>
+                <p><label><input type="checkbox" id="allow-mode"> <b>Chế độ danh sách cho phép:</b> chỉ chạy được
+                    các ứng dụng dưới đây (cộng thành phần Windows, trợ năng)</label></p>
+                <label>Ứng dụng được phép (mỗi dòng một)<br>
+                    <textarea id="allowed-apps" rows="4" style="width:100%" placeholder="winword.exe&#10;geogebra.exe&#10;msedge.exe"></textarea></label>
+                <label>Mã băm SHA-256 được phép (tên=sha256). Nếu một tên có mã băm ở đây thì tệp phải khớp
+                    mã băm (đổi tên game thành winword.exe không qua được)<br>
+                    <textarea id="allowed-hashes" rows="2" style="width:100%"></textarea></label>
             </div>
             <div class="card">
                 <h3>Tên miền</h3>
@@ -97,6 +114,11 @@ let sched = {};  // {day: [true=được dùng,...48]}
 
 document.getElementById("cats").innerHTML = CATS.map(([k, v]) =>
     `<label class="chip"><input type="checkbox" name="cat" value="${k}"> ${v}</label>`).join(" ");
+const BUDGET_CATS = CATS.filter(([k]) => k !== "inappropriate");
+document.getElementById("budgets").innerHTML = BUDGET_CATS.map(([k, v]) =>
+    `<label>${v}<br><input type="number" min="0" max="1440" data-budget="${k}" placeholder="không giới hạn" style="width:9em"></label>`).join("");
+document.getElementById("exempt").innerHTML = BUDGET_CATS.map(([k, v]) =>
+    `<label class="chip"><input type="checkbox" name="exempt" value="${k}"> ${v}</label>`).join(" ");
 
 function buildGrid() {
     const g = document.getElementById("grid");
@@ -159,6 +181,14 @@ function fill(p) {
     document.getElementById("domains").value = (p.blocked_domains || []).join("\n");
     document.getElementById("allowed").value = (p.allowed_domains || []).join("\n");
     document.getElementById("safesearch").checked = !!p.safesearch_enabled;
+    document.getElementById("allow-mode").checked = !!p.app_allowlist_mode;
+    document.getElementById("allowed-apps").value = (p.allowed_apps || []).join("\n");
+    document.getElementById("allowed-hashes").value = Object.entries(p.allowed_app_hashes || {}).map(([k, v]) => `${k}=${v}`).join("\n");
+    document.querySelectorAll("[data-budget]").forEach(i => {
+        const m = (p.category_budgets || {})[i.dataset.budget]; i.value = m == null ? "" : m;
+    });
+    const ex = new Set(p.quota_exempt_categories || []);
+    document.querySelectorAll('input[name="exempt"]').forEach(c => c.checked = ex.has(c.value));
     const cats = new Set(p.blocked_categories || []);
     document.querySelectorAll('input[name="cat"]').forEach(c => c.checked = cats.has(c.value));
     DAYS.forEach(d => {
@@ -176,9 +206,9 @@ async function loadPolicy() {
     catch (e) { OGK.toast(e.message, "err"); }
 }
 
-function parseHashes() {
+function parseHashes(id = "hashes") {
     const out = {};
-    lines(document.getElementById("hashes").value).forEach(l => {
+    lines(document.getElementById(id).value).forEach(l => {
         const i = l.lastIndexOf("=");
         const name = i > 0 ? l.slice(0, i).trim() : "";
         const h = (i > 0 ? l.slice(i + 1) : l).trim().toLowerCase();
@@ -202,6 +232,12 @@ function payload() {
         allowed_domains: lines(document.getElementById("allowed").value).map(h => h.toLowerCase()),
         blocked_categories: [...document.querySelectorAll('input[name="cat"]:checked')].map(c => c.value),
         safesearch_enabled: document.getElementById("safesearch").checked,
+        app_allowlist_mode: document.getElementById("allow-mode").checked,
+        allowed_apps: lines(document.getElementById("allowed-apps").value),
+        allowed_app_hashes: parseHashes("allowed-hashes"),
+        category_budgets: Object.fromEntries([...document.querySelectorAll("[data-budget]")]
+            .filter(i => i.value !== "").map(i => [i.dataset.budget, Number(i.value)])),
+        quota_exempt_categories: [...document.querySelectorAll('input[name="exempt"]:checked')].map(c => c.value),
         schedule,
     };
 }
@@ -211,10 +247,12 @@ document.getElementById("policy-form").addEventListener("submit", async e => {
     const st = document.getElementById("save-status");
     const bs = document.getElementById("bed-start").value, be = document.getElementById("bed-end").value;
     if ((bs && !be) || (!bs && be)) { OGK.toast("Cần nhập cả giờ bắt đầu và kết thúc giờ ngủ", "err"); return; }
-    if (Object.values(parseHashes()).some(h => !/^[0-9a-f]{64}$/.test(h))) {
+    if ([...Object.values(parseHashes()), ...Object.values(parseHashes("allowed-hashes"))].some(h => !/^[0-9a-f]{64}$/.test(h))) {
         OGK.toast("Mã băm SHA-256 phải gồm đúng 64 ký tự hex (dạng tên=sha256)", "err"); return;
     }
     const body = payload();
+    if (body.app_allowlist_mode && !body.allowed_apps.length && !Object.keys(body.allowed_app_hashes).length
+        && !confirm("Chế độ danh sách cho phép đang bật nhưng danh sách trống: con chỉ dùng được thành phần Windows. Tiếp tục?")) return;
     const targets = document.getElementById("apply-all").checked ? devices.map(d => d.id) : [deviceId];
     st.className = "save-status"; st.textContent = "Đang lưu...";
     try {

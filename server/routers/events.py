@@ -8,17 +8,21 @@ client_event_id (spec §2.3).
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
 
-from server.db.session import get_db
+from server.auth import get_client_ip, get_current_user
 from server.db.models import Device, User
+from server.db.session import get_db
+from server.permissions import get_device_for_user
+from server.rate_limiter import limiter
 from server.routers.devices import require_device
 from server.services import event_service, retention_service
 from server.services.audit_service import log_action
-from server.auth import get_current_user, get_client_ip
-from server.permissions import get_device_for_user
-from server.rate_limiter import limiter
 from shared.constants import (
-    RATE_LIMIT_EVENTS, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, DATA_RETENTION_DAYS,
-    ALERT_TYPES, ROLE_ADMIN,
+    ALERT_TYPES,
+    DATA_RETENTION_DAYS,
+    DEFAULT_PAGE_SIZE,
+    MAX_PAGE_SIZE,
+    RATE_LIMIT_EVENTS,
+    ROLE_ADMIN,
 )
 from shared.schemas import PageInfo, PageResponse
 
@@ -74,8 +78,14 @@ def push_alert(
     details = {k: details[k] for k in list(details)[:10]}
     if payload.get("ts"):
         details["agent_ts"] = str(payload["ts"])[:40]
-    log_action(db, username=f"agent:{device.id}", action=kind, target=f"device:{device.id}",
-               details=details, ip_address=get_client_ip(request))
+    log_action(
+        db,
+        username=f"agent:{device.id}",
+        action=kind,
+        target=f"device:{device.id}",
+        details=details,
+        ip_address=get_client_ip(request),
+    )
     return {"ok": True}
 
 
@@ -93,13 +103,20 @@ def list_events(
 ):
     device = get_device_for_user(db, current_user, device_id)
     offset = (page - 1) * page_size
-    items, total = event_service.get_events_paginated(db, device.id, offset=offset,
-                                                      limit=page_size, days=days)
+    items, total = event_service.get_events_paginated(
+        db, device.id, offset=offset, limit=page_size, days=days
+    )
     total_pages = (total + page_size - 1) // page_size if page_size > 0 else 0
     return PageResponse(
         items=[event_service.event_to_dict(e) for e in items],
-        page_info=PageInfo(page=page, page_size=page_size, total=total, total_pages=total_pages,
-                           has_next=page < total_pages, has_prev=page > 1),
+        page_info=PageInfo(
+            page=page,
+            page_size=page_size,
+            total=total,
+            total_pages=total_pages,
+            has_next=page < total_pages,
+            has_prev=page > 1,
+        ),
     )
 
 
@@ -116,7 +133,13 @@ def purge_expired(
     if current_user.role != ROLE_ADMIN:
         raise HTTPException(status_code=403, detail="Chỉ admin được chạy purge")
     summary = retention_service.purge_expired_data(db, retention_days=DATA_RETENTION_DAYS, commit=False)
-    log_action(db, username=current_user.username, action="retention_purge",
-               target=f"retention:{summary['retention_days']}d", details=summary,
-               ip_address=get_client_ip(request), user_id=current_user.id)
+    log_action(
+        db,
+        username=current_user.username,
+        action="retention_purge",
+        target=f"retention:{summary['retention_days']}d",
+        details=summary,
+        ip_address=get_client_ip(request),
+        user_id=current_user.id,
+    )
     return {"ok": True, **summary}

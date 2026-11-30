@@ -27,17 +27,20 @@ Khử trùng: mỗi tên miền chỉ được ghi một lần trong 10 phút; m
 
 | Bảng | Trường | Mục đích | Mã hóa khi lưu | Thời hạn | Ai xem được |
 |---|---|---|---|---|---|
-| `users` | tên đăng nhập, băm mật khẩu (scrypt), họ tên | Đăng nhập | Họ tên: AES-256-GCM | Đến khi xóa tài khoản | Chính người đó |
+| `users` | tên đăng nhập, băm mật khẩu (scrypt), họ tên, vai trò (parent / child-view / admin) và trẻ gắn với tài khoản child-view, trạng thái kích hoạt, số lần đăng nhập sai và mốc hết khóa tạm, bí mật TOTP (nếu bật xác thực hai lớp), bước TOTP dùng gần nhất | Đăng nhập; phân quyền (F5); khóa 15 phút sau 5 lần sai; TOTP chống dùng mật khẩu bị lộ, bước gần nhất chống dùng lại mã | Họ tên, bí mật TOTP: AES-256-GCM | Đến khi xóa tài khoản (bí mật TOTP xóa khi tắt 2 lớp) | Chính người đó |
+| `enroll_codes` | mã ghép 8 ký tự, trẻ được ghép, phụ huynh tạo mã, hạn 10 phút, lúc đã dùng | Ghép đôi máy và ghi nhận phụ huynh đồng ý (§2.3, NĐ 13/2023) | – | Hết hạn + 90 ngày | Phụ huynh |
 | `user_sessions` | băm token phiên, CSRF, IP, hạn | Phiên đăng nhập (12 giờ) | Token chỉ lưu dạng băm SHA-256 | Hết hạn + 1 ngày | Không ai (nội bộ) |
 | `children` | tên gọi, năm sinh | Luật mặc định theo tuổi | Tên: AES-256-GCM | Đến khi phụ huynh xóa | Phụ huynh, chính trẻ |
 | `devices` | tên máy, phiên bản Windows, dấu vân tay máy (SHA-256), lần cuối online, số phút hôm nay | Ghép đôi, trạng thái | Tên máy: AES-256-GCM; refresh token chỉ lưu dạng băm | Đến khi gỡ máy | Phụ huynh, trẻ |
-| `policies` | luật (hạn mức, lịch, danh sách chặn), phiên bản, chữ ký | Áp dụng luật | Ký HMAC-SHA256 bằng khóa riêng từng máy | Đến khi gỡ máy | Phụ huynh, trẻ |
+| `policies` | luật (hạn mức, lịch, danh sách chặn/cho phép ứng dụng, ngân sách theo nhóm, nhóm không trừ hạn mức), phiên bản, chữ ký | Áp dụng luật | Ký HMAC-SHA256 bằng khóa riêng từng máy | Đến khi gỡ máy | Phụ huynh, trẻ |
+| `tasks` | nội dung nhiệm vụ, số phút thưởng, trạng thái, mốc thời gian | Thưởng giờ khi con làm xong nhiệm vụ (F1) | Nội dung: AES-256-GCM | Đến khi phụ huynh xóa dữ liệu của trẻ | Phụ huynh, trẻ |
 | `events` | 5 trường ở mục 1 | Báo cáo | – | **90 ngày** | Phụ huynh, trẻ |
 | `daily_usage` | ngày, số phút | Biểu đồ | – | **90 ngày** | Phụ huynh, trẻ |
-| `requests` | lý do trẻ viết, ngữ cảnh (tên miền/app bị chặn), phản hồi | Xin thêm giờ, báo chặn nhầm (NT3) | Lý do, ngữ cảnh, phản hồi: AES-256-GCM | **90 ngày** | Phụ huynh, trẻ |
+| `requests` | lý do trẻ viết, ngữ cảnh (tên miền/app bị chặn, mã nhiệm vụ), phản hồi | Xin thêm giờ, báo chặn nhầm, báo xong nhiệm vụ (NT3) | Lý do, ngữ cảnh, phản hồi: AES-256-GCM | **90 ngày** | Phụ huynh, trẻ |
 | `device_commands` | lệnh khóa/mở/cộng giờ | Hàng lệnh khi máy offline | – | **90 ngày** | Phụ huynh |
 | `audit_log` | ai, việc gì, giá trị cũ → mới, IP, lúc nào | Minh bạch hai chiều (NT5, F4) | – | **90 ngày** | Phụ huynh (có IP), trẻ (**không** có IP) |
 
+- Cột `children.notes` (ghi chú tự do) **đã bị loại khỏi lược đồ** vì không có mục đích sử dụng (spec F3: trường không giải thích được mục đích thì loại bỏ).
 - Tác vụ nền xóa dữ liệu quá hạn chạy khi server khởi động và sau đó mỗi 24 giờ (`server/services/retention_service.py`).
 - Nút **"Xóa toàn bộ dữ liệu của con tôi"** trên trang của trẻ xóa ngay mọi bảng liên quan trên server. Nó cũng gửi lệnh `delete_local_data` để xóa bộ đệm trên máy con.
 - Khóa mã hóa (AES-GCM, JWT, HMAC) lấy từ biến môi trường hoặc tệp `.secrets/` được bảo vệ bằng Windows DPAPI. Khóa không có trong mã nguồn.
@@ -50,8 +53,8 @@ Thư mục dữ liệu: `C:\ProgramData\OGK` khi cài dạng service (ACL chỉ 
 |---|---|---|
 | `credentials.bin` | access token, refresh token, khóa ký policy của máy, mã hóa DPAPI | Đến khi gỡ máy |
 | `config.json` | địa chỉ server, mã máy, dấu vân tay chứng chỉ server (không bí mật) | Đến khi gỡ |
-| `local_cache.db` | sự kiện chờ gửi, luật đã ký gần nhất, số phút hôm nay, thống kê "hôm nay em đã dùng gì" | Sự kiện bị xóa ngay khi server nhận; thống kê tự làm mới mỗi ngày |
-| `notifications.jsonl` | 100 thông báo chặn gần nhất (lý do, ai đặt luật) để trẻ xem lại | Tối đa 100 dòng |
+| `local_cache.db` | sự kiện chờ gửi, luật đã ký gần nhất, số phút hôm nay, thống kê "hôm nay em đã dùng gì" (phút theo ứng dụng — cũng là bộ đếm ngân sách theo nhóm), danh sách nhiệm vụ, mốc đồng hồ tin cậy (độ lệch giờ so với server) | Sự kiện bị xóa ngay khi server nhận; thống kê tự làm mới mỗi ngày |
+| `block_notifications.jsonl` | 100 thông báo chặn gần nhất (lý do, ai đặt luật) để trẻ xem lại | Tối đa 100 dòng |
 | `local_token.txt` | token để biểu tượng khay nói chuyện với service qua 127.0.0.1 | Đến khi gỡ |
 | `agent.log` | nhật ký kỹ thuật, không chứa nội dung | Ghi đè |
 

@@ -19,20 +19,23 @@ import time
 from datetime import datetime
 from typing import Callable, List, Optional
 
+from agent import clock, lock_state
+from agent.local_cache import LocalCache
 from shared.constants import (
-    ALERT_CLOCK_TAMPER, CLOCK_BACKWARD_TOLERANCE_SECONDS, CLOCK_TAMPER_COOLDOWN_SECONDS,
-    IDLE_THRESHOLD_SECONDS, QUOTA_GRACE_SECONDS, QUOTA_WARNING_THRESHOLDS,
+    ALERT_CLOCK_TAMPER,
+    CLOCK_BACKWARD_TOLERANCE_SECONDS,
+    CLOCK_TAMPER_COOLDOWN_SECONDS,
+    IDLE_THRESHOLD_SECONDS,
+    QUOTA_GRACE_SECONDS,
+    QUOTA_WARNING_THRESHOLDS,
     SCREENTIME_CHECK_INTERVAL,
 )
 from shared.schedule import is_time_allowed, minutes_until_blocked, quota_for_day
-from agent import lock_state
-from agent.local_cache import LocalCache
 
 logger = logging.getLogger("ogk.agent.screentime")
 
 
 class ScreenTimeCounter:
-
     def __init__(
         self,
         cache: LocalCache,
@@ -116,6 +119,22 @@ class ScreenTimeCounter:
         idle = sample.get("idle_seconds")
         return idle is None or idle < IDLE_THRESHOLD_SECONDS
 
+    def is_quota_exempt(self, sample: dict) -> bool:
+        """Ứng dụng tiền cảnh thuộc nhóm KHÔNG trừ vào hạn mức tổng (vd học tập,
+        spec F1 "học tập không giới hạn"). Vẫn được đếm vào bộ đếm của nhóm."""
+        exempt = set((self._policy or {}).get("quota_exempt_categories") or [])
+        pid = sample.get("foreground_pid")
+        if not exempt or not pid:
+            return False
+        try:
+            import psutil
+
+            from shared.classification import classify_app
+
+            return classify_app(psutil.Process(int(pid)).name()) in exempt
+        except Exception:
+            return False
+
     def _tick(self):
         self._check_clock_tamper()
         mono = time.monotonic()
@@ -126,14 +145,54 @@ class ScreenTimeCounter:
 
         sample = self.probe.sample() if self.probe else {}
         self.last_activity = sample
-        if elapsed > 0 and self.is_user_active(sample) and not lock_state.is_locked(self.cache):
+        counted = (
+            elapsed > 0
+            and self.is_user_active(sample)
+            and not lock_state.is_locked(self.cache)
+            and not self.is_quota_exempt(sample)
+        )
+        if counted:
             self._active_seconds += elapsed
-            to_add = int(self._active_seconds // 60)
-            self._active_seconds %= 60
-            if to_add > 0:
-                self.cache.add_usage_minutes(to_add)
+        self._track_idle_streak(sample, elapsed if counted else 0.0)
+        to_add = int(self._active_seconds // 60)
+        if to_add > 0:
+            self._active_seconds -= to_add * 60
+            self.cache.add_usage_minutes(to_add)
 
         self.check_quota(self.cache.get_usage_today())
+
+    def _track_idle_streak(self, sample: dict, counted: float):
+        """F1-3: "không thao tác quá 5 phút" thì KHÔNG tính cả quãng đó.
+
+        Trong 5 phút đầu không chạm phím/chuột chưa biết trẻ đang đọc bài hay
+        đã rời máy nên vẫn tạm tính. Khi quãng không thao tác vượt 5 phút, trừ
+        lại phần đã tạm tính (nếu không, mỗi lần rời máy bị cộng thừa tới 300 giây,
+        sai số vượt xa ±30 giây/giờ).
+        """
+        idle = (sample or {}).get("idle_seconds")
+        if idle is None:
+            return
+        try:
+            idle = float(idle)
+        except (TypeError, ValueError):
+            return
+        prev = getattr(self, "_prev_idle", None)
+        if prev is None or idle < prev:  # có thao tác mới → bắt đầu quãng mới
+            self._idle_streak = 0.0
+        self._prev_idle = idle
+        if counted > 0:
+            # chỉ phần thời gian SAU lần thao tác cuối thuộc quãng không thao tác
+            self._idle_streak = getattr(self, "_idle_streak", 0.0) + min(counted, idle)
+        elif idle >= IDLE_THRESHOLD_SECONDS and getattr(self, "_idle_streak", 0.0) > 0:
+            self._refund_seconds(self._idle_streak)
+            self._idle_streak = 0.0
+
+    def _refund_seconds(self, seconds: float):
+        self._active_seconds -= seconds
+        while self._active_seconds < 0 and self.cache.get_usage_today() > 0:
+            self.cache.add_usage_minutes(-1)
+            self._active_seconds += 60
+        self._active_seconds = max(self._active_seconds, 0.0)
 
     # ==========================================
     # Chống chỉnh đồng hồ
@@ -169,7 +228,7 @@ class ScreenTimeCounter:
     def check_quota(self, used: Optional[int] = None, now_dt: Optional[datetime] = None):
         if used is None:
             used = self.cache.get_usage_today()
-        now_dt = now_dt or datetime.now()
+        now_dt = now_dt or clock.local_now()  # giờ tin cậy, không theo múi giờ Windows
         remaining = self.limit_for(now_dt) - used
         override = lock_state.override_active(self.cache, now_dt)
 
@@ -268,8 +327,9 @@ class ScreenTimeCounter:
         except ValueError:
             started = now_dt
         if (now_dt - started).total_seconds() >= QUOTA_GRACE_SECONDS:
-            lock_state.add(self.cache, lock_state.QUOTA,
-                           f"Đã dùng hết {self.limit_for(now_dt)} phút của hôm nay")
+            lock_state.add(
+                self.cache, lock_state.QUOTA, f"Đã dùng hết {self.limit_for(now_dt)} phút của hôm nay"
+            )
             self._record_locked("quota")
             logger.warning("Qua thời gian ân hạn - khóa máy")
             if self.on_limit_exceeded:

@@ -19,6 +19,13 @@ không tự khóa lại (quyết định của phụ huynh, có audit). Mở m�
 from datetime import datetime
 from typing import List, Optional
 
+
+def _local_now() -> datetime:
+    from agent import clock
+
+    return clock.local_now()
+
+
 QUOTA = "quota"
 SCHEDULE = "schedule"
 REMOTE = "remote"
@@ -73,11 +80,11 @@ def details(cache) -> dict:
 
 
 def set_override_today(cache, now: Optional[datetime] = None) -> None:
-    cache.set_state("override_date", (now or datetime.now()).strftime("%Y-%m-%d"))
+    cache.set_state("override_date", (now or _local_now()).strftime("%Y-%m-%d"))
 
 
 def override_active(cache, now: Optional[datetime] = None) -> bool:
-    return cache.get_state("override_date") == (now or datetime.now()).strftime("%Y-%m-%d")
+    return cache.get_state("override_date") == (now or _local_now()).strftime("%Y-%m-%d")
 
 
 def describe(cache) -> str:

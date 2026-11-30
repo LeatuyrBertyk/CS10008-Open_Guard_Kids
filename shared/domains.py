@@ -8,16 +8,46 @@ hai, KHÔNG phải URL đầy đủ". Hàm `registrable_domain` rút gọn một
 
 # Hậu tố công cộng 2 cấp hay gặp (rút gọn từ Public Suffix List — đủ cho
 # phạm vi đồ án; tên miền dưới các hậu tố này giữ 3 nhãn).
-_TWO_LEVEL_SUFFIXES = frozenset({
-    # Việt Nam
-    "com.vn", "net.vn", "org.vn", "edu.vn", "gov.vn", "ac.vn", "info.vn",
-    "biz.vn", "name.vn", "pro.vn", "health.vn", "int.vn",
-    # Phổ biến khác
-    "co.uk", "org.uk", "ac.uk", "gov.uk", "co.jp", "ac.jp", "or.jp",
-    "com.au", "edu.au", "gov.au", "org.au", "co.kr", "or.kr",
-    "com.br", "com.cn", "edu.cn", "com.sg", "edu.sg", "co.in", "co.nz",
-    "github.io", "blogspot.com",
-})
+_TWO_LEVEL_SUFFIXES = frozenset(
+    {
+        # Việt Nam
+        "com.vn",
+        "net.vn",
+        "org.vn",
+        "edu.vn",
+        "gov.vn",
+        "ac.vn",
+        "info.vn",
+        "biz.vn",
+        "name.vn",
+        "pro.vn",
+        "health.vn",
+        "int.vn",
+        # Phổ biến khác
+        "co.uk",
+        "org.uk",
+        "ac.uk",
+        "gov.uk",
+        "co.jp",
+        "ac.jp",
+        "or.jp",
+        "com.au",
+        "edu.au",
+        "gov.au",
+        "org.au",
+        "co.kr",
+        "or.kr",
+        "com.br",
+        "com.cn",
+        "edu.cn",
+        "com.sg",
+        "edu.sg",
+        "co.in",
+        "co.nz",
+        "github.io",
+        "blogspot.com",
+    }
+)
 
 
 def normalize_domain(domain: str) -> str:
@@ -28,7 +58,9 @@ def normalize_domain(domain: str) -> str:
     # Phòng trường hợp truyền nhầm URL: chỉ giữ phần host (NT2 - không URL)
     if "://" in d:
         d = d.split("://", 1)[1]
-    d = d.split("/", 1)[0].split(":", 1)[0]
+    for sep in ("/", "?", "#", "\\"):
+        d = d.split(sep, 1)[0]
+    d = d.rsplit("@", 1)[-1].split(":", 1)[0]
     if d.startswith("www."):
         d = d[4:]
     return d

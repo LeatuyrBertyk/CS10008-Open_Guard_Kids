@@ -8,13 +8,13 @@ Tích hợp:
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.orm import Session
 
+from server.auth import get_client_ip, get_current_user
+from server.db.models import Child, Device, User
 from server.db.session import get_db
-from server.db.models import Device, Child, User
+from server.rate_limiter import limiter
 from server.services import policy_service
 from server.services.audit_service import log_action
-from server.services.ws_manager import send_policy_update, send_notify
-from server.auth import get_current_user, get_client_ip
-from server.rate_limiter import limiter
+from server.services.ws_manager import send_notify, send_policy_update
 from shared.constants import RATE_LIMIT_EVENTS  # dùng 30/min cho mọi update
 
 router = APIRouter(prefix="/api/policies", tags=["policies"])
@@ -42,7 +42,7 @@ async def update_policy(
     current_user: User = Depends(get_current_user),
 ):
     """Cập nhật policy cho 1 thiết bị + đẩy policy_update qua WebSocket realtime."""
-    device = _check_permission(db, device_id, current_user)
+    _check_permission(db, device_id, current_user)  # 403/404 nếu không có quyền (chống IDOR)
 
     fields = {k: payload.get(k) for k in policy_service.EDITABLE_FIELDS}
     try:
@@ -51,8 +51,10 @@ async def update_policy(
             device_id,
             user_id=current_user.id,
             # Ô "cuối tuần" để trống trên form = dùng chung hạn mức ngày thường
-            clear_weekend=("weekend_max_minutes_per_day" in payload
-                           and payload.get("weekend_max_minutes_per_day") in (None, "")),
+            clear_weekend=(
+                "weekend_max_minutes_per_day" in payload
+                and payload.get("weekend_max_minutes_per_day") in (None, "")
+            ),
             **fields,
         )
     except (ValueError, TypeError) as e:

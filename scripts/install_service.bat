@@ -48,6 +48,12 @@ echo [3/7] Đặt quyền truy cập (ACL)...
 icacls "%DATA%" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(RX)" >nul
 icacls "%DATA%\local_token.txt" /grant "*S-1-5-32-545:R" >nul
 if errorlevel 1 echo [CẢNH BÁO] Không đặt được ACL — kiểm tra: icacls "%DATA%"
+REM Mã nguồn agent được service chạy dưới quyền SYSTEM: tài khoản thường (của trẻ)
+REM chỉ được ĐỌC/CHẠY, không được sửa (nếu không, sửa mã = vô hiệu hóa agent).
+REM Người cài (phụ huynh) giữ toàn quyền để còn cập nhật mã.
+icacls "%ROOT%" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "%USERDOMAIN%\%USERNAME%:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /T /Q >nul
+if errorlevel 1 echo [CẢNH BÁO] Không khóa được quyền ghi thư mục mã nguồn %ROOT%
+echo     Lưu ý: cài Python/conda và thư mục mã bằng TÀI KHOẢN PHỤ HUYNH (con không ghi được vào đó).
 
 echo [4/7] Biến môi trường OGK_AGENT_DATA_DIR=%DATA% (toàn máy)...
 setx /M OGK_AGENT_DATA_DIR "%DATA%" >nul
@@ -63,11 +69,13 @@ reg add "HKLM\SYSTEM\CurrentControlSet\Services\OGKAgent" /v Environment /t REG_
 sc failure OGKAgent reset= 60 actions= restart/5000/restart/10000/restart/30000 >nul
 
 echo [6/7] Biểu tượng khay tự chạy khi đăng nhập (mọi người dùng)...
-reg add "HKLM\Software\Microsoft\Windows\CurrentVersion\Run" /v OGKTray /t REG_SZ /d "\"%PYW%\" \"%ROOT%\agent\main.py\" --tray" /f >nul
+REM -I (chế độ cô lập): bỏ qua PYTHONPATH/PYTHONSTARTUP của người dùng. Service chỉ
+REM nhận báo cáo hoạt động từ khay chạy ĐÚNG dòng lệnh này (agent/tray_identity.py).
+reg add "HKLM\Software\Microsoft\Windows\CurrentVersion\Run" /v OGKTray /t REG_SZ /d "\"%PYW%\" -I \"%ROOT%\agent\main.py\" --tray" /f >nul
 
 echo [7/7] Khởi động service + biểu tượng khay...
 sc start OGKAgent
-start "" "%PYW%" "%ROOT%\agent\main.py" --tray
+start "" "%PYW%" -I "%ROOT%\agent\main.py" --tray
 
 echo.
 echo ============================================================

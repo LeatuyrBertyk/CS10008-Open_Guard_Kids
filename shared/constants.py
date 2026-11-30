@@ -35,12 +35,12 @@ REQUEST_TIMEOUT_SECONDS = 10
 # ==========================================
 # Rate Limiting (yêu cầu 2.2: giới hạn tần suất)
 # ==========================================
-RATE_LIMIT_DEFAULT = "100/minute"       # mặc định cho mọi endpoint
-RATE_LIMIT_LOGIN = "5/minute"           # chống brute-force
-RATE_LIMIT_HEARTBEAT = "2/minute"       # chỉ cần 1/phút
-RATE_LIMIT_ENROLL = "3/hour"            # enroll hiếm khi
-RATE_LIMIT_EVENTS = "30/minute"         # batch events
-RATE_LIMIT_REQUESTS = "10/minute"       # con tạo request
+RATE_LIMIT_DEFAULT = "100/minute"  # mặc định cho mọi endpoint
+RATE_LIMIT_LOGIN = "5/minute"  # chống brute-force
+RATE_LIMIT_HEARTBEAT = "2/minute"  # chỉ cần 1/phút
+RATE_LIMIT_ENROLL = "3/hour"  # enroll hiếm khi
+RATE_LIMIT_EVENTS = "30/minute"  # batch events
+RATE_LIMIT_REQUESTS = "10/minute"  # con tạo request
 
 # ==========================================
 # Pagination (yêu cầu 2.2: phân trang)
@@ -75,6 +75,9 @@ QUOTA_WARNING_THRESHOLDS = [10, 5, 1]
 
 # Khoảng ân hạn (giây) để trẻ lưu bài trước khi khóa máy (spec F1)
 QUOTA_GRACE_SECONDS = 60
+# Lệnh "Khóa máy" từ xa: báo trước cho trẻ N giây để lưu bài (0 = khóa tức thì)
+REMOTE_LOCK_GRACE_SECONDS = 60
+REMOTE_LOCK_GRACE_MAX_SECONDS = 300
 
 # Dung sai đồng hồ ngược (giây) - lệch NTP bình thường không kích hoạt cảnh báo
 CLOCK_BACKWARD_TOLERANCE_SECONDS = 30
@@ -126,7 +129,7 @@ TRAY_STATE_FILE = "agent/tray_state.json"
 # ==========================================
 ROLE_PARENT = "parent"
 ROLE_ADMIN = "admin"
-ROLE_CHILD_VIEW = "child_view"   # spec F5: vai trò child-view (chỉ đọc)
+ROLE_CHILD_VIEW = "child_view"  # spec F5: vai trò child-view (chỉ đọc)
 ROLES = (ROLE_PARENT, ROLE_ADMIN, ROLE_CHILD_VIEW)
 
 # ==========================================
@@ -144,11 +147,19 @@ EVENT_LOCKED = "locked"
 EVENT_UNLOCK_REQUEST = "unlock_request"
 EVENT_OVERRIDE_GRANTED = "override_granted"
 
-EVENT_TYPES = frozenset({
-    EVENT_APP_START, EVENT_APP_STOP, EVENT_DOMAIN_QUERY, EVENT_BLOCKED_APP,
-    EVENT_BLOCKED_DOMAIN, EVENT_QUOTA_WARNING, EVENT_LOCKED,
-    EVENT_UNLOCK_REQUEST, EVENT_OVERRIDE_GRANTED,
-})
+EVENT_TYPES = frozenset(
+    {
+        EVENT_APP_START,
+        EVENT_APP_STOP,
+        EVENT_DOMAIN_QUERY,
+        EVENT_BLOCKED_APP,
+        EVENT_BLOCKED_DOMAIN,
+        EVENT_QUOTA_WARNING,
+        EVENT_LOCKED,
+        EVENT_UNLOCK_REQUEST,
+        EVENT_OVERRIDE_GRANTED,
+    }
+)
 EVENT_BLOCKED_TYPES = (EVENT_BLOCKED_APP, EVENT_BLOCKED_DOMAIN)
 
 # Khử trùng domain_query: cùng 1 tên miền chỉ ghi 1 lần mỗi N giây
@@ -165,10 +176,19 @@ ALERT_POLICY_TAMPERED = "policy_tampered"
 ALERT_OFFLINE_FAIL_CLOSED = "offline_fail_closed"
 ALERT_LOCAL_DATA_DELETED = "local_data_deleted"
 ALERT_TRAY_UNAVAILABLE = "tray_unavailable"
-ALERT_TYPES = frozenset({
-    ALERT_CLOCK_TAMPER, ALERT_POLICY_TAMPERED, ALERT_OFFLINE_FAIL_CLOSED,
-    ALERT_LOCAL_DATA_DELETED, ALERT_TRAY_UNAVAILABLE,
-})
+ALERT_TRAY_RESTARTED = "tray_restarted"  # khay mất → service tự chạy lại
+ALERT_CHILD_IS_ADMIN = "child_account_admin"  # spec F5: tài khoản của trẻ là Administrators
+ALERT_TYPES = frozenset(
+    {
+        ALERT_CLOCK_TAMPER,
+        ALERT_POLICY_TAMPERED,
+        ALERT_OFFLINE_FAIL_CLOSED,
+        ALERT_LOCAL_DATA_DELETED,
+        ALERT_TRAY_UNAVAILABLE,
+        ALERT_TRAY_RESTARTED,
+        ALERT_CHILD_IS_ADMIN,
+    }
+)
 
 # ==========================================
 # Trạng thái yêu cầu

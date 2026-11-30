@@ -42,6 +42,8 @@ const ACTION_VI = {
     clock_tamper: "Cảnh báo: đồng hồ máy bị chỉnh", policy_tampered: "Cảnh báo: luật trên máy bị sửa",
     offline_fail_closed: "Máy mất kết nối quá lâu → khóa an toàn", local_data_deleted: "Dữ liệu trên máy bị xóa",
     tray_unavailable: "Không hiện được biểu tượng → agent tự dừng",
+    tray_restarted: "Biểu tượng khay bị tắt → đã tự chạy lại",
+    child_account_admin: "Cảnh báo: tài khoản dùng máy có quyền Administrator",
 };
 function detailsHtml(it) {
     const d = it.details || {};

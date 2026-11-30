@@ -17,6 +17,13 @@
     </div>
 
     <div id="children" class="device-grid"><p class="loading">Đang tải...</p></div>
+
+    <div class="card" id="security-card">
+        <h3>Bảo mật tài khoản — xác thực hai lớp (TOTP)</h3>
+        <p class="muted">Khi bật, đăng nhập cần thêm mã 6 số từ ứng dụng xác thực trên điện thoại
+            (Google Authenticator, Microsoft Authenticator, Aegis...). Người biết mật khẩu cũng không vào được.</p>
+        <div id="totp-box"><p class="loading">Đang tải...</p></div>
+    </div>
 </div>
 {% endblock %}
 
@@ -71,7 +78,55 @@ document.getElementById("add-child").addEventListener("submit", async e => {
     } catch (err) { OGK.toast(err.message, "err"); }
 });
 
+async function renderTotp() {
+    const box = document.getElementById("totp-box");
+    let me;
+    try { me = await OGK.json("/api/auth/me"); } catch (e) { box.textContent = e.message; return; }
+    if (me.totp_enabled) {
+        box.innerHTML = `<p><span class="status-badge badge-approved">Đang bật</span></p>
+            <form id="totp-off" class="inline-form">
+                <label>Mật khẩu<br><input id="off-pass" type="password" required autocomplete="current-password"></label>
+                <label>Mã 6 số<br><input id="off-code" inputmode="numeric" maxlength="7" required style="width:7em"></label>
+                <button class="btn-small danger" type="submit">Tắt xác thực hai lớp</button></form>`;
+        document.getElementById("totp-off").onsubmit = async e => {
+            e.preventDefault();
+            try {
+                await OGK.json("/api/auth/totp/disable", { method: "POST", body: {
+                    password: document.getElementById("off-pass").value,
+                    code: document.getElementById("off-code").value } });
+                OGK.toast("Đã tắt xác thực hai lớp"); renderTotp();
+            } catch (err) { OGK.toast(err.message, "err"); }
+        };
+    } else {
+        box.innerHTML = `<p><span class="status-badge badge-offline">Chưa bật</span></p>
+            <button class="btn-primary" id="totp-setup">Bật xác thực hai lớp</button><div id="totp-step"></div>`;
+        document.getElementById("totp-setup").onclick = async () => {
+            try {
+                const r = await OGK.json("/api/auth/totp/setup", { method: "POST" });
+                const grouped = r.secret.match(/.{1,4}/g).join(" ");
+                document.getElementById("totp-step").innerHTML = `
+                    <ol><li>Trong ứng dụng xác thực, chọn "Nhập khóa thiết lập" và nhập khóa:
+                        <div class="code-box">${esc(grouped)}</div>
+                        (hoặc mở liên kết <code style="word-break:break-all">${esc(r.otpauth_uri)}</code>)</li>
+                    <li>Nhập mã 6 số ứng dụng hiện ra để xác nhận:</li></ol>
+                    <form id="totp-on" class="inline-form">
+                        <input id="on-code" inputmode="numeric" maxlength="7" required style="width:7em">
+                        <button class="btn-primary" type="submit">Xác nhận và bật</button></form>`;
+                document.getElementById("totp-on").onsubmit = async e => {
+                    e.preventDefault();
+                    try {
+                        await OGK.json("/api/auth/totp/enable", { method: "POST",
+                            body: { code: document.getElementById("on-code").value } });
+                        OGK.toast("Đã bật xác thực hai lớp"); renderTotp();
+                    } catch (err) { OGK.toast(err.message, "err"); }
+                };
+            } catch (err) { OGK.toast(err.message, "err"); }
+        };
+    }
+}
+
 load();
+renderTotp();
 setInterval(load, 30000);
 </script>
 {% endblock %}

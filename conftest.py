@@ -21,9 +21,11 @@ def _isolated_secrets(monkeypatch, tmp_path):
     for var in ("OGK_POLICY_SIGNING_KEY", "OGK_DATA_KEY", "OGK_JWT_SECRET"):
         monkeypatch.delenv(var, raising=False)
     from shared import secrets_store
+
     secrets_store.clear_cache()
     try:
         from server import crypto_fields
+
         crypto_fields.reset_cipher()
     except Exception:
         pass

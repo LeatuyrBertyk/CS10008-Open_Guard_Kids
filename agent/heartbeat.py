@@ -15,14 +15,13 @@ import threading
 from datetime import datetime
 from typing import Callable, Optional
 
-from shared.constants import HEARTBEAT_INTERVAL_SECONDS, OFFLINE_FAIL_CLOSED_DAYS
 from agent.local_cache import LocalCache
+from shared.constants import HEARTBEAT_INTERVAL_SECONDS, OFFLINE_FAIL_CLOSED_DAYS
 
 logger = logging.getLogger("ogk.agent.heartbeat")
 
 
 class HeartbeatThread:
-
     def __init__(
         self,
         client,
@@ -34,6 +33,7 @@ class HeartbeatThread:
         on_online: Optional[Callable[[], None]] = None,
         on_revoked: Optional[Callable[[], None]] = None,
         current_policy: Optional[Callable[[], dict]] = None,
+        on_clock_jump: Optional[Callable[[int], None]] = None,
     ):
         self.client = client
         self.cache = cache
@@ -43,6 +43,7 @@ class HeartbeatThread:
         self.on_command = on_command
         self.on_online = on_online
         self.on_revoked = on_revoked
+        self.on_clock_jump = on_clock_jump
         self.current_policy = current_policy or (lambda: self.cache.get_state("current_policy", {}) or {})
         self._stop_event = threading.Event()
         self._wake = threading.Event()
@@ -86,6 +87,7 @@ class HeartbeatThread:
                 pending_events_count=self.cache.count_pending(),
                 policy_version=policy.get("policy_version"),
                 policy_signature=policy.get("policy_signature"),
+                ack_command_ids=(self.cache.get_state("done_commands", []) or [])[-50:],
             )
         except Exception as e:
             if type(e).__name__ == "DeviceRevokedError":
@@ -93,10 +95,44 @@ class HeartbeatThread:
                 if self.on_revoked:
                     self.on_revoked()
                 return
-            logger.warning(f"Heartbeat thất bại: {e}")
+            if type(e).__name__ == "DeviceAuthRejectedError":
+                # Token bị từ chối nhưng máy chưa bị gỡ: KHÔNG tự gỡ/mở khóa;
+                # giữ luật hiện tại như khi mất mạng, ghi lại để báo cần ghép đôi lại
+                logger.error(f"Server từ chối token thiết bị (chưa bị gỡ): {e}")
+                if not self.cache.get_state("auth_rejected_at"):
+                    self.cache.set_state("auth_rejected_at", datetime.utcnow().isoformat())
+            else:
+                logger.warning(f"Heartbeat thất bại: {e}")
             self._check_offline_fail_closed()
             return
 
+        # Đồng hồ tin cậy (spec F1): mốc UTC + múi giờ gia đình từ server
+        from agent import clock
+
+        clock.on_server_time(
+            result.get("server_time"),
+            result.get("tz_offset_minutes"),
+            float(result.get("_rtt", 0) or 0),
+            on_jump=self.on_clock_jump,
+        )
+
+        if self.cache.get_state("auth_rejected_at"):
+            self.cache.set_state("auth_rejected_at", None)
+        # F1: nhiệm vụ thưởng giờ bố mẹ giao (hiện trên biểu tượng khay)
+        if isinstance(result.get("tasks"), list):
+            self.cache.set_state(
+                "tasks",
+                [
+                    {
+                        "id": t.get("id"),
+                        "title": str(t.get("title") or "")[:120],
+                        "reward_minutes": int(t.get("reward_minutes") or 0),
+                        "status": t.get("status"),
+                    }
+                    for t in result["tasks"]
+                    if isinstance(t, dict)
+                ][:20],
+            )
         self.cache.set_state("last_heartbeat_success_at", datetime.utcnow().isoformat())
         if self.on_online:
             try:
@@ -106,8 +142,9 @@ class HeartbeatThread:
 
         # Policy mới (lệch phiên bản/chữ ký)
         new_pol = result.get("new_policy")
-        if result.get("policy_updated") or (new_pol and new_pol.get("policy_signature")
-                                            != policy.get("policy_signature")):
+        if result.get("policy_updated") or (
+            new_pol and new_pol.get("policy_signature") != policy.get("policy_signature")
+        ):
             if not new_pol:
                 try:
                     new_pol = self.client.get_policy()

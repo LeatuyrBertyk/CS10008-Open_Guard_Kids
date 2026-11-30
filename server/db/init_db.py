@@ -8,10 +8,10 @@ Mật khẩu admin lấy từ biến môi trường OGK_ADMIN_PASSWORD; nếu kh
 script SINH NGẪU NHIÊN và in ra MỘT LẦN (không có mật khẩu viết cứng).
 """
 
+import secrets
 import shutil
 import sqlite3
 import sys
-import secrets
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -19,14 +19,16 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from server.db import session as db_session  # noqa: E402
-from server.db.session import Base  # noqa: E402
-from server.db.models import User, Child, EnrollCode  # noqa: E402
 from server import config as server_config  # noqa: E402
 from server.config import (  # noqa: E402
-    DEFAULT_ADMIN_USERNAME, DEFAULT_ADMIN_PASSWORD, DEFAULT_ADMIN_FULLNAME,
+    DEFAULT_ADMIN_FULLNAME,
+    DEFAULT_ADMIN_PASSWORD,
+    DEFAULT_ADMIN_USERNAME,
     print_config,
 )
+from server.db import session as db_session  # noqa: E402
+from server.db.models import Child, EnrollCode, User  # noqa: E402
+from server.db.session import Base  # noqa: E402
 
 
 # Đọc lúc gọi (không chốt lúc import) để test/đổi cấu hình dùng đúng DB
@@ -40,6 +42,8 @@ def _engine():
 
 def SessionLocal():
     return db_session.SessionLocal()
+
+
 from server.auth import hash_password  # noqa: E402
 
 _ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
@@ -51,8 +55,10 @@ def _random_password() -> str:
 
 def _legacy_incompatible(conn: sqlite3.Connection) -> str:
     """Lý do DB cũ không tương thích (rỗng nếu OK)."""
+
     def cols(table):
         return [r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+
     dev = cols("devices")
     if dev and "token_hash" in dev:
         return "bảng devices dùng token dài hạn cũ (F5: chuyển sang access 15 phút + refresh)"
@@ -144,8 +150,15 @@ def create_default_admin() -> None:
             print(f"      Bỏ qua - user '{DEFAULT_ADMIN_USERNAME}' đã tồn tại")
             return
         password = DEFAULT_ADMIN_PASSWORD or _random_password()
-        db.add(User(username=DEFAULT_ADMIN_USERNAME, password_hash=hash_password(password),
-                    full_name=DEFAULT_ADMIN_FULLNAME, role="admin", is_active=True))
+        db.add(
+            User(
+                username=DEFAULT_ADMIN_USERNAME,
+                password_hash=hash_password(password),
+                full_name=DEFAULT_ADMIN_FULLNAME,
+                role="admin",
+                is_active=True,
+            )
+        )
         db.commit()
         shown = password if not DEFAULT_ADMIN_PASSWORD else "(lấy từ OGK_ADMIN_PASSWORD)"
         print(f"      OK - admin: {DEFAULT_ADMIN_USERNAME} / {shown}")
@@ -168,23 +181,37 @@ def create_demo_data() -> None:
             print("      Bỏ qua - đã có phụ huynh demo")
             return
         import os
+
         pw = os.environ.get("OGK_DEMO_PASSWORD") or _random_password()
-        parent = User(username="phuhuynh", password_hash=hash_password(pw),
-                      full_name="Phụ huynh demo", role="parent", is_active=True)
+        parent = User(
+            username="phuhuynh",
+            password_hash=hash_password(pw),
+            full_name="Phụ huynh demo",
+            role="parent",
+            is_active=True,
+        )
         db.add(parent)
         db.commit()
         db.refresh(parent)
-        child = Child(parent_id=parent.id, name="An (demo)",
-                      birth_year=datetime.utcnow().year - 9)
+        child = Child(parent_id=parent.id, name="An (demo)", birth_year=datetime.utcnow().year - 9)
         db.add(child)
         db.commit()
         db.refresh(child)
         now = datetime.utcnow()
         code = "".join(secrets.choice(_ALPHABET) for _ in range(8))
-        db.add(EnrollCode(code=code, parent_id=parent.id, child_id=child.id,
-                          created_at=now, expires_at=now + timedelta(minutes=10)))
+        db.add(
+            EnrollCode(
+                code=code,
+                parent_id=parent.id,
+                child_id=child.id,
+                created_at=now,
+                expires_at=now + timedelta(minutes=10),
+            )
+        )
         db.commit()
-        print(f"      OK - phụ huynh demo: phuhuynh / {pw if not os.environ.get('OGK_DEMO_PASSWORD') else '(OGK_DEMO_PASSWORD)'}")
+        print(
+            f"      OK - phụ huynh demo: phuhuynh / {pw if not os.environ.get('OGK_DEMO_PASSWORD') else '(OGK_DEMO_PASSWORD)'}"
+        )
         print(f"      OK - trẻ: {child.name} (9 tuổi)")
         print(f"      OK - mã ghép đôi: {code} (hạn 10 phút; tạo mã mới trên dashboard)")
     finally:

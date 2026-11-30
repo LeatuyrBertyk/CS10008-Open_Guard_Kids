@@ -31,11 +31,16 @@ from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
 from server.config import (
-    JWT_ALGORITHM, SESSION_HOURS, USE_HTTPS,
-    PASSWORD_MIN_LENGTH, LOGIN_LOCKOUT_THRESHOLD, LOGIN_LOCKOUT_MINUTES,
-    DEVICE_ACCESS_TOKEN_MINUTES, get_jwt_secret,
+    DEVICE_ACCESS_TOKEN_MINUTES,
+    JWT_ALGORITHM,
+    LOGIN_LOCKOUT_MINUTES,
+    LOGIN_LOCKOUT_THRESHOLD,
+    PASSWORD_MIN_LENGTH,
+    SESSION_HOURS,
+    USE_HTTPS,
+    get_jwt_secret,
 )
-from server.db.models import User, UserSession, Device
+from server.db.models import Device, User, UserSession
 from server.db.session import get_db
 
 SESSION_COOKIE = "ogk_session"
@@ -44,7 +49,7 @@ CSRF_HEADER = "X-CSRF-Token"
 _SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
 # scrypt: ~16 MiB RAM / lần băm — đủ chậm chống brute-force, đủ nhanh cho lab
-_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 14, 8, 1
+_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2**14, 8, 1
 
 
 # ==========================================
@@ -61,8 +66,9 @@ def validate_password_strength(pw: str) -> None:
 def hash_password(plain_password: str) -> str:
     """Băm mật khẩu bằng scrypt. Định dạng: scrypt$N$r$p$salt$hash (base64)."""
     salt = secrets.token_bytes(16)
-    dk = hashlib.scrypt(plain_password.encode("utf-8"), salt=salt,
-                        n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32)
+    dk = hashlib.scrypt(
+        plain_password.encode("utf-8"), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32
+    )
     b64 = lambda b: base64.b64encode(b).decode("ascii")  # noqa: E731
     return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${b64(salt)}${b64(dk)}"
 
@@ -72,9 +78,14 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     try:
         if hashed_password.startswith("scrypt$"):
             _, n, r, p, salt_b64, dk_b64 = hashed_password.split("$")
-            dk = hashlib.scrypt(plain_password.encode("utf-8"),
-                                salt=base64.b64decode(salt_b64),
-                                n=int(n), r=int(r), p=int(p), dklen=32)
+            dk = hashlib.scrypt(
+                plain_password.encode("utf-8"),
+                salt=base64.b64decode(salt_b64),
+                n=int(n),
+                r=int(r),
+                p=int(p),
+                dklen=32,
+            )
             return hmac.compare_digest(dk, base64.b64decode(dk_b64))
         if hashed_password.startswith("$2"):
             return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
@@ -154,11 +165,13 @@ def revoke_session(db: Session, sess: UserSession) -> None:
 
 def set_session_cookies(response, raw_token: str, csrf_token: str) -> None:
     max_age = SESSION_HOURS * 3600
-    response.set_cookie(SESSION_COOKIE, raw_token, max_age=max_age, httponly=True,
-                        secure=USE_HTTPS, samesite="lax", path="/")
+    response.set_cookie(
+        SESSION_COOKIE, raw_token, max_age=max_age, httponly=True, secure=USE_HTTPS, samesite="lax", path="/"
+    )
     # CSRF cookie KHÔNG HttpOnly: JS đọc để gửi lại qua header (double-submit)
-    response.set_cookie(CSRF_COOKIE, csrf_token, max_age=max_age, httponly=False,
-                        secure=USE_HTTPS, samesite="lax", path="/")
+    response.set_cookie(
+        CSRF_COOKIE, csrf_token, max_age=max_age, httponly=False, secure=USE_HTTPS, samesite="lax", path="/"
+    )
 
 
 def clear_session_cookies(response) -> None:
@@ -216,6 +229,7 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
 def get_client_ip(request: Request) -> str:
     """IP của client. Chỉ tin X-Forwarded-For khi bật OGK_TRUST_PROXY."""
     from server.config import TRUST_PROXY
+
     if TRUST_PROXY:
         forwarded = request.headers.get("X-Forwarded-For")
         if forwarded:
@@ -241,6 +255,8 @@ def create_device_access_token(device: Device, minutes: Optional[int] = None) ->
 def issue_device_tokens(db: Session, device: Device) -> Tuple[str, str]:
     """Cấp cặp (access, refresh) mới; refresh cũ (nếu có) bị thay thế."""
     refresh = secrets.token_urlsafe(32)
+    device.prev_refresh_token_hash = device.refresh_token_hash
+    device.refresh_rotated_at = datetime.utcnow()
     device.refresh_token_hash = _sha256(refresh)
     db.commit()
     db.refresh(device)
@@ -264,20 +280,50 @@ def verify_device_access_token(db: Session, token: Optional[str]) -> Optional[De
     return device
 
 
-def refresh_device_tokens(db: Session, device_id: int, refresh_token: str) -> Optional[Tuple[str, str]]:
+# Đủ dài để agent mất mạng ngay sau khi phản hồi làm mới bị mất vẫn tự hồi phục.
+# Rủi ro thêm không đáng kể: kẻ có token cũ thì trước đó cũng đã có token hiện tại.
+REFRESH_REUSE_GRACE = timedelta(hours=24)
+
+
+class RefreshError(Exception):
+    """code: 'device_revoked' (phụ huynh đã gỡ máy) | 'invalid_refresh_token'."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def refresh_device_tokens(db: Session, device_id: int, refresh_token: str) -> Tuple[str, str]:
+    """Xoay vòng refresh token. Raise RefreshError nếu không đổi được.
+
+    Phân biệt rõ 'device_revoked' với 'invalid_refresh_token': agent chỉ
+    tự gỡ (mở khóa, xóa dữ liệu, dừng) khi máy THẬT SỰ bị phụ huynh gỡ —
+    token sai/cũ (vd phản hồi làm mới bị mất, hoặc trẻ lấy token dùng trước)
+    không được phép làm agent tự tắt.
+    """
     device = db.query(Device).filter(Device.id == device_id).first()
     if not device or not device.is_active or device.revoked_at is not None:
-        return None
+        raise RefreshError("device_revoked")
     if not device.refresh_token_hash or not refresh_token:
-        return None
-    if not hmac.compare_digest(device.refresh_token_hash, _sha256(refresh_token)):
-        return None
-    return issue_device_tokens(db, device)  # xoay vòng refresh token
+        raise RefreshError("invalid_refresh_token")
+    presented = _sha256(refresh_token)
+    if hmac.compare_digest(device.refresh_token_hash, presented):
+        return issue_device_tokens(db, device)
+    # Token ngay trước, trong thời gian ân hạn: phản hồi lần trước bị mất
+    rotated = device.refresh_token_hash and device.prev_refresh_token_hash and device.refresh_rotated_at
+    if (
+        rotated
+        and hmac.compare_digest(device.prev_refresh_token_hash, presented)
+        and datetime.utcnow() - device.refresh_rotated_at <= REFRESH_REUSE_GRACE
+    ):
+        return issue_device_tokens(db, device)
+    raise RefreshError("invalid_refresh_token")
 
 
 def revoke_device_tokens(db: Session, device: Device) -> None:
     device.token_version = int(device.token_version or 1) + 1
     device.refresh_token_hash = None
+    device.prev_refresh_token_hash = None
     device.revoked_at = datetime.utcnow()
     device.is_active = False
     db.commit()

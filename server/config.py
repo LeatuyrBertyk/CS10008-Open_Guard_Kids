@@ -29,7 +29,6 @@ from shared.constants import (
     SERVER_DB_FILE,
 )
 
-
 # ==========================================
 # Đường dẫn
 # ==========================================
@@ -59,6 +58,7 @@ JWT_ALGORITHM = "HS256"
 def get_jwt_secret() -> str:
     """Khóa ký token thiết bị: env OGK_JWT_SECRET hoặc kho bí mật (không hardcode)."""
     from shared.secrets_store import get_secret_str
+
     return get_secret_str("jwt", "OGK_JWT_SECRET", 48)
 
 
@@ -117,6 +117,7 @@ def print_config() -> None:
     """In cấu hình hiện tại ra console (dùng khi debug)."""
     # Tắt encoding lỗi trên Windows console với ký tự Unicode
     import sys
+
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except Exception:

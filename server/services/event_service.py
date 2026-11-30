@@ -4,18 +4,28 @@ Lược đồ sự kiện (đóng): ts, device_id, child_id, type, subject,
 duration_sec, policy_id (+ client_event_id: khóa chống trùng §2.3).
 """
 
-from datetime import datetime, timedelta, date
+from datetime import date, datetime, timedelta
 from typing import List, Optional, Tuple
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from server.db.models import Event, Device, DailyUsage, Request as RequestModel, Policy
+from server.db.models import DailyUsage, Device, Event, Policy
+from server.db.models import Request as RequestModel
 from shared.constants import (
-    EVENT_TYPES, EVENT_BLOCKED_TYPES, EVENT_APP_STOP, EVENT_DOMAIN_QUERY,
-    EVENT_BLOCKED_DOMAIN, EVENT_LOCKED, EVENT_APP_START, EVENT_BLOCKED_APP,
+    DATA_RETENTION_DAYS,
+    EVENT_APP_STOP,
+    EVENT_BLOCKED_APP,
+    EVENT_BLOCKED_DOMAIN,
+    EVENT_BLOCKED_TYPES,
+    EVENT_DOMAIN_QUERY,
+    EVENT_LOCKED,
+    EVENT_TYPES,
 )
 from shared.domains import registrable_domain
+
+MAX_EVENT_DURATION_SEC = 24 * 60 * 60
+MAX_FUTURE_SKEW = timedelta(minutes=10)
 
 # Tên loại sự kiện cũ (trước khi chuẩn hóa theo spec) -> tên chuẩn.
 # Giữ để agent cũ / sự kiện còn đệm offline vẫn đồng bộ được.
@@ -32,8 +42,7 @@ _DOMAIN_TYPES = (EVENT_DOMAIN_QUERY, EVENT_BLOCKED_DOMAIN)
 
 def _parse_ts(v) -> Optional[datetime]:
     if isinstance(v, datetime):
-        return v.replace(tzinfo=None) if v.tzinfo is None else \
-            (v - v.utcoffset()).replace(tzinfo=None)
+        return v.replace(tzinfo=None) if v.tzinfo is None else (v - v.utcoffset()).replace(tzinfo=None)
     if isinstance(v, str) and v:
         try:
             dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
@@ -69,6 +78,15 @@ def normalize_event(ev: dict) -> Optional[dict]:
         duration = max(0, int(ev.get("duration_sec", ev.get("duration_seconds", 0)) or 0))
     except (TypeError, ValueError):
         duration = 0
+    # Một sự kiện không thể dài hơn 1 ngày (agent chốt app_stop khi sang
+    # ngày mới) → giá trị lớn hơn là dữ liệu hỏng, không đưa vào báo cáo.
+    if duration > MAX_EVENT_DURATION_SEC:
+        return None
+    now = datetime.utcnow()
+    if ts < now - timedelta(days=DATA_RETENTION_DAYS):
+        return None  # quá hạn lưu trữ: đằng nào cũng bị xóa
+    if ts > now + MAX_FUTURE_SKEW:
+        ts = now  # đồng hồ máy trẻ chạy nhanh/bị chỉnh tới: ghi theo giờ server
     cid = ev.get("client_event_id")
     return {
         "type": etype,
@@ -105,39 +123,55 @@ def insert_events(db: Session, device: Device, events: List[dict]) -> Tuple[int,
                 duplicates += 1
                 continue
             seen_in_batch.add(cid)
-            exists = db.query(Event.id).filter(
-                Event.device_id == device.id,
-                Event.client_event_id == cid,
-            ).first()
+            exists = (
+                db.query(Event.id)
+                .filter(
+                    Event.device_id == device.id,
+                    Event.client_event_id == cid,
+                )
+                .first()
+            )
             if exists:
                 duplicates += 1
                 continue
-        db.add(Event(
-            ts=ev["ts"],
-            device_id=device.id,
-            child_id=device.child_id,
-            type=ev["type"],
-            subject=ev["subject"],
-            duration_sec=ev["duration_sec"],
-            policy_id=policy_id,
-            client_event_id=cid,
-        ))
+        db.add(
+            Event(
+                ts=ev["ts"],
+                device_id=device.id,
+                child_id=device.child_id,
+                type=ev["type"],
+                subject=ev["subject"],
+                duration_sec=ev["duration_sec"],
+                policy_id=policy_id,
+                client_event_id=cid,
+            )
+        )
         saved += 1
 
     db.commit()
     return saved, duplicates, rejected
 
 
-def record_server_event(db: Session, device: Device, etype: str, subject: Optional[str] = None,
-                        duration_sec: int = 0, commit: bool = True) -> Event:
+def record_server_event(
+    db: Session,
+    device: Device,
+    etype: str,
+    subject: Optional[str] = None,
+    duration_sec: int = 0,
+    commit: bool = True,
+) -> Event:
     """Server tự ghi sự kiện (vd unlock_request khi trẻ gửi yêu cầu,
     override_granted khi phụ huynh duyệt / cộng giờ)."""
     assert etype in EVENT_TYPES
     policy = db.query(Policy.id).filter(Policy.device_id == device.id).first()
     ev = Event(
-        ts=datetime.utcnow(), device_id=device.id, child_id=device.child_id,
-        type=etype, subject=(subject or None) and str(subject)[:255],
-        duration_sec=int(duration_sec or 0), policy_id=policy[0] if policy else None,
+        ts=datetime.utcnow(),
+        device_id=device.id,
+        child_id=device.child_id,
+        type=etype,
+        subject=(subject or None) and str(subject)[:255],
+        duration_sec=int(duration_sec or 0),
+        policy_id=policy[0] if policy else None,
     )
     db.add(ev)
     if commit:
@@ -152,9 +186,7 @@ def upsert_daily_usage(db: Session, device: Device, day: str, minutes: int) -> N
     except (TypeError, ValueError):
         return
     minutes = max(0, int(minutes or 0))
-    row = db.query(DailyUsage).filter(
-        DailyUsage.device_id == device.id, DailyUsage.date == day
-    ).first()
+    row = db.query(DailyUsage).filter(DailyUsage.device_id == device.id, DailyUsage.date == day).first()
     if row is None:
         db.add(DailyUsage(device_id=device.id, child_id=device.child_id, date=day, minutes=minutes))
     elif minutes != row.minutes:
@@ -196,8 +228,13 @@ def _local_today(tz_offset_minutes: int) -> date:
     return (datetime.utcnow() + timedelta(minutes=tz_offset_minutes)).date()
 
 
-def build_report(db: Session, child_id: int, days: int = 7, tz_offset_minutes: int = 0,
-                 device_ids: Optional[List[int]] = None) -> dict:
+def build_report(
+    db: Session,
+    child_id: int,
+    days: int = 7,
+    tz_offset_minutes: int = 0,
+    device_ids: Optional[List[int]] = None,
+) -> dict:
     """Báo cáo sử dụng của 1 trẻ (tất cả thiết bị của trẻ, mô hình 1:n:m).
 
     Gồm: biểu đồ thời lượng theo ngày (`days` ngày) và theo tuần (8 tuần),
@@ -240,24 +277,31 @@ def build_report(db: Session, child_id: int, days: int = 7, tz_offset_minutes: i
 
     # ---- Top 10 ứng dụng (tổng thời lượng app_stop; kèm số lần mở)
     app_rows = (
-        db.query(Event.subject,
-                 func.sum(Event.duration_sec).label("secs"),
-                 func.count(Event.id).label("cnt"))
-        .filter(Event.device_id.in_(device_ids or [-1]), Event.ts >= since,
-                Event.type == EVENT_APP_STOP, Event.subject.isnot(None))
+        db.query(Event.subject, func.sum(Event.duration_sec).label("secs"), func.count(Event.id).label("cnt"))
+        .filter(
+            Event.device_id.in_(device_ids or [-1]),
+            Event.ts >= since,
+            Event.type == EVENT_APP_STOP,
+            Event.subject.isnot(None),
+        )
         .group_by(Event.subject)
         .order_by(func.sum(Event.duration_sec).desc())
         .limit(10)
         .all()
     )
-    top_apps = [{"name": r.subject, "minutes": round((r.secs or 0) / 60, 1), "count": int(r.cnt)}
-                for r in app_rows]
+    top_apps = [
+        {"name": r.subject, "minutes": round((r.secs or 0) / 60, 1), "count": int(r.cnt)} for r in app_rows
+    ]
 
     # ---- Top 10 tên miền (số lượt truy vấn)
     dom_rows = (
         db.query(Event.subject, func.count(Event.id).label("cnt"))
-        .filter(Event.device_id.in_(device_ids or [-1]), Event.ts >= since,
-                Event.type == EVENT_DOMAIN_QUERY, Event.subject.isnot(None))
+        .filter(
+            Event.device_id.in_(device_ids or [-1]),
+            Event.ts >= since,
+            Event.type == EVENT_DOMAIN_QUERY,
+            Event.subject.isnot(None),
+        )
         .group_by(Event.subject)
         .order_by(func.count(Event.id).desc())
         .limit(10)
@@ -269,8 +313,9 @@ def build_report(db: Session, child_id: int, days: int = 7, tz_offset_minutes: i
     blocked_count = _q().filter(Event.type.in_(EVENT_BLOCKED_TYPES)).count()
     blocked_rows = (
         db.query(Event.type, Event.subject, func.count(Event.id).label("cnt"))
-        .filter(Event.device_id.in_(device_ids or [-1]), Event.ts >= since,
-                Event.type.in_(EVENT_BLOCKED_TYPES))
+        .filter(
+            Event.device_id.in_(device_ids or [-1]), Event.ts >= since, Event.type.in_(EVENT_BLOCKED_TYPES)
+        )
         .group_by(Event.type, Event.subject)
         .order_by(func.count(Event.id).desc())
         .limit(10)
@@ -279,12 +324,15 @@ def build_report(db: Session, child_id: int, days: int = 7, tz_offset_minutes: i
     top_blocked = [{"type": r.type, "name": r.subject, "count": int(r.cnt)} for r in blocked_rows]
 
     # ---- Hôm nay (cho màn hình 'Hôm nay em đã dùng gì')
-    local_midnight_utc = (datetime.combine(today, datetime.min.time())
-                          - timedelta(minutes=tz_offset_minutes))
+    local_midnight_utc = datetime.combine(today, datetime.min.time()) - timedelta(minutes=tz_offset_minutes)
     today_apps_rows = (
         db.query(Event.subject, func.sum(Event.duration_sec).label("secs"))
-        .filter(Event.device_id.in_(device_ids or [-1]), Event.ts >= local_midnight_utc,
-                Event.type == EVENT_APP_STOP, Event.subject.isnot(None))
+        .filter(
+            Event.device_id.in_(device_ids or [-1]),
+            Event.ts >= local_midnight_utc,
+            Event.type == EVENT_APP_STOP,
+            Event.subject.isnot(None),
+        )
         .group_by(Event.subject)
         .order_by(func.sum(Event.duration_sec).desc())
         .limit(5)
@@ -292,8 +340,11 @@ def build_report(db: Session, child_id: int, days: int = 7, tz_offset_minutes: i
     )
     today_blocked = (
         db.query(Event)
-        .filter(Event.device_id.in_(device_ids or [-1]), Event.ts >= local_midnight_utc,
-                Event.type.in_(EVENT_BLOCKED_TYPES))
+        .filter(
+            Event.device_id.in_(device_ids or [-1]),
+            Event.ts >= local_midnight_utc,
+            Event.type.in_(EVENT_BLOCKED_TYPES),
+        )
         .count()
     )
 
@@ -311,8 +362,9 @@ def build_report(db: Session, child_id: int, days: int = 7, tz_offset_minutes: i
         "today": {
             "date": today.isoformat(),
             "minutes": per_day.get(today.isoformat(), 0),
-            "top_apps": [{"name": r.subject, "minutes": round((r.secs or 0) / 60, 1)}
-                         for r in today_apps_rows],
+            "top_apps": [
+                {"name": r.subject, "minutes": round((r.secs or 0) / 60, 1)} for r in today_apps_rows
+            ],
             "blocked_count": today_blocked,
         },
     }
@@ -328,17 +380,23 @@ def recent_requests(db: Session, device_ids: List[int], limit: int = 10) -> List
         .limit(limit)
         .all()
     )
-    return [{
-        "id": r.id, "request_type": r.request_type, "reason": r.reason,
-        "status": r.status, "extra_minutes": r.extra_minutes,
-        "grant_minutes": r.grant_minutes, "parent_response": r.parent_response,
-        "created_at": r.created_at.isoformat(),
-        "responded_at": r.responded_at.isoformat() if r.responded_at else None,
-    } for r in rows]
+    return [
+        {
+            "id": r.id,
+            "request_type": r.request_type,
+            "reason": r.reason,
+            "status": r.status,
+            "extra_minutes": r.extra_minutes,
+            "grant_minutes": r.grant_minutes,
+            "parent_response": r.parent_response,
+            "created_at": r.created_at.isoformat(),
+            "responded_at": r.responded_at.isoformat() if r.responded_at else None,
+        }
+        for r in rows
+    ]
 
 
 # Giữ tên cũ cho mã/test gọi trước đây
-def get_usage_stats_for_child(db: Session, child_id: int, days: int = 7,
-                              tz_offset_minutes: int = 0) -> dict:
+def get_usage_stats_for_child(db: Session, child_id: int, days: int = 7, tz_offset_minutes: int = 0) -> dict:
     """NT5: trẻ xem CÙNG bộ báo cáo với phụ huynh."""
     return build_report(db, child_id, days=days, tz_offset_minutes=tz_offset_minutes)

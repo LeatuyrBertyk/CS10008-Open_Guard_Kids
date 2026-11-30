@@ -18,27 +18,28 @@ import logging
 import queue
 import threading
 import time
-from datetime import datetime
 from typing import Callable, Optional
 
 import requests
 
-from shared.constants import LOCAL_IPC_HOST, LOCAL_IPC_PORT
 from shared.classification import CATEGORY_LABELS_VI
+from shared.constants import LOCAL_IPC_HOST, LOCAL_IPC_PORT
 
 logger = logging.getLogger("ogk.agent.tray")
 
 try:
     import pystray
-    from pystray import MenuItem as Item
     from PIL import Image, ImageDraw
+    from pystray import MenuItem as Item
+
     HAS_PYSTRAY = True
 except ImportError:  # pragma: no cover
     HAS_PYSTRAY = False
 
 try:
     import tkinter as tk
-    from tkinter import ttk
+    from tkinter import messagebox, ttk
+
     HAS_TK = True
 except ImportError:  # pragma: no cover
     HAS_TK = False
@@ -64,13 +65,20 @@ ACTION_VI = {
     "offline_fail_closed": "khóa máy vì mất liên lạc quá lâu",
     "local_data_deleted": "đã xóa dữ liệu trên máy",
     "tray_unavailable": "biểu tượng phần mềm không hiển thị được",
+    "tray_restarted": "biểu tượng phần mềm bị tắt và đã tự chạy lại",
+    "child_account_admin": "tài khoản dùng máy có quyền quản trị",
 }
 FIELD_VI = {
-    "max_minutes_per_day": "giờ ngày thường", "weekend_max_minutes_per_day": "giờ cuối tuần",
-    "blocked_apps": "ứng dụng bị chặn", "blocked_domains": "trang web bị chặn",
-    "allowed_domains": "trang web luôn cho phép", "schedule": "lịch dùng máy",
-    "bedtime_start": "giờ đi ngủ", "bedtime_end": "giờ thức dậy",
-    "blocked_categories": "nhóm nội dung bị chặn", "safesearch_enabled": "tìm kiếm an toàn",
+    "max_minutes_per_day": "giờ ngày thường",
+    "weekend_max_minutes_per_day": "giờ cuối tuần",
+    "blocked_apps": "ứng dụng bị chặn",
+    "blocked_domains": "trang web bị chặn",
+    "allowed_domains": "trang web luôn cho phép",
+    "schedule": "lịch dùng máy",
+    "bedtime_start": "giờ đi ngủ",
+    "bedtime_end": "giờ thức dậy",
+    "blocked_categories": "nhóm nội dung bị chặn",
+    "safesearch_enabled": "tìm kiếm an toàn",
     "blocked_app_hashes": "mã nhận diện ứng dụng",
 }
 
@@ -79,9 +87,9 @@ FIELD_VI = {
 # Kênh tới service
 # ==========================================
 class TrayClient:
-
     def __init__(self, base: Optional[str] = None, token: Optional[str] = None):
         from agent.local_server import token_path
+
         self.base = base or f"http://{LOCAL_IPC_HOST}:{LOCAL_IPC_PORT}"
         if token is None:
             p = token_path()
@@ -94,7 +102,11 @@ class TrayClient:
     def get(self, path: str, default=None, timeout: float = 3):
         try:
             r = requests.get(self.base + path, headers=self._h(), timeout=timeout)
-            return r.json() if r.status_code == 200 else (default if default is not None else {"error": r.status_code})
+            return (
+                r.json()
+                if r.status_code == 200
+                else (default if default is not None else {"error": r.status_code})
+            )
         except Exception as e:
             return default if default is not None else {"error": str(e)}
 
@@ -139,7 +151,6 @@ def _fmt_minutes(m) -> str:
 # Ứng dụng khay
 # ==========================================
 class TrayUI:
-
     def __init__(self, client: Optional[TrayClient] = None, on_quit: Optional[Callable[[], None]] = None):
         self.client = client or TrayClient()
         self.on_quit = on_quit
@@ -152,6 +163,7 @@ class TrayUI:
         self._seen_notice = None
         self._shown_notifications: set = set()
         self._overlay = None
+        self._countdown = None  # cửa sổ đếm ngược trước khi bị khóa từ xa
         self._info = None
         self._popup_open = False
         self._last_color = None
@@ -170,8 +182,12 @@ class TrayUI:
             self._report_unavailable(f"Không mở được giao diện: {e}")
             return 2
         try:
-            self.icon = pystray.Icon("ogk_agent", create_icon_image(BLUE),
-                                     "OGK Parental Control — bố mẹ đang hỗ trợ con dùng máy", self._menu())
+            self.icon = pystray.Icon(
+                "ogk_agent",
+                create_icon_image(BLUE),
+                "OGK Parental Control — bố mẹ đang hỗ trợ con dùng máy",
+                self._menu(),
+            )
             self.icon.run_detached()
             time.sleep(0.5)
             self.icon.visible = True
@@ -206,20 +222,25 @@ class TrayUI:
             Item("Mở bảng thông tin", lambda *_: self.q.put(("info", 0)), default=True),
             Item("Hôm nay em đã dùng gì", lambda *_: self.q.put(("info", 1))),
             Item("Xin thêm giờ", lambda *_: self.q.put(("extra",))),
+            Item("Nhiệm vụ bố mẹ giao", lambda *_: self.q.put(("info", 0))),
             Item("Con nghĩ bị chặn nhầm", lambda *_: self.q.put(("false_block", None))),
             Item("Phần mềm này làm gì?", lambda *_: self.q.put(("info", 4))),
         )
 
     def _show_startup_notification(self):
         try:
-            self.icon.notify("Phần mềm quản lý của bố mẹ đang chạy. Bấm vào biểu tượng khiên để "
-                             "xem thời gian còn lại và luật đang áp dụng.", "OGK đã khởi động")
+            self.icon.notify(
+                "Phần mềm quản lý của bố mẹ đang chạy. Bấm vào biểu tượng khiên để "
+                "xem thời gian còn lại và luật đang áp dụng.",
+                "OGK đã khởi động",
+            )
         except Exception:
             pass
 
     # ---------- luồng nền ----------
     def _poll_loop(self):
         from agent import activity
+
         last_act = 0.0
         while not self._stop.is_set():
             if time.time() - last_act >= ACTIVITY_SECONDS:
@@ -266,9 +287,16 @@ class TrayUI:
         self.state = st
         remaining = int(st.get("remaining_minutes") or 0)
         locked = bool(st.get("is_locked"))
-        color = RED if locked else (ORANGE if remaining <= 10 else BLUE)
+        pending = st.get("pending_lock")
+        color = RED if (locked or pending) else (ORANGE if remaining <= 10 else BLUE)
         if self.icon is not None:
-            title = ("Máy đang tạm khóa" if locked else f"Còn {_fmt_minutes(remaining)} hôm nay") + " — OGK"
+            if locked:
+                title = "Máy đang tạm khóa"
+            elif pending:
+                title = f"Máy sẽ khóa sau {pending.get('seconds_left', 0)} giây — con lưu bài nhé"
+            else:
+                title = f"Còn {_fmt_minutes(remaining)} hôm nay"
+            title += " — OGK"
             try:
                 self.icon.title = title[:120]
                 if color != self._last_color:
@@ -292,6 +320,7 @@ class TrayUI:
                     self.icon.notify(n.get("message", ""), n.get("title", "Thông báo từ bố mẹ"))
                 except Exception:
                     pass
+        self._update_countdown(st.get("pending_lock"))
         self._update_overlay(locked, st)
         if self._info is not None:
             self._info.refresh_now(st)
@@ -305,36 +334,70 @@ class TrayUI:
         win.resizable(False, False)
         head = tk.Frame(win, bg=color)
         head.pack(fill="x")
-        tk.Label(head, text=title, bg=color, fg="white", font=("Segoe UI", 13, "bold"),
-                 padx=16, pady=10, anchor="w").pack(fill="x")
+        tk.Label(
+            head,
+            text=title,
+            bg=color,
+            fg="white",
+            font=("Segoe UI", 13, "bold"),
+            padx=16,
+            pady=10,
+            anchor="w",
+        ).pack(fill="x")
         body = tk.Frame(win, bg="white", padx=18, pady=12)
         body.pack(fill="both", expand=True)
         win.update_idletasks()
-        win.geometry(f"{width}x{max(win.winfo_reqheight(), 10)}+"
-                     f"{win.winfo_screenwidth() - width - 30}+{win.winfo_screenheight() - 420}")
+        win.geometry(
+            f"{width}x{max(win.winfo_reqheight(), 10)}+"
+            f"{win.winfo_screenwidth() - width - 30}+{win.winfo_screenheight() - 420}"
+        )
         return win, body
 
     @staticmethod
     def _label(parent, text, size=11, bold=False, fg="#1f2937", wrap=420, **kw):
-        lb = tk.Label(parent, text=text, bg=parent["bg"], fg=fg, justify="left", anchor="w",
-                      wraplength=wrap, font=("Segoe UI", size, "bold" if bold else "normal"), **kw)
+        lb = tk.Label(
+            parent,
+            text=text,
+            bg=parent["bg"],
+            fg=fg,
+            justify="left",
+            anchor="w",
+            wraplength=wrap,
+            font=("Segoe UI", size, "bold" if bold else "normal"),
+            **kw,
+        )
         lb.pack(fill="x", pady=2)
         return lb
 
     @staticmethod
     def _button(parent, text, cmd, color=BLUE):
-        b = tk.Button(parent, text=text, command=cmd, bg=color, fg="white", activebackground=color,
-                      relief="flat", font=("Segoe UI", 10, "bold"), padx=12, pady=5, cursor="hand2")
+        b = tk.Button(
+            parent,
+            text=text,
+            command=cmd,
+            bg=color,
+            fg="white",
+            activebackground=color,
+            relief="flat",
+            font=("Segoe UI", 10, "bold"),
+            padx=12,
+            pady=5,
+            cursor="hand2",
+        )
         b.pack(side="left", padx=(0, 8))
         return b
 
     def _show_block_popup(self, n: dict):
         is_app = n.get("type") == "app_blocked"
-        win, body = self._dialog(n.get("title") or ("Ứng dụng đã bị dừng" if is_app else "Trang web bị chặn"), RED)
+        win, body = self._dialog(
+            n.get("title") or ("Ứng dụng đã bị dừng" if is_app else "Trang web bị chặn"), RED
+        )
         self._label(body, n.get("subject", ""), size=12, bold=True)
         self._label(body, f"Lý do: {n.get('reason', '')}")
         self._label(body, n.get("who", "Luật do bố mẹ đặt"), size=9, fg=GREY)
-        self._label(body, "Đây không phải lỗi mạng hay lỗi máy — phần mềm của bố mẹ đã chặn.", size=9, fg=GREY)
+        self._label(
+            body, "Đây không phải lỗi mạng hay lỗi máy — phần mềm của bố mẹ đã chặn.", size=9, fg=GREY
+        )
         row = tk.Frame(body, bg="white")
         row.pack(fill="x", pady=(10, 0))
         self._button(row, "Con nghĩ bị chặn nhầm", lambda: (win.destroy(), self._ask_false_block(n)), ORANGE)
@@ -343,7 +406,9 @@ class TrayUI:
 
     def _show_warning(self, w: dict):
         rem = int(w.get("remaining_minutes") or 0)
-        win, body = self._dialog("Sắp hết giờ dùng máy" if w.get("kind") == "quota" else "Sắp đến giờ nghỉ", ORANGE)
+        win, body = self._dialog(
+            "Sắp hết giờ dùng máy" if w.get("kind") == "quota" else "Sắp đến giờ nghỉ", ORANGE
+        )
         self._label(body, f"Còn {rem} phút", size=20, bold=True, fg=ORANGE)
         self._label(body, w.get("message", ""))
         self._label(body, "Khi hết giờ, con còn 60 giây để lưu bài trước khi máy khóa.", size=9, fg=GREY)
@@ -359,8 +424,9 @@ class TrayUI:
         row = tk.Frame(body, bg="white")
         row.pack(fill="x")
         for m in (15, 30, 60):
-            tk.Radiobutton(row, text=f"{m} phút", variable=minutes, value=m, bg="white",
-                           font=("Segoe UI", 10)).pack(side="left", padx=4)
+            tk.Radiobutton(
+                row, text=f"{m} phút", variable=minutes, value=m, bg="white", font=("Segoe UI", 10)
+            ).pack(side="left", padx=4)
         self._label(body, "Con cần thêm giờ để làm gì?")
         txt = tk.Entry(body, font=("Segoe UI", 11))
         txt.pack(fill="x", pady=4)
@@ -373,8 +439,60 @@ class TrayUI:
                 status.config(text="Con viết lý do ngắn gọn nhé.", fg=RED)
                 return
             status.config(text="Đang gửi...", fg=GREY)
-            self._send_async(win, status, "/request-extra-time",
-                             {"reason": reason, "extra_minutes": minutes.get()})
+            self._send_async(
+                win, status, "/request-extra-time", {"reason": reason, "extra_minutes": minutes.get()}
+            )
+
+        btns = tk.Frame(body, bg="white")
+        btns.pack(fill="x", pady=(8, 0))
+        self._button(btns, "Gửi bố mẹ", send, BLUE)
+        self._button(btns, "Thôi", win.destroy, GREY)
+
+    def _ask_task_done(self, task: dict):
+        """Con báo đã làm xong nhiệm vụ → bố mẹ duyệt thì được thưởng giờ (F1)."""
+        win, body = self._dialog("Con đã làm xong nhiệm vụ", GREEN)
+        self._label(body, task.get("title") or "", bold=True)
+        self._label(body, f"Bố mẹ đồng ý thì con được thêm {task.get('reward_minutes')} phút hôm nay.")
+        self._label(body, "Con muốn nhắn gì thêm cho bố mẹ không? (không bắt buộc)", size=9, fg=GREY)
+        txt = tk.Entry(body, font=("Segoe UI", 11))
+        txt.pack(fill="x", pady=4)
+        status = self._label(body, "", size=9, fg=GREY)
+
+        def send():
+            status.config(text="Đang gửi...", fg=GREY)
+            self._send_async(
+                win, status, "/task-done", {"task_id": task.get("id"), "note": txt.get().strip()}
+            )
+
+        btns = tk.Frame(body, bg="white")
+        btns.pack(fill="x", pady=(8, 0))
+        self._button(btns, "Báo bố mẹ", send, GREEN)
+        self._button(btns, "Thôi", win.destroy, GREY)
+
+    def _ask_unlock(self):
+        """'Xin bố mẹ chưa khóa' (đang đếm ngược) / 'Xin mở khóa' (đã khóa từ xa)."""
+        pending = bool((self.state or {}).get("pending_lock"))
+        win, body = self._dialog("Xin bố mẹ chưa khóa máy" if pending else "Xin bố mẹ mở khóa máy", BLUE)
+        self._label(body, "Con cần dùng máy để làm gì? (bố mẹ sẽ đọc)")
+        txt = tk.Entry(body, font=("Segoe UI", 11))
+        txt.pack(fill="x", pady=4)
+        txt.focus_set()
+        if pending:
+            self._label(
+                body,
+                "Đồng hồ vẫn tiếp tục đếm. Con vẫn nên lưu bài trong lúc chờ bố mẹ trả lời.",
+                size=9,
+                fg=GREY,
+            )
+        status = self._label(body, "", size=9, fg=GREY)
+
+        def send():
+            reason = txt.get().strip()
+            if not reason:
+                status.config(text="Con viết lý do ngắn gọn nhé.", fg=RED)
+                return
+            status.config(text="Đang gửi...", fg=GREY)
+            self._send_async(win, status, "/request-unlock", {"reason": reason})
 
         btns = tk.Frame(body, bg="white")
         btns.pack(fill="x", pady=(8, 0))
@@ -407,8 +525,12 @@ class TrayUI:
             if not reason or not subj:
                 status.config(text="Con điền đủ thông tin nhé.", fg=RED)
                 return
-            payload = {"subject": subj, "kind": n.get("type"), "block_reason": n.get("reason"),
-                       "reason": reason}
+            payload = {
+                "subject": subj,
+                "kind": n.get("type"),
+                "block_reason": n.get("reason"),
+                "reason": reason,
+            }
             status.config(text="Đang gửi...", fg=GREY)
             self._send_async(win, status, "/report-false-block", payload)
 
@@ -420,8 +542,9 @@ class TrayUI:
     def _send_async(self, win, status, path: str, body: dict):
         """Gửi ở luồng nền, rồi báo KẾT QUẢ THẬT cho trẻ (NT4: không giả vờ)."""
         box: dict = {}
-        threading.Thread(target=lambda: box.setdefault("r", self.client.post(path, body)),
-                         daemon=True).start()
+        threading.Thread(
+            target=lambda: box.setdefault("r", self.client.post(path, body)), daemon=True
+        ).start()
 
         def check():
             if not win.winfo_exists():
@@ -434,7 +557,23 @@ class TrayUI:
                 win.after(2500, lambda: win.winfo_exists() and win.destroy())
             else:
                 status.config(text=done.get("error", "Chưa gửi được."), fg=RED)
+
         win.after(200, check)
+
+    # ---------- đếm ngược trước khi khóa từ xa ----------
+    def _update_countdown(self, pending: Optional[dict]):
+        if pending:
+            if self._countdown is not None and self._countdown.pending_id != pending.get("id"):
+                self._countdown.close()
+                self._countdown = None
+            if self._countdown is None:
+                self._countdown = LockCountdown(self, pending)
+            else:
+                self._countdown.sync(pending)
+        elif self._countdown is not None:
+            # Hết đếm ngược (máy đã khóa → màn hình khóa hiện) hoặc bố mẹ đã hủy
+            self._countdown.close()
+            self._countdown = None
 
     # ---------- màn hình khóa ----------
     def _update_overlay(self, locked: bool, st: dict):
@@ -457,6 +596,137 @@ class TrayUI:
         self._info.show(tab)
 
 
+class LockCountdown:
+    """Cửa sổ báo trước khi bố mẹ khóa máy từ xa: đếm ngược để con lưu bài,
+    nút "Xin bố mẹ chưa khóa". Luôn nổi trên cùng; đóng được nhưng đếm ngược
+    vẫn chạy (biểu tượng khay chuyển đỏ, cửa sổ hiện lại ở 10 giây cuối)."""
+
+    def __init__(self, app: "TrayUI", pending: dict):
+        self.app = app
+        self.pending_id = pending.get("id")
+        self._deadline = time.monotonic() + int(pending.get("seconds_left") or 0)
+        self._reshown = False
+        quota = pending.get("kind") == "quota"
+        self.win, body = app._dialog("Máy sắp bị khóa", RED)
+        if quota:
+            app._label(body, "Con đã dùng hết thời gian dùng máy hôm nay.", bold=True)
+        else:
+            app._label(body, f"Bố mẹ ('{pending.get('by') or 'bố mẹ'}') vừa bấm khóa máy.", bold=True)
+        self.count = app._label(body, "", size=26, bold=True, fg=RED)
+        app._label(
+            body,
+            "Con lưu bài và đóng các ứng dụng lại nhé. Khi hết thời gian, máy sẽ khóa "
+            "và các ứng dụng đang mở sẽ bị đóng.",
+        )
+        row = tk.Frame(body, bg="white")
+        if quota:
+            app._label(body, "Nếu con cần thêm thời gian, hãy xin bố mẹ thêm giờ.", size=9, fg=GREY)
+            row.pack(fill="x", pady=(10, 0))
+            app._button(row, "Xin thêm giờ", app._ask_extra_time, BLUE)
+        else:
+            app._label(body, "Nếu con đang làm việc quan trọng, hãy xin bố mẹ chưa khóa.", size=9, fg=GREY)
+            row.pack(fill="x", pady=(10, 0))
+            app._button(row, "Xin bố mẹ chưa khóa", app._ask_unlock, BLUE)
+        app._button(row, "Con lưu xong rồi", self._hide, GREY)
+        self.win.protocol("WM_DELETE_WINDOW", self._hide)
+        self._tick()
+
+    def sync(self, pending: dict):
+        # Lấy lại số giây từ agent (nguồn chuẩn), tránh lệch dần
+        self._deadline = time.monotonic() + int(pending.get("seconds_left") or 0)
+
+    def _left(self) -> int:
+        return max(0, int(round(self._deadline - time.monotonic())))
+
+    def _tick(self):
+        try:
+            if not self.win.winfo_exists():
+                return
+        except Exception:
+            return
+        left = self._left()
+        self.count.config(text=f"{left} giây")
+        if left <= 10 and not self._reshown and self.win.state() == "withdrawn":
+            self._reshown = True
+            self.win.deiconify()
+            self.win.attributes("-topmost", True)
+        self.win.after(500, self._tick)
+
+    def _hide(self):
+        try:
+            self.win.withdraw()
+        except Exception:
+            pass
+
+    def close(self):
+        try:
+            self.win.destroy()
+        except Exception:
+            pass
+
+
+def launch_emergency_browser(url=None) -> bool:
+    """Mở trình duyệt cài cho cả máy (đúng bản agent cho phép chạy khi khóa)."""
+    import os
+    import subprocess
+
+    from shared.allowlist import trusted_browser_dirs
+
+    names = {"edge": "msedge.exe", "chrome": "chrome.exe", "mozilla": "firefox.exe"}
+    for d in trusted_browser_dirs():
+        exe = next((os.path.join(d, n) for k, n in names.items() if k in d.lower()), None)
+        if exe and os.path.isfile(exe):
+            try:
+                subprocess.Popen([exe] + ([url] if url else []))
+                return True
+            except Exception:
+                continue
+    return False
+
+
+def _foreground_pid() -> Optional[int]:
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        hwnd = ctypes.windll.user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+        pid = wintypes.DWORD()
+        ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return int(pid.value) or None
+    except Exception:
+        return None
+
+
+def _force_foreground(win) -> None:
+    """Đưa cửa sổ Tk lên trước. Windows chặn SetForegroundWindow từ tiến trình
+    nền, nên gắn tạm hàng đợi nhập của luồng đang ở trước (AttachThreadInput) —
+    không gửi hay đọc phím nào."""
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        hwnd = user32.GetParent(win.winfo_id()) or win.winfo_id()
+        fg = user32.GetForegroundWindow()
+        fg_thread = user32.GetWindowThreadProcessId(fg, None)
+        me = kernel32.GetCurrentThreadId()
+        attached = bool(fg_thread and fg_thread != me and user32.AttachThreadInput(me, fg_thread, True))
+        try:
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+        finally:
+            if attached:
+                user32.AttachThreadInput(me, fg_thread, False)
+        win.focus_force()
+    except Exception:
+        try:
+            win.focus_force()
+        except Exception:
+            pass
+
+
 class LockOverlay:
     """Màn hình khóa toàn màn hình — luôn có số khẩn cấp (NT6)."""
 
@@ -470,38 +740,165 @@ class LockOverlay:
         self.win.protocol("WM_DELETE_WINDOW", lambda: None)
         box = tk.Frame(self.win, bg="#111827")
         box.place(relx=0.5, rely=0.45, anchor="center")
-        tk.Label(box, text="Máy đang tạm khóa", fg="white", bg="#111827",
-                 font=("Segoe UI", 30, "bold")).pack(pady=(0, 8))
-        self.reason = tk.Label(box, text="", fg="#fbbf24", bg="#111827", font=("Segoe UI", 15),
-                               wraplength=820, justify="center")
+        tk.Label(box, text="Máy đang tạm khóa", fg="white", bg="#111827", font=("Segoe UI", 30, "bold")).pack(
+            pady=(0, 8)
+        )
+        self.reason = tk.Label(
+            box, text="", fg="#fbbf24", bg="#111827", font=("Segoe UI", 15), wraplength=820, justify="center"
+        )
         self.reason.pack(pady=4)
-        self.sub = tk.Label(box, text="", fg="#d1d5db", bg="#111827", font=("Segoe UI", 11),
-                            wraplength=820, justify="center")
+        self.sub = tk.Label(
+            box, text="", fg="#d1d5db", bg="#111827", font=("Segoe UI", 11), wraplength=820, justify="center"
+        )
         self.sub.pack(pady=4)
         em = tk.Frame(box, bg="#1f2937", padx=24, pady=14)
         em.pack(pady=18)
-        tk.Label(em, text="Nếu con cần giúp đỡ khẩn cấp, hãy gọi:", fg="white", bg="#1f2937",
-                 font=("Segoe UI", 12, "bold")).pack(anchor="w")
+        tk.Label(
+            em,
+            text="Nếu con cần giúp đỡ khẩn cấp, hãy gọi:",
+            fg="white",
+            bg="#1f2937",
+            font=("Segoe UI", 12, "bold"),
+        ).pack(anchor="w")
         for c in st.get("emergency_contacts") or []:
-            tk.Label(em, text=f"  {c['number']}  —  {c['label']}", fg="#a7f3d0", bg="#1f2937",
-                     font=("Segoe UI", 12)).pack(anchor="w")
-        tk.Label(em, text="Trang web trường học (.edu.vn), cơ quan nhà nước (.gov.vn) và 111.vn vẫn mở được.",
-                 fg="#d1d5db", bg="#1f2937", font=("Segoe UI", 10)).pack(anchor="w", pady=(6, 0))
+            tk.Label(
+                em,
+                text=f"  {c['number']}  —  {c['label']}",
+                fg="#a7f3d0",
+                bg="#1f2937",
+                font=("Segoe UI", 12),
+            ).pack(anchor="w")
+        tk.Label(
+            em,
+            text="Khi máy khóa, con vẫn mở được trang trường học (.edu.vn), cơ quan nhà nước "
+            "(.gov.vn) và Tổng đài 111 bằng nút bên dưới (các trang khác bị chặn).",
+            fg="#d1d5db",
+            bg="#1f2937",
+            font=("Segoe UI", 10),
+            wraplength=760,
+            justify="left",
+        ).pack(anchor="w", pady=(6, 0))
+        erow = tk.Frame(em, bg="#1f2937")
+        erow.pack(anchor="w", pady=(8, 0))
+        app._button(erow, "Mở trang Tổng đài 111", lambda: self._open_web("https://tongdai111.vn"), ORANGE)
+        app._button(erow, "Mở trình duyệt (trang trường học)", lambda: self._open_web(None), GREY)
         row = tk.Frame(box, bg="#111827")
         row.pack(pady=6)
-        app._button(row, "Xin bố mẹ thêm giờ", lambda: self._lower_then(app._ask_extra_time), BLUE)
+        self.ask_btn = app._button(row, "Xin bố mẹ thêm giờ", self._ask, BLUE)
         app._button(row, "Hôm nay em đã dùng gì", lambda: self._lower_then(lambda: app._open_info(1)), GREY)
+        self._paused_until = 0.0  # đang mở hộp thoại của OGK / trình duyệt khẩn cấp
         self.update(st)
+        self.win.after(self.GUARD_MS, self._guard)
+
+    # Không giành focus khỏi: công cụ trợ năng (NT6), màn hình khóa/đăng nhập
+    # của Windows, hộp UAC. Cửa sổ của chính OGK (hộp xin thêm giờ...) cũng không.
+    GUARD_MS = 700
+    _KEEP_FOREGROUND = {
+        "osk",
+        "narrator",
+        "magnify",
+        "tabtip",
+        "atbroker",
+        "utilman",
+        "lockapp",
+        "logonui",
+        "consent",
+    }
+
+    def _guard(self):
+        """Alt+Tab / Win+Tab sang cửa sổ khác → kéo màn khóa lên lại ngay.
+
+        Không chặn phím, không đọc phím (NT2): chỉ xem tiến trình nào đang ở
+        cửa sổ trước rồi đưa màn khóa lên trên. Ứng dụng bị khóa vẫn bị agent
+        đóng ở lần quét kế tiếp; bước này chỉ để trẻ không thao tác "mù" sau màn khóa.
+        """
+        try:
+            if not self.win.winfo_exists():
+                return
+        except Exception:
+            return
+        try:
+            if time.monotonic() >= self._paused_until and self._foreign_foreground():
+                self.win.attributes("-topmost", True)
+                self.win.lift()
+                _force_foreground(self.win)
+        except Exception:
+            pass
+        self.win.after(self.GUARD_MS, self._guard)
+
+    def _foreign_foreground(self) -> bool:
+        import os
+
+        pid = _foreground_pid()
+        if not pid or pid == os.getpid():
+            return False
+        try:
+            import psutil
+
+            name = psutil.Process(pid).name().lower()
+        except Exception:
+            return True
+        name = name[:-4] if name.endswith(".exe") else name
+        return name not in self._KEEP_FOREGROUND
+
+    @staticmethod
+    def _remote_locked(st: dict) -> bool:
+        return "remote" in (st.get("lock_reasons") or [])
+
+    def _ask(self):
+        # Bố mẹ khóa từ xa → xin mở khóa; hết giờ / lịch → xin thêm giờ
+        fn = self.app._ask_unlock if self._remote_locked(self.app.state or {}) else self.app._ask_extra_time
+        self._lower_then(fn)
 
     def _lower_then(self, fn):
+        self._paused_until = time.monotonic() + 60
         self.win.attributes("-topmost", False)
         fn()
         self.win.after(60_000, lambda: self.win.winfo_exists() and self.win.attributes("-topmost", True))
 
+    COMPACT_SECONDS = 10 * 60
+
+    def _open_web(self, url):
+        """NT6: mở trình duyệt khi máy khóa. Agent chỉ cho trình duyệt cài cho cả
+        máy (Program Files) MỞ SAU lúc khóa chạy, và DNS lúc khóa chỉ phân giải
+        tên miền miễn chặn — nên chỉ vào được trang trường học / khẩn cấp."""
+        if not launch_emergency_browser(url):
+            messagebox.showwarning(
+                "Không mở được trình duyệt",
+                "Không tìm thấy Microsoft Edge / Chrome / Firefox cài cho cả máy. "
+                "Con hãy gọi 111 hoặc nhờ người lớn giúp nhé.",
+                parent=self.win,
+            )
+            return
+        self._compact()
+
+    def _compact(self):
+        """Thu màn khóa thành dải nhỏ trên cùng màn hình trong 10 phút."""
+        self._paused_until = time.monotonic() + self.COMPACT_SECONDS
+        try:
+            self.win.attributes("-fullscreen", False)
+            w = self.win.winfo_screenwidth()
+            self.win.geometry(f"{w}x150+0+0")
+            self.win.attributes("-topmost", True)
+        except Exception:
+            return
+        self.win.after(self.COMPACT_SECONDS * 1000, self._fullscreen)
+
+    def _fullscreen(self):
+        try:
+            if self.win.winfo_exists():
+                self.win.attributes("-fullscreen", True)
+                self.win.attributes("-topmost", True)
+        except Exception:
+            pass
+
     def update(self, st: dict):
         self.reason.config(text=st.get("lock_text") or "Máy đang tạm khóa")
-        parts = [f"Hôm nay con đã dùng {_fmt_minutes(st.get('usage_minutes_today'))} "
-                 f"/ {_fmt_minutes(st.get('limit_today'))}."]
+        self.ask_btn.config(text="Xin bố mẹ mở khóa" if self._remote_locked(st) else "Xin bố mẹ thêm giờ")
+        parts = [
+            f"Hôm nay con đã dùng {_fmt_minutes(st.get('usage_minutes_today'))} "
+            f"/ {_fmt_minutes(st.get('limit_today'))}."
+        ]
         if st.get("schedule_reason"):
             parts.append(st["schedule_reason"])
         if st.get("rule_owner"):
@@ -526,13 +923,26 @@ class InfoWindow:
         self.win.configure(bg="white")
         head = tk.Frame(self.win, bg=BLUE)
         head.pack(fill="x")
-        tk.Label(head, text="Bảng thông tin của con", bg=BLUE, fg="white",
-                 font=("Segoe UI", 15, "bold"), padx=16, pady=10, anchor="w").pack(fill="x")
+        tk.Label(
+            head,
+            text="Bảng thông tin của con",
+            bg=BLUE,
+            fg="white",
+            font=("Segoe UI", 15, "bold"),
+            padx=16,
+            pady=10,
+            anchor="w",
+        ).pack(fill="x")
         self.nb = ttk.Notebook(self.win)
         self.nb.pack(fill="both", expand=True, padx=8, pady=8)
         self.tabs = []
-        for title in ("Bây giờ", "Hôm nay em đã dùng gì", "7 ngày qua", "Bố mẹ đã thay đổi gì",
-                      "Phần mềm này làm gì?"):
+        for title in (
+            "Bây giờ",
+            "Hôm nay em đã dùng gì",
+            "7 ngày qua",
+            "Bố mẹ đã thay đổi gì",
+            "Phần mềm này làm gì?",
+        ):
             f = tk.Frame(self.nb, bg="white", padx=14, pady=10)
             self.nb.add(f, text=title)
             self.tabs.append(f)
@@ -578,8 +988,13 @@ class InfoWindow:
         used, limit = int(st.get("usage_minutes_today") or 0), int(st.get("limit_today") or 0)
         rem = max(0, limit - used)
         color = RED if st.get("is_locked") else (ORANGE if rem <= 10 else BLUE)
-        self._l(f, "Máy đang tạm khóa" if st.get("is_locked") else f"Con còn {_fmt_minutes(rem)} hôm nay",
-                size=18, bold=True, fg=color)
+        self._l(
+            f,
+            "Máy đang tạm khóa" if st.get("is_locked") else f"Con còn {_fmt_minutes(rem)} hôm nay",
+            size=18,
+            bold=True,
+            fg=color,
+        )
         if st.get("is_locked"):
             self._l(f, st.get("lock_text", ""), fg=RED)
         bar = tk.Canvas(f, height=22, bg="#e5e7eb", highlightthickness=0)
@@ -588,14 +1003,21 @@ class InfoWindow:
         w = max(bar.winfo_width(), 560)
         frac = min(1.0, used / limit) if limit else 1.0
         bar.create_rectangle(0, 0, int(w * frac), 22, fill=color, width=0)
-        self._l(f, f"Đã dùng {_fmt_minutes(used)} trên {_fmt_minutes(limit)} "
-                   f"({'cuối tuần' if st.get('is_weekend') else 'ngày thường'}).", fg=GREY, size=10)
+        self._l(
+            f,
+            f"Đã dùng {_fmt_minutes(used)} trên {_fmt_minutes(limit)} "
+            f"({'cuối tuần' if st.get('is_weekend') else 'ngày thường'}).",
+            fg=GREY,
+            size=10,
+        )
         mub = st.get("minutes_until_schedule_block")
         if mub and mub < 24 * 60:
             self._l(f, f"Theo lịch, còn {_fmt_minutes(mub)} nữa là đến giờ nghỉ.", fg=GREY, size=10)
         p = st.get("current_policy") or {}
         self._l(f, "Luật bố mẹ đặt cho con:", bold=True)
-        cats = ", ".join(CATEGORY_LABELS_VI.get(c, c) for c in p.get("blocked_categories") or []) or "không có"
+        cats = (
+            ", ".join(CATEGORY_LABELS_VI.get(c, c) for c in p.get("blocked_categories") or []) or "không có"
+        )
         lines = [
             f"• Ngày thường: {_fmt_minutes(p.get('weekday_max_minutes') or p.get('max_minutes_per_day') or 0)}"
             f" — Cuối tuần: {_fmt_minutes(p.get('weekend_max_minutes') or p.get('weekday_max_minutes') or 0)}",
@@ -605,11 +1027,58 @@ class InfoWindow:
             f"• Trang web bị chặn thêm: {', '.join(p.get('blocked_domains') or []) or 'không có'}",
             f"• Tìm kiếm an toàn: {'bật' if p.get('safesearch_enabled') else 'tắt'}",
         ]
+        if p.get("app_allowlist_mode"):
+            lines.append(
+                "• Chỉ dùng được ứng dụng bố mẹ cho phép: "
+                + (", ".join(p.get("allowed_apps") or []) or "(chưa có)")
+            )
+        ex = p.get("quota_exempt_categories") or []
+        if ex:
+            lines.append(
+                "• Không tính vào giờ dùng máy: " + ", ".join(CATEGORY_LABELS_VI.get(c, c) for c in ex)
+            )
         for ln in lines:
             self._l(f, ln, size=10)
+        budgets = st.get("category_budgets") or []
+        if budgets:
+            self._l(f, "Thời gian riêng cho từng nhóm hôm nay:", bold=True)
+            for b in budgets:
+                left = max(0, int(b.get("budget_minutes") or 0) - int(b.get("used_minutes") or 0))
+                self._l(
+                    f,
+                    f"• {b.get('label')}: đã dùng {_fmt_minutes(b.get('used_minutes'))} / "
+                    f"{_fmt_minutes(b.get('budget_minutes'))}"
+                    + (" — hết giờ nhóm này" if left == 0 else f" — còn {_fmt_minutes(left)}"),
+                    size=10,
+                    fg=RED if left == 0 else "#1f2937",
+                )
+        tasks = st.get("tasks") or []
+        if tasks:
+            self._l(f, "Nhiệm vụ bố mẹ giao:", bold=True)
+            label = {"open": "", "submitted": " — đã báo, chờ bố mẹ", "done": " — xong, đã được thưởng"}
+            for t in tasks:
+                row = tk.Frame(f, bg="white")
+                row.pack(fill="x", pady=1)
+                tk.Label(
+                    row,
+                    text=f"• {t.get('title')} (+{t.get('reward_minutes')} phút)"
+                    f"{label.get(t.get('status'), '')}",
+                    bg="white",
+                    font=("Segoe UI", 10),
+                    anchor="w",
+                    wraplength=420,
+                    justify="left",
+                ).pack(side="left")
+                if t.get("status") == "open":
+                    self.app._button(row, "Con làm xong rồi", lambda t=t: self.app._ask_task_done(t), GREEN)
         if p.get("updated_by"):
-            self._l(f, f"Luật do phụ huynh '{p['updated_by']}' cập nhật lúc "
-                       f"{(p.get('updated_at') or '')[:16].replace('T', ' ')} (UTC).", size=9, fg=GREY)
+            self._l(
+                f,
+                f"Luật do phụ huynh '{p['updated_by']}' cập nhật lúc "
+                f"{(p.get('updated_at') or '')[:16].replace('T', ' ')} (UTC).",
+                size=9,
+                fg=GREY,
+            )
 
     def _bars(self, f, rows, value_key, unit_fmt, color=BLUE, max_rows=8):
         rows = [r for r in rows if r.get(value_key)][:max_rows]
@@ -621,8 +1090,9 @@ class InfoWindow:
         top = max(float(r[value_key]) for r in rows) or 1
         for i, r in enumerate(rows):
             y = 4 + i * 26
-            c.create_text(0, y + 10, text=str(r.get("name") or r.get("date", ""))[:22], anchor="w",
-                          font=("Segoe UI", 9))
+            c.create_text(
+                0, y + 10, text=str(r.get("name") or r.get("date", ""))[:22], anchor="w", font=("Segoe UI", 9)
+            )
             wbar = int(300 * float(r[value_key]) / top)
             c.create_rectangle(170, y + 2, 170 + max(wbar, 2), y + 18, fill=color, width=0)
             c.create_text(178 + wbar, y + 10, text=unit_fmt(r[value_key]), anchor="w", font=("Segoe UI", 9))
@@ -639,18 +1109,27 @@ class InfoWindow:
         self._l(f, "Trang web em đã vào (số lần):", bold=True)
         self._bars(f, t.get("domains") or [], "visits", lambda v: f"{v} lần", GREEN, 6)
         blocked = int(t.get("blocked_count") or 0)
-        self._l(f, f"Hôm nay có {blocked} lần phần mềm chặn ứng dụng/trang web." if blocked
-                else "Hôm nay chưa có gì bị chặn. Giỏi lắm!", fg=RED if blocked else GREEN)
+        self._l(
+            f,
+            f"Hôm nay có {blocked} lần phần mềm chặn ứng dụng/trang web."
+            if blocked
+            else "Hôm nay chưa có gì bị chặn. Giỏi lắm!",
+            fg=RED if blocked else GREEN,
+        )
         for b in (t.get("recent_blocked") or [])[-3:]:
             self._l(f, f"  {b.get('at')} — {b.get('subject')}", size=9, fg=GREY)
 
     def _week(self, f):
         s = self.app.client.get("/usage-stats?days=7", {})
         if s.get("offline"):
-            self._l(f, "Chưa tải được báo cáo từ máy chủ của bố mẹ — đang hiện số liệu hôm nay.",
-                    size=9, fg=GREY)
-        self._l(f, f"7 ngày qua: {_fmt_minutes(s.get('total_minutes'))} — bị chặn {s.get('blocked_count', 0)} lần.",
-                bold=True)
+            self._l(
+                f, "Chưa tải được báo cáo từ máy chủ của bố mẹ — đang hiện số liệu hôm nay.", size=9, fg=GREY
+            )
+        self._l(
+            f,
+            f"7 ngày qua: {_fmt_minutes(s.get('total_minutes'))} — bị chặn {s.get('blocked_count', 0)} lần.",
+            bold=True,
+        )
         daily = [{"name": d["date"][5:], "minutes": d["minutes"]} for d in (s.get("daily") or [])[-7:]]
         self._l(f, "Mỗi ngày:", size=10)
         self._bars(f, daily, "minutes", _fmt_minutes, BLUE, 7)
@@ -697,8 +1176,13 @@ class InfoWindow:
             "• Không chạy ẩn: biểu tượng khiên luôn ở khay; nếu không hiện được, phần mềm tự dừng.",
         ]:
             self._l(f, ln, size=10)
-        self._l(f, "Con luôn có thể gọi 111 (Tổng đài bảo vệ trẻ em, miễn phí) nếu cần giúp đỡ.",
-                size=10, bold=True, fg=GREEN)
+        self._l(
+            f,
+            "Con luôn có thể gọi 111 (Tổng đài bảo vệ trẻ em, miễn phí) nếu cần giúp đỡ.",
+            size=10,
+            bold=True,
+            fg=GREEN,
+        )
 
 
 def _short(v) -> str:

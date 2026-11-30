@@ -17,13 +17,21 @@ from datetime import datetime, timezone
 from typing import Optional
 from uuid import uuid4
 
+from agent.local_cache import LocalCache
 from shared.constants import (
-    ALERT_TYPES, DOMAIN_QUERY_DEDUP_SECONDS, EVENT_APP_START, EVENT_APP_STOP,
-    EVENT_BLOCKED_APP, EVENT_BLOCKED_DOMAIN, EVENT_DOMAIN_QUERY,
-    EVENT_FLUSH_INTERVAL_SECONDS, EVENT_LOCKED, EVENT_QUOTA_WARNING, EVENT_TYPES,
+    ALERT_TYPES,
+    DOMAIN_QUERY_DEDUP_SECONDS,
+    EVENT_APP_START,
+    EVENT_APP_STOP,
+    EVENT_BLOCKED_APP,
+    EVENT_BLOCKED_DOMAIN,
+    EVENT_DOMAIN_QUERY,
+    EVENT_FLUSH_INTERVAL_SECONDS,
+    EVENT_LOCKED,
+    EVENT_QUOTA_WARNING,
+    EVENT_TYPES,
 )
 from shared.domains import registrable_domain
-from agent.local_cache import LocalCache
 
 logger = logging.getLogger("ogk.agent.events")
 
@@ -77,8 +85,9 @@ class EventQueue:
                 self._dedup = {k: v for k, v in self._dedup.items() if v >= cutoff}
             return False
 
-    def record(self, type: str, subject: Optional[str] = None, duration_sec: int = 0,
-               ts: Optional[datetime] = None) -> Optional[int]:
+    def record(
+        self, type: str, subject: Optional[str] = None, duration_sec: int = 0, ts: Optional[datetime] = None
+    ) -> Optional[int]:
         """Ghi 1 sự kiện. Trả id cục bộ (None nếu bị loại vì trùng/không hợp lệ)."""
         if type not in EVENT_TYPES:
             logger.debug(f"Bỏ qua loại sự kiện ngoài lược đồ: {type}")
@@ -88,9 +97,13 @@ class EventQueue:
             ts = ts.astimezone(timezone.utc)
         subject = (str(subject).strip()[:255] if subject else None) or None
         cid = f"{int(ts.timestamp() * 1000)}-{uuid4().hex[:12]}"
-        return self.cache.save_event(type=type, ts=ts, subject=subject,
-                                     duration_sec=max(0, int(duration_sec or 0)),
-                                     client_event_id=cid)
+        return self.cache.save_event(
+            type=type,
+            ts=ts,
+            subject=subject,
+            duration_sec=max(0, int(duration_sec or 0)),
+            client_event_id=cid,
+        )
 
     def app_start(self, app: str):
         return self.record(EVENT_APP_START, app)
@@ -161,7 +174,7 @@ class EventQueue:
                 break
         # Ghi lại phần còn lại (cảnh báo mới thêm trong lúc gửi vẫn được giữ)
         latest = self.cache.get_state("pending_alerts", []) or []
-        extra = latest[len(pending):]
+        extra = latest[len(pending) :]
         self.cache.set_state("pending_alerts", remaining + extra)
 
     # ==========================================
@@ -184,8 +197,16 @@ class EventQueue:
             pending = self.cache.get_pending_events()
             if not pending:
                 break
-            batch = [{"type": e["type"], "subject": e["subject"], "duration_sec": e["duration_sec"],
-                      "ts": e["ts"], "client_event_id": e["client_event_id"]} for e in pending]
+            batch = [
+                {
+                    "type": e["type"],
+                    "subject": e["subject"],
+                    "duration_sec": e["duration_sec"],
+                    "ts": e["ts"],
+                    "client_event_id": e["client_event_id"],
+                }
+                for e in pending
+            ]
             try:
                 result = self.client.push_events(batch)
             except Exception as e:

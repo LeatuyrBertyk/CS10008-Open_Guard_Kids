@@ -60,6 +60,11 @@ function rulesHtml(d) {
     if ((p.blocked_domains || []).length) items.push("Trang web bị chặn thêm: " + p.blocked_domains.map(esc).join(", "));
     if ((p.allowed_domains || []).length) items.push("Trang luôn được vào: " + p.allowed_domains.map(esc).join(", "));
     if (p.safesearch_enabled) items.push("Tìm kiếm an toàn (SafeSearch) đang bật");
+    const bud = Object.entries(p.category_budgets || {});
+    if (bud.length) items.push("Thời gian riêng cho từng nhóm mỗi ngày: " + bud.map(([c, m]) => `${OGK.CAT_VI[c] || c} <b>${Number(m)} phút</b>`).join(", "));
+    if ((p.quota_exempt_categories || []).length) items.push("Không tính vào giờ dùng máy: " + p.quota_exempt_categories.map(c => OGK.CAT_VI[c] || c).join(", "));
+    if (p.app_allowlist_mode) items.push("Chỉ dùng được các ứng dụng bố mẹ cho phép: " +
+        ((p.allowed_apps || []).length ? p.allowed_apps.map(esc).join(", ") : "(chưa có ứng dụng nào)"));
     return `<h4>💻 ${esc(d.hostname)}</h4><ul>${items.map(i => `<li>${i}</li>`).join("")}</ul>
         <p class="muted">Luật do ${esc(p.updated_by || "bố mẹ")} đặt, cập nhật ${OGK.formatDate(p.updated_at)}.</p>`;
 }
@@ -85,7 +90,7 @@ async function load() {
         document.getElementById("rules").innerHTML = (r.devices || []).map(rulesHtml).join("") || `<p class="muted">Chưa có máy nào.</p>`;
         const reqs = r.requests || [];
         document.getElementById("requests").innerHTML = reqs.length ? "<ul>" + reqs.map(q =>
-            `<li>${OGK.formatDate(q.created_at)} — ${q.request_type === "extra_time" ? `xin thêm ${q.extra_minutes} phút` : "báo bị chặn nhầm"}:
+            `<li>${OGK.formatDate(q.created_at)} — ${q.request_type === "extra_time" ? `xin thêm ${q.extra_minutes} phút` : q.request_type === "task_done" ? `báo xong nhiệm vụ (+${q.extra_minutes} phút)` : q.request_type === "unlock" ? "xin chưa khóa / mở khóa máy" : "báo bị chặn nhầm"}:
              “${esc(q.reason)}” → <b>${esc(ST_VI[q.status] || q.status)}</b>${q.parent_response ? ` — bố mẹ nhắn: “${esc(q.parent_response)}”` : ""}</li>`).join("") + "</ul>"
             : `<p class="muted">Em chưa gửi yêu cầu nào.</p>`;
     } catch (e) {

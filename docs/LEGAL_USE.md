@@ -2,6 +2,24 @@
 
 OGK Parental Control là công cụ **đồng hành** giữa phụ huynh và con. Nó không phải phần mềm theo dõi lén.
 
+## Căn cứ pháp lý (Việt Nam)
+
+- **Nghị định 13/2023/NĐ-CP về bảo vệ dữ liệu cá nhân:** xử lý dữ liệu cá nhân của trẻ em phải có sự đồng ý của trẻ (khi trẻ từ đủ 7 tuổi) **và** của cha, mẹ hoặc người giám hộ, đồng thời bảo đảm lợi ích tốt nhất của trẻ (Điều 20). Chủ thể dữ liệu có quyền được biết, được xem và yêu cầu xóa dữ liệu (Điều 9).
+- **Luật Trẻ em 2016:** trẻ có quyền được bảo vệ bí mật đời sống riêng tư (Điều 21) và quyền được tiếp cận thông tin phù hợp lứa tuổi (Điều 33).
+- **Luật An ninh mạng 2018:** nghiêm cấm thu thập, theo dõi trái phép thông tin của người khác.
+
+OGK đáp ứng như sau:
+
+| Yêu cầu | Cách đáp ứng |
+|---|---|
+| Đồng ý của phụ huynh | Tích xác nhận khi đăng ký; gõ `y` khi ghép đôi (`agent/enroll.py`) |
+| Đồng ý/được biết của trẻ | Thông báo khi khởi động, biểu tượng khay luôn hiện, trẻ xem được báo cáo và nhật ký (NT1, NT5) |
+| Tối thiểu hóa dữ liệu | Chỉ tên ứng dụng, eTLD+1, số phút; không nội dung (xem [PRIVACY.md](PRIVACY.md)) |
+| Quyền xóa | Nút "Xóa toàn bộ dữ liệu của con tôi"; tự xóa sau 90 ngày |
+| Không chuyển cho bên thứ ba | Không có SDK phân tích, không gọi dịch vụ ngoài |
+
+> Tài liệu này không phải tư vấn pháp lý; người dùng tự chịu trách nhiệm tuân thủ pháp luật nơi mình sống.
+
 ## Được phép
 
 - Phụ huynh hoặc người giám hộ hợp pháp cài OGK trên máy tính **của trẻ mà mình giám hộ**, với trẻ dưới 18 tuổi.

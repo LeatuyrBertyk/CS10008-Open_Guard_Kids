@@ -38,7 +38,7 @@ Chế độ service tách thành hai tiến trình:
    - Phụ huynh bấm "Mở khóa" thì xóa các lý do `remote`/`quota`/`schedule`. Nếu lúc đó máy đang khóa vì hạn mức hoặc lịch, agent bỏ qua hai loại khóa này tới hết ngày hôm đó. Mở một lần "Khóa ngay" đơn thuần thì hạn mức và giờ đi ngủ của ngày vẫn giữ nguyên.
 4. **Lệnh khẩn.**
    - Server gửi lệnh `lock_now`, `unlock`, `add_time`, `policy_update`, `delete_local_data` qua WebSocket.
-   - Máy offline thì lệnh nằm trong bảng `device_commands` và được trả về ở heartbeat kế tiếp, giao đúng một lần (khử trùng bằng `command_id`).
+   - Lệnh nằm trong bảng `device_commands` cho đến khi agent **xác nhận**: heartbeat gửi `ack_command_ids` (các lệnh đã thực thi), server mới đặt `delivered_at`. Lệnh chưa xác nhận được trả lại ở mỗi heartbeat trong 7 ngày (giao **ít nhất một lần** — không mất lệnh khi agent sập giữa chừng). Agent khử trùng bằng `command_id`, nên thực thi đúng một lần.
 5. **Sự kiện.** Agent dùng lược đồ đóng gồm 5 trường (`ts`, `type`, `subject`, `duration_sec`, `client_event_id`).
    - Sự kiện được lưu tạm trong `local_cache.db` rồi gửi theo lô.
    - Server bỏ qua bản trùng và tổng hợp thành báo cáo theo ngày, tuần, top 10.
@@ -55,8 +55,8 @@ Chế độ service tách thành hai tiến trình:
 | Module | Chức năng |
 |---|---|
 | `service.py` | `AgentCore`: nối mọi module, áp dụng luật đã ký, xử lý lệnh, watchdog khay (F5), Windows Service (pywin32) |
-| `screentime.py` | Đếm giờ **chỉ khi trẻ đang dùng** (rảnh tay < 5 phút, màn hình không khóa). Hạn mức ngày thường/cuối tuần, lịch 7×48, giờ ngủ, cảnh báo 10/5/1 phút, 60 giây ân hạn, phát hiện lùi đồng hồ |
-| `app_controller.py` | Chặn ứng dụng theo tên, SHA-256 và nhóm; đo thời gian app ở cửa sổ trước; không diệt tiến trình SYSTEM hay tiến trình của chính agent |
+| `screentime.py` | Đếm giờ **chỉ khi trẻ đang dùng** (màn hình không khóa; quãng không thao tác quá 5 phút bị trừ trọn vẹn, kể cả 5 phút đầu đã tạm tính — sai số ≤ ±30 giây/giờ). Hạn mức ngày thường/cuối tuần, lịch 7×48, giờ ngủ, cảnh báo 10/5/1 phút, 60 giây ân hạn (Tray hiện đếm ngược), phát hiện lùi đồng hồ |
+| `app_controller.py` | Chặn ứng dụng theo tên, SHA-256 và nhóm; đo thời gian app ở cửa sổ trước; không diệt tiến trình SYSTEM hay tiến trình của chính agent. Khi **khóa máy** hoặc ở **chế độ danh sách cho phép**, chỉ đóng ứng dụng có cửa sổ hiển thị; không đụng thành phần Windows/driver trong `%SystemRoot%`, tiến trình nền (driver touchpad, WebView2, bộ gõ) và server OGK chạy cùng máy (demo). Tiến trình không dừng được chỉ thử một lần |
 | `dns_proxy.py` | Lọc DNS theo thứ tự: canary DoH → allowlist → miễn chặn của phụ huynh → điểm cuối DoH → khóa → danh sách chặn → nhóm → SafeSearch (CNAME). Upstream là DNS gốc của mạng |
 | `heartbeat.py`, `ws_client.py`, `client.py` | Liên lạc với server; chốt chứng chỉ SHA-256; làm mới token |
 | `events.py`, `local_cache.py` | Hàng đợi sự kiện, cảnh báo, thống kê "hôm nay" |

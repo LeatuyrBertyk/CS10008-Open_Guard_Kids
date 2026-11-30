@@ -110,13 +110,17 @@ def is_time_allowed(policy: dict, now: Optional[datetime] = None) -> tuple[bool,
         start = idx * SLOT_MINUTES
         # tìm khung được dùng kế tiếp trong ngày để báo cho trẻ
         nxt = next((i for i in range(idx + 1, SLOTS_PER_DAY) if row[i] == "1"), None)
-        when = (f"{(nxt * SLOT_MINUTES) // 60:02d}:{(nxt * SLOT_MINUTES) % 60:02d}"
-                if nxt is not None else "ngày mai")
-        return False, (f"Ngoài khung giờ được dùng máy "
-                       f"(khung {start // 60:02d}:{start % 60:02d}). Được dùng lại lúc {when}.")
+        when = (
+            f"{(nxt * SLOT_MINUTES) // 60:02d}:{(nxt * SLOT_MINUTES) % 60:02d}"
+            if nxt is not None
+            else "ngày mai"
+        )
+        return False, (
+            f"Ngoài khung giờ được dùng máy "
+            f"(khung {start // 60:02d}:{start % 60:02d}). Được dùng lại lúc {when}."
+        )
     if in_bedtime(now, policy.get("bedtime_start"), policy.get("bedtime_end")):
-        return False, (f"Đến giờ đi ngủ ({policy.get('bedtime_start')} - "
-                       f"{policy.get('bedtime_end')}).")
+        return False, (f"Đến giờ đi ngủ ({policy.get('bedtime_start')} - {policy.get('bedtime_end')}).")
     return True, ""
 
 
@@ -129,21 +133,22 @@ def quota_for_day(policy: dict, now: Optional[datetime] = None) -> int:
     """Hạn mức (phút) áp cho ngày `now`: ngày thường hay cuối tuần (spec F1)
     + phút được phụ huynh cộng thêm hôm nay (granted_minutes_today)."""
     policy = policy or {}
-    weekday_q = int(policy.get("weekday_max_minutes",
-                               policy.get("max_minutes_per_day", 120)) or 0)
+    weekday_q = int(policy.get("weekday_max_minutes", policy.get("max_minutes_per_day", 120)) or 0)
     weekend_q = policy.get("weekend_max_minutes")
     base = int(weekend_q) if (is_weekend(now) and weekend_q is not None) else weekday_q
     return base + int(policy.get("granted_minutes_today", 0) or 0)
 
 
-def minutes_until_blocked(policy: dict, now: Optional[datetime] = None,
-                          horizon_minutes: int = 24 * 60) -> Optional[int]:
+def minutes_until_blocked(
+    policy: dict, now: Optional[datetime] = None, horizon_minutes: int = 24 * 60
+) -> Optional[int]:
     """Số phút còn lại trước khi rơi vào khung bị khóa (lịch 7x48 hoặc giờ
     đi ngủ). 0 = đang bị khóa; None = không bị khóa trong `horizon_minutes`.
 
     Dùng cho cảnh báo 10/5/1 phút trước giờ khóa theo lịch (spec F1).
     """
     from datetime import timedelta
+
     now = (now or datetime.now()).replace(second=0, microsecond=0)
     policy = policy or {}
     sched = normalize_schedule(policy.get("schedule") or {})

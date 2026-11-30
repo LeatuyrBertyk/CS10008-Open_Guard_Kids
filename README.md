@@ -8,12 +8,12 @@
 
 | Yêu cầu | Đã làm |
 |---|---|
-| **F1 Thời gian** | Hạn mức ngày thường/cuối tuần; giờ ngủ; lịch tuần 7×48 ô (30 phút); cảnh báo trước 10/5/1 phút; 60 giây ân hạn; chỉ đếm khi trẻ thực sự dùng máy; phát hiện lùi đồng hồ |
-| **F2 Chặn** | Ứng dụng (tên + SHA-256 của file .exe); tên miền qua DNS proxy cục bộ (266 mục phân loại thành 6 nhóm); SafeSearch; chặn DNS-over-HTTPS. `scripts/eval_f2.py`: **96%** bị chặn, **0** chặn nhầm trang giáo dục |
+| **F1 Thời gian** | Hạn mức ngày thường/cuối tuần; giờ ngủ; lịch tuần 7×48 ô (30 phút); cảnh báo trước 10/5/1 phút; 60 giây ân hạn; chỉ đếm khi trẻ thực sự dùng máy; đồng hồ tin cậy (giờ server + múi giờ gia đình, chống lùi giờ/đổi múi giờ); **ngân sách theo nhóm** (vd trò chơi 45 phút, học tập không trừ giờ); **nhiệm vụ thưởng giờ** |
+| **F2 Chặn** | Ứng dụng: danh sách chặn **và chế độ danh sách cho phép** (tên + SHA-256 của file .exe; tên hệ thống chỉ được miễn khi nằm trong thư mục Windows); tên miền qua DNS proxy cục bộ (266 mục phân loại thành 6 nhóm); SafeSearch; chặn DNS-over-HTTPS. `scripts/eval_f2.py`: **96%** bị chặn, **0** chặn nhầm trang giáo dục |
 | **F3 Dữ liệu** | Lược đồ sự kiện đóng 5 trường; chỉ lưu eTLD+1; báo cáo ngày, tuần, top 10; tự xóa sau 90 ngày; nút "Xóa toàn bộ dữ liệu của con tôi" (server + máy) |
 | **F4 Quản lý** | Dashboard nhiều trẻ × nhiều máy; ghép đôi bằng mã một lần; lệnh khẩn qua WebSocket < 5 giây; policy ký HMAC riêng từng máy; nhật ký cũ → mới |
-| **F5 Bảo mật** | scrypt; phiên phía server với cookie HttpOnly + CSRF; khóa tài khoản sau 5 lần sai; vai trò child-view chỉ đọc; chống IDOR; AES-256-GCM cho trường nhạy cảm; TLS 1.2+ và chốt chứng chỉ; token thiết bị 15 phút + refresh xoay vòng; bí mật lưu bằng DPAPI; không chế độ ẩn |
-| **NT1–NT6** | Khay luôn hiện; tối thiểu dữ liệu; nút "Xin thêm giờ" / "Con nghĩ bị chặn nhầm"; popup ghi lý do và người đặt luật; trẻ xem cùng báo cáo và nhật ký; số 111/113/114/115 luôn hiện |
+| **F5 Bảo mật** | scrypt; **TOTP hai lớp**; phiên phía server với cookie HttpOnly + CSRF; khóa tài khoản sau 5 lần sai; vai trò child-view chỉ đọc; chống IDOR; AES-256-GCM cho trường nhạy cảm; TLS 1.2+ và chốt chứng chỉ; token thiết bị 15 phút + refresh xoay vòng; bí mật lưu bằng DPAPI; không chế độ ẩn |
+| **NT1–NT6** | Khay luôn hiện; tối thiểu dữ liệu; nút "Xin thêm giờ" / "Con nghĩ bị chặn nhầm"; popup và **trang chặn** ghi lý do và người đặt luật; trẻ xem cùng báo cáo và nhật ký; số 111/113/114/115 luôn hiện |
 
 ## Chạy nhanh (demo trên 1 máy)
 
@@ -26,6 +26,8 @@ python -m agent.enroll --code <MÃ>             # 3. ghép đôi (đọc điều
 python -m agent.main --dev                     # 4. agent + biểu tượng khay 🛡️
 ```
 
+> **Lưu ý khi thử buổi tối:** chính sách mặc định cho trẻ 6–11 tuổi có **giờ ngủ 21:30–06:00**. Agent vừa chạy trong khung giờ này sẽ **khóa máy ngay** và đóng các ứng dụng đang mở. Trước khi chạy agent, vào **Sửa luật** để đổi hoặc bỏ giờ ngủ (và đặt hạn mức đủ lớn). Khi demo trên một máy, server OGK và terminal chứa nó được giữ lại, nhưng các ứng dụng khác (trình duyệt, VS Code nếu không chứa server/agent...) vẫn bị đóng. Hãy lưu bài trước khi thử.
+
 Hoặc dùng `python -m server.db.init_db` để tạo sẵn admin và phụ huynh demo (mật khẩu sinh ngẫu nhiên, chỉ in ra một lần).
 
 Cài thật (HTTPS, chốt chứng chỉ, Windows Service, lọc DNS): xem [docs/installation.md](docs/installation.md).
@@ -33,8 +35,10 @@ Cài thật (HTTPS, chốt chứng chỉ, Windows Service, lọc DNS): xem [docs
 ## Kiểm thử
 
 ```bash
-python -m pytest -q          # server + agent: unit, e2e với uvicorn thật, F1–F5
+python -m pytest -q          # tests/server + tests/agent: unit, e2e với uvicorn thật, F1–F5
+python -m pytest tests/agent # chỉ test agent
 python scripts/eval_f2.py    # tiêu chí chặn F2
+ruff check . && ruff format --check .   # kiểm tra định dạng mã (PEP 8, dòng ≤ 110)
 ```
 
 ## Tài liệu
@@ -53,12 +57,17 @@ python scripts/eval_f2.py    # tiêu chí chặn F2
 ## Cấu trúc
 
 ```
-shared/    hằng số, lược đồ, phân loại, lịch 7×48, ký policy, DPAPI, kho bí mật
-server/    FastAPI: routers/, services/, db/, templates/ + static/ (dashboard), tests/
-agent/     service, screentime, app_controller, dns_proxy, heartbeat, ws_client,
-           local_server, tray_ui, enroll, tests/
-scripts/   run_server, init_db, gen_cert, install/uninstall_service, set_dns, eval_f2
-docs/      tài liệu + testdata/ (danh sách kiểm thử F2, chỉ dùng tên miền .example)
+agent/      OGK Agent (máy của trẻ): service, screentime, app_controller, dns_proxy,
+            block_page, clock, heartbeat, ws_client, local_server, tray_ui, enroll
+server/     OGK Server (FastAPI): routers/, services/, db/, templates/ + static/ (dashboard),
+            auth, tls, totp, crypto_fields
+shared/     dùng chung: hằng số, lược đồ, phân loại, lịch 7×48, ký policy, DPAPI, kho bí mật
+tests/      server/ (API, DB, E2E với uvicorn thật) · agent/ (luật, DNS, đồng hồ, khay)
+scripts/    run_server, run_agent_dev, init_db, gen_cert, install/uninstall_service,
+            set_dns, eval_f2, try_safe_dev
+docs/       tài liệu + testdata/ (danh sách kiểm thử F2, chỉ dùng tên miền .example)
+conftest.py fixture gốc của pytest (cách ly khóa bí mật và dữ liệu agent)
+pyproject.toml   cấu hình pytest + ruff
 ```
 
 ## Biến môi trường
@@ -70,7 +79,9 @@ docs/      tài liệu + testdata/ (danh sách kiểm thử F2, chỉ dùng tên
 | `OGK_JWT_SECRET`, `OGK_DATA_KEY`, `OGK_POLICY_SIGNING_KEY` | tự sinh vào `.secrets/` (DPAPI) | Khóa JWT, AES-GCM, ký policy |
 | `OGK_ADMIN_USERNAME` / `OGK_ADMIN_PASSWORD` | admin / *ngẫu nhiên* | Tài khoản admin do `init_db` tạo |
 | `OGK_DB_PATH` | `server/ogk.db` | Tệp SQLite |
-| `OGK_ENV` | development | `production` tắt `/docs` và auto-reload |
+| `OGK_ENV` | development | `production` tắt `/docs` và auto-reload; **bắt buộc HTTPS** (từ chối khởi động nếu không) |
+| `OGK_TLS_EXTERNAL` / `OGK_ALLOW_INSECURE_HTTP` | false | Production sau reverse proxy có TLS / cho phép HTTP trần trong lab |
+| `OGK_TZ_OFFSET_MINUTES` | múi giờ của máy server | Độ lệch giờ so với UTC (Việt Nam: `420`), dùng để tính "hôm nay" cho phút được cộng thêm |
 | `OGK_AGENT_DATA_DIR` | `agent/` (dev), `C:\ProgramData\OGK` (service) | Thư mục dữ liệu agent |
 | `OGK_DNS_UPSTREAM` | DNS gốc của mạng | Upstream cho DNS proxy (`set_dns.bat` tự đặt) |
 

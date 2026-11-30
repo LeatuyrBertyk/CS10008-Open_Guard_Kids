@@ -8,10 +8,9 @@ Sử dụng:
 """
 
 from sqlalchemy import create_engine, event
-from sqlalchemy.orm import sessionmaker, declarative_base
+from sqlalchemy.orm import declarative_base, sessionmaker
 
 from server.config import DATABASE_URL
-
 
 # ==========================================
 # Tạo Engine
@@ -37,7 +36,7 @@ def _enable_sqlite_wal(dbapi_connection, connection_record):
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA synchronous=NORMAL")  # cân bằng tốc độ/an toàn
-    cursor.execute("PRAGMA foreign_keys=ON")      # bật khóa ngoại
+    cursor.execute("PRAGMA foreign_keys=ON")  # bật khóa ngoại
     cursor.close()
 
 

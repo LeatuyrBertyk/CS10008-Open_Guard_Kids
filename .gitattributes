@@ -1,0 +1,13 @@
+# Thống nhất ký tự xuống dòng giữa các thành viên (Windows/macOS/Linux)
+* text=auto eol=lf
+
+# cmd.exe cần CRLF (LF có thể làm sai nhãn :label / goto)
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Tệp nhị phân
+*.db binary
+*.bin binary
+*.pem binary
+*.png binary
+*.ico binary

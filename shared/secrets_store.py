@@ -31,11 +31,13 @@ def _default_dir() -> Path:
 
 def _dpapi_protect(data: bytes) -> Optional[bytes]:
     from shared import dpapi
+
     return dpapi.protect(data, machine_scope=True)
 
 
 def _dpapi_unprotect(blob: bytes) -> Optional[bytes]:
     from shared import dpapi
+
     return dpapi.unprotect(blob)
 
 
@@ -64,8 +66,7 @@ def _write_file(path: Path, value: bytes) -> None:
         pass
 
 
-def get_secret_bytes(name: str, env_var: str, nbytes: int = 32,
-                     directory: Optional[Path] = None) -> bytes:
+def get_secret_bytes(name: str, env_var: str, nbytes: int = 32, directory: Optional[Path] = None) -> bytes:
     """Lấy (hoặc sinh lần đầu) một khóa bí mật dạng bytes."""
     env_val = os.environ.get(env_var)
     if env_val:

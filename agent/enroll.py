@@ -28,10 +28,21 @@ Phần mềm KHÔNG: đọc tin nhắn/email/tài liệu, ghi phím, chụp màn
   lưu URL đầy đủ hay tiêu đề cửa sổ, gửi dữ liệu cho bên thứ ba.
 
 Chỉ tiếp tục nếu bạn là phụ huynh/người giám hộ hợp pháp, đây là máy của
-trẻ do bạn giám hộ, và trẻ đã được cho biết (xem docs/LEGAL_USE.md)."""
+trẻ do bạn giám hộ, và trẻ đã được cho biết. Theo Nghị định 13/2023/NĐ-CP
+(Điều 20), trẻ từ đủ 7 tuổi cũng cần được hỏi ý kiến (xem docs/LEGAL_USE.md)."""
 
 
-def run_enrollment(code: str, server: str = None, pin: str = None, assume_yes: bool = False) -> int:
+def _insecure_remote(url: str) -> bool:
+    """http:// tới máy KHÁC (không phải 127.0.0.1/localhost) = không có TLS."""
+    from urllib.parse import urlparse
+
+    u = urlparse(url or "")
+    return u.scheme == "http" and (u.hostname or "") not in ("127.0.0.1", "localhost", "::1")
+
+
+def run_enrollment(
+    code: str, server: str = None, pin: str = None, assume_yes: bool = False, allow_http: bool = False
+) -> int:
     print()
     print("=" * 60)
     print("OGK AGENT - GHÉP ĐÔI MÁY")
@@ -44,6 +55,15 @@ def run_enrollment(code: str, server: str = None, pin: str = None, assume_yes: b
         updates["server_cert_sha256"] = normalize_fingerprint(pin)
     if updates:
         agent_config.update_config(updates)
+
+    url = (server or agent_config.load_config().get("server_url") or "").rstrip("/")
+    if _insecure_remote(url):
+        if not allow_http:
+            print(f"TỪ CHỐI: {url} là HTTP không mã hóa (spec F5 yêu cầu TLS 1.2+ và chốt chứng chỉ).")
+            print("  Dùng https://... kèm --pin <SHA-256 chứng chỉ> (python scripts/gen_cert.py).")
+            print("  Chỉ trong phòng lab mới thêm --allow-http.")
+            return 4
+        print("[CẢNH BÁO] Ghép đôi qua HTTP không mã hóa (--allow-http) — chỉ dùng trong phòng lab!")
 
     if agent_config.is_enrolled() and not assume_yes:
         print(f"Máy này đã được ghép đôi (device_id={agent_config.get('device_id')}).")
@@ -72,9 +92,15 @@ def run_enrollment(code: str, server: str = None, pin: str = None, assume_yes: b
 
     # Ghép đôi = lần liên lạc thành công đầu tiên (mốc cho chế độ fail-closed)
     from agent.local_cache import LocalCache
+
     cache = LocalCache()
     cache.set_state("last_heartbeat_success_at", datetime.utcnow().isoformat())
     cache.set_state("current_policy", data.get("policy") or {})
+    # Đồng hồ tin cậy: mốc giờ + múi giờ của gia đình do server cấp (spec F1)
+    from agent import clock
+
+    clock.configure(cache)
+    clock.on_server_time(data.get("server_time"), data.get("tz_offset_minutes"))
 
     policy = data.get("policy", {})
     print()
@@ -83,8 +109,10 @@ def run_enrollment(code: str, server: str = None, pin: str = None, assume_yes: b
     print(f"  Device ID : {data['device_id']}")
     print(f"  Hồ sơ trẻ : {data['child_name']}")
     print(f"  Token     : access {data.get('expires_in', 900) // 60} phút + refresh (lưu DPAPI)")
-    print(f"  Hạn mức   : {policy.get('weekday_max_minutes')} phút ngày thường / "
-          f"{policy.get('weekend_max_minutes')} phút cuối tuần")
+    print(
+        f"  Hạn mức   : {policy.get('weekday_max_minutes')} phút ngày thường / "
+        f"{policy.get('weekend_max_minutes')} phút cuối tuần"
+    )
     print(f"  Giờ ngủ   : {policy.get('bedtime_start')} - {policy.get('bedtime_end')}")
     print(f"  Nhóm chặn : {policy.get('blocked_categories')}")
     print()
@@ -97,10 +125,14 @@ def main():
     parser.add_argument("--code", "-c", required=True, help="Mã 8 ký tự từ dashboard (hạn 10 phút)")
     parser.add_argument("--server", help="URL server, vd https://192.168.1.10:8443")
     parser.add_argument("--pin", help="SHA-256 chứng chỉ server (in ra bởi scripts/gen_cert.py)")
-    parser.add_argument("--yes", "-y", action="store_true",
-                        help="Đã đọc và đồng ý điều kiện sử dụng (không hỏi lại)")
+    parser.add_argument(
+        "--yes", "-y", action="store_true", help="Đã đọc và đồng ý điều kiện sử dụng (không hỏi lại)"
+    )
+    parser.add_argument(
+        "--allow-http", action="store_true", help="(CHỈ phòng lab) cho phép ghép đôi qua http:// không mã hóa"
+    )
     args = parser.parse_args()
-    sys.exit(run_enrollment(args.code, args.server, args.pin, args.yes))
+    sys.exit(run_enrollment(args.code, args.server, args.pin, args.yes, args.allow_http))
 
 
 if __name__ == "__main__":

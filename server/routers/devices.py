@@ -10,26 +10,38 @@
 
 import secrets
 from datetime import datetime, timedelta
-from typing import Optional, List
+from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status, Request, Response, Header, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
-from server.db.session import get_db
-from server.db.models import Device, Child, User, EnrollCode, DeviceCommand, Request as RequestModel
-from server.services import policy_service, event_service, report_service
-from server.services.audit_service import log_action
-from server.services.ws_manager import send_command, send_policy_update, send_notify, ws_manager
 from server.auth import (
-    get_current_user, get_client_ip, issue_device_tokens, verify_device_access_token,
-    refresh_device_tokens, revoke_device_tokens,
+    RefreshError,
+    get_client_ip,
+    get_current_user,
+    issue_device_tokens,
+    refresh_device_tokens,
+    revoke_device_tokens,
+    verify_device_access_token,
 )
 from server.config import DEVICE_ACCESS_TOKEN_MINUTES
+from server.db.models import Child, Device, DeviceCommand, EnrollCode, User
+from server.db.models import Request as RequestModel
+from server.db.session import get_db
 from server.permissions import get_child_for_user, get_device_for_user, visible_child_ids
 from server.rate_limiter import limiter
+from server.services import event_service, policy_service, report_service, task_service
+from server.services.audit_service import log_action
+from server.services.ws_manager import send_command, send_notify, send_policy_update, ws_manager
 from shared.constants import (
-    RATE_LIMIT_ENROLL, RATE_LIMIT_HEARTBEAT, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
-    EVENT_OVERRIDE_GRANTED, REQUEST_APPROVED,
+    DEFAULT_PAGE_SIZE,
+    EVENT_OVERRIDE_GRANTED,
+    MAX_PAGE_SIZE,
+    RATE_LIMIT_ENROLL,
+    RATE_LIMIT_HEARTBEAT,
+    REMOTE_LOCK_GRACE_MAX_SECONDS,
+    REMOTE_LOCK_GRACE_SECONDS,
+    REQUEST_APPROVED,
 )
 from shared.policy_integrity import device_key
 from shared.schemas import PageInfo, PageResponse
@@ -104,10 +116,17 @@ def list_devices(
         info["child_id"] = d.child_id
         info["child_name"] = d.child.name if d.child else "?"
         items.append(info)
-    return PageResponse(items=items, page_info=PageInfo(
-        page=page, page_size=page_size, total=total, total_pages=total_pages,
-        has_next=page < total_pages, has_prev=page > 1,
-    ))
+    return PageResponse(
+        items=items,
+        page_info=PageInfo(
+            page=page,
+            page_size=page_size,
+            total=total,
+            total_pages=total_pages,
+            has_next=page < total_pages,
+            has_prev=page > 1,
+        ),
+    )
 
 
 # ==========================================
@@ -138,11 +157,16 @@ def create_enroll_code(
     db.refresh(enroll_code)
 
     log_action(
-        db, username=current_user.username, action="create_enroll_code",
+        db,
+        username=current_user.username,
+        action="create_enroll_code",
         target=f"child:{child.id}",
-        details={"expires_at": enroll_code.expires_at.isoformat(),
-                 "consent": "Phụ huynh đồng ý ghép thiết bị cho trẻ (NĐ 13/2023)"},
-        ip_address=get_client_ip(request), user_id=current_user.id,
+        details={
+            "expires_at": enroll_code.expires_at.isoformat(),
+            "consent": "Phụ huynh đồng ý ghép thiết bị cho trẻ (NĐ 13/2023)",
+        },
+        ip_address=get_client_ip(request),
+        user_id=current_user.id,
     )
     return {
         "code": enroll_code.code,
@@ -161,16 +185,24 @@ def list_enroll_codes(
 ):
     child = get_child_for_user(db, current_user, child_id, write=True)
     now = datetime.utcnow()
-    rows = (db.query(EnrollCode).filter(EnrollCode.child_id == child.id)
-            .order_by(EnrollCode.created_at.desc()).limit(20).all())
+    rows = (
+        db.query(EnrollCode)
+        .filter(EnrollCode.child_id == child.id)
+        .order_by(EnrollCode.created_at.desc())
+        .limit(20)
+        .all()
+    )
     return {
-        "items": [{
-            "code": r.code,
-            "created_at": r.created_at.isoformat(),
-            "expires_at": r.expires_at.isoformat(),
-            "used_at": r.used_at.isoformat() if r.used_at else None,
-            "status": "used" if r.is_consumed else ("expired" if r.is_expired else "active"),
-        } for r in rows],
+        "items": [
+            {
+                "code": r.code,
+                "created_at": r.created_at.isoformat(),
+                "expires_at": r.expires_at.isoformat(),
+                "used_at": r.used_at.isoformat() if r.used_at else None,
+                "status": "used" if r.is_consumed else ("expired" if r.is_expired else "active"),
+            }
+            for r in rows
+        ],
         "now": now.isoformat(),
     }
 
@@ -199,8 +231,7 @@ def enroll_device(
     now = datetime.utcnow()
     enroll_code = (
         db.query(EnrollCode)
-        .filter(EnrollCode.code == device_code, EnrollCode.used_at.is_(None),
-                EnrollCode.expires_at > now)
+        .filter(EnrollCode.code == device_code, EnrollCode.used_at.is_(None), EnrollCode.expires_at > now)
         .first()
     )
     if not enroll_code:
@@ -214,8 +245,14 @@ def enroll_device(
 
     # Tiêu mã trước (chống dùng 1 mã cho 2 máy song song)
     enroll_code.used_at = now
-    device = Device(child_id=child.id, hostname=hostname, os_version=os_version,
-                    fingerprint=fingerprint, is_active=True, token_version=1)
+    device = Device(
+        child_id=child.id,
+        hostname=hostname,
+        os_version=os_version,
+        fingerprint=fingerprint,
+        is_active=True,
+        token_version=1,
+    )
     db.add(device)
     db.commit()
     db.refresh(device)
@@ -224,9 +261,11 @@ def enroll_device(
     policy = policy_service.create_default_policy(db, device.id)
 
     log_action(
-        db, username="system", action="device_enroll", target=f"device:{device.id}",
-        details={"hostname": hostname, "child_id": child.id,
-                 "enroll_code_created_by": enroll_code.parent_id},
+        db,
+        username="system",
+        action="device_enroll",
+        target=f"device:{device.id}",
+        details={"hostname": hostname, "child_id": child.id, "enroll_code_created_by": enroll_code.parent_id},
         ip_address=get_client_ip(request),
     )
     return {
@@ -237,6 +276,8 @@ def enroll_device(
         "policy_signing_key": device_key(device.id),
         "child_name": child.name,
         "policy": policy_service.policy_to_dict(policy),
+        "server_time": datetime.utcnow().isoformat(),
+        "tz_offset_minutes": _tz_offset_minutes(),
     }
 
 
@@ -248,27 +289,65 @@ def refresh_token(request: Request, response: Response, payload: dict, db: Sessi
         device_id = int(payload.get("device_id"))
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="Thiếu device_id")
-    pair = refresh_device_tokens(db, device_id, payload.get("refresh_token") or "")
-    if not pair:
-        raise HTTPException(status_code=401, detail="Refresh token không hợp lệ hoặc thiết bị đã bị gỡ")
-    access, refresh = pair
-    return {"access_token": access, "refresh_token": refresh,
-            "expires_in": DEVICE_ACCESS_TOKEN_MINUTES * 60}
+    try:
+        access, refresh = refresh_device_tokens(db, device_id, payload.get("refresh_token") or "")
+    except RefreshError as e:
+        # `code` cho agent phân biệt: chỉ 'device_revoked' mới làm agent tự gỡ
+        msg = (
+            "Thiết bị đã bị phụ huynh gỡ"
+            if e.code == "device_revoked"
+            else "Refresh token không hợp lệ hoặc đã hết hiệu lực"
+        )
+        raise HTTPException(status_code=401, detail={"code": e.code, "message": msg})
+    return {"access_token": access, "refresh_token": refresh, "expires_in": DEVICE_ACCESS_TOKEN_MINUTES * 60}
 
 
 # ==========================================
 # Agent: heartbeat 60s + lấy policy
 # ==========================================
-def _pending_commands(db: Session, device: Device) -> List[dict]:
-    rows = (db.query(DeviceCommand)
-            .filter(DeviceCommand.device_id == device.id, DeviceCommand.delivered_at.is_(None))
-            .order_by(DeviceCommand.id).all())
+def _tz_offset_minutes() -> int:
+    return int(policy_service.local_utc_offset().total_seconds() // 60)
+
+
+COMMAND_REDELIVER_DAYS = 7
+
+
+def _pending_commands(db: Session, device: Device, acked_ids=None) -> List[dict]:
+    """Lệnh chờ — giao ÍT NHẤT MỘT LẦN, có xác nhận.
+
+    Trước đây lệnh bị đánh dấu "đã giao" ngay khi nằm trong phản hồi heartbeat
+    / gửi qua WS: phản hồi rớt giữa đường là lệnh khóa MẤT. Nay lệnh chỉ coi là
+    đã giao khi agent gửi lại id trong `ack_command_ids`; trước đó mỗi heartbeat
+    đều trả lại (agent khử trùng theo command_id nên không thực hiện 2 lần).
+    """
     now = datetime.utcnow()
-    out = []
-    for c in rows:
-        out.append({"id": c.id, "action": c.action, **(c.payload or {})})
-        c.delivered_at = now
-    return out
+    ids = []
+    for x in (acked_ids or [])[:200]:
+        try:
+            ids.append(int(x))
+        except (TypeError, ValueError):
+            continue
+    if ids:
+        (
+            db.query(DeviceCommand)
+            .filter(
+                DeviceCommand.device_id == device.id,
+                DeviceCommand.id.in_(ids),
+                DeviceCommand.delivered_at.is_(None),
+            )
+            .update({DeviceCommand.delivered_at: now}, synchronize_session=False)
+        )
+    rows = (
+        db.query(DeviceCommand)
+        .filter(
+            DeviceCommand.device_id == device.id,
+            DeviceCommand.delivered_at.is_(None),
+            DeviceCommand.created_at >= now - timedelta(days=COMMAND_REDELIVER_DAYS),
+        )
+        .order_by(DeviceCommand.id)
+        .all()
+    )
+    return [{"id": c.id, "action": c.action, **(c.payload or {})} for c in rows]
 
 
 @router.post("/heartbeat")
@@ -288,7 +367,7 @@ async def heartbeat(
     để tiết kiệm 1 vòng — agent vẫn kiểm tra chữ ký HMAC).
     """
     try:
-        usage_minutes = max(0, int(payload.get("usage_minutes_today", 0)))
+        usage_minutes = min(24 * 60, max(0, int(payload.get("usage_minutes_today", 0))))
     except (TypeError, ValueError):
         usage_minutes = 0
     usage_date = payload.get("usage_date") or datetime.utcnow().date().isoformat()
@@ -300,7 +379,8 @@ async def heartbeat(
     # lệnh chờ + agent tự lưu bền, nên không có chuyện heartbeat ghi đè)
     device.is_locked = bool(payload.get("is_locked", False))
     event_service.upsert_daily_usage(db, device, usage_date, usage_minutes)
-    commands = _pending_commands(db, device)
+    acked = payload.get("ack_command_ids")
+    commands = _pending_commands(db, device, acked if isinstance(acked, list) else None)
     db.commit()
 
     policy_dict = _effective_policy_dict(db, device)
@@ -314,11 +394,16 @@ async def heartbeat(
     return {
         "ack": True,
         "server_time": datetime.utcnow().isoformat(),
+        # Múi giờ của gia đình: agent tính ngày/lịch theo giờ này, KHÔNG theo
+        # múi giờ Windows (tài khoản thường của trẻ đổi được múi giờ)
+        "tz_offset_minutes": _tz_offset_minutes(),
         "policy_version": latest,
         "policy_updated": policy_updated,
         "new_policy": policy_dict,
         "commands": commands,
         "force_lock": any(c["action"] == CMD_LOCK for c in commands),
+        # F1: nhiệm vụ thưởng giờ hiện trên biểu tượng khay của con
+        "tasks": task_service.tasks_for_device(db, device),
     }
 
 
@@ -357,11 +442,18 @@ async def remove_device(
     """Gỡ thiết bị: THU HỒI mọi token (spec F5: danh sách thu hồi)."""
     device = get_device_for_user(db, current_user, device_id, write=True)
     revoke_device_tokens(db, device)
-    log_action(db, username=current_user.username, action="remove_device",
-               target=f"device:{device.id}", details={"hostname": device.hostname},
-               ip_address=get_client_ip(request), user_id=current_user.id)
-    await send_notify(device.id, "Thiết bị đã được gỡ khỏi OGK",
-                      "Phụ huynh đã gỡ máy này. Agent sẽ ngừng hoạt động.")
+    log_action(
+        db,
+        username=current_user.username,
+        action="remove_device",
+        target=f"device:{device.id}",
+        details={"hostname": device.hostname},
+        ip_address=get_client_ip(request),
+        user_id=current_user.id,
+    )
+    await send_notify(
+        device.id, "Thiết bị đã được gỡ khỏi OGK", "Phụ huynh đã gỡ máy này. Agent sẽ ngừng hoạt động."
+    )
     await ws_manager.close_device(device.id)
     return {"ok": True, "device_id": device.id, "revoked": True}
 
@@ -369,17 +461,14 @@ async def remove_device(
 # ==========================================
 # Lệnh khẩn qua WebSocket (< 5 giây)
 # ==========================================
-async def _issue_command(db: Session, device: Device, user: User, action: str,
-                         payload: dict) -> dict:
-    cmd = DeviceCommand(device_id=device.id, action=action, payload=payload,
-                        created_by_user_id=user.id)
+async def _issue_command(db: Session, device: Device, user: User, action: str, payload: dict) -> dict:
+    cmd = DeviceCommand(device_id=device.id, action=action, payload=payload, created_by_user_id=user.id)
     db.add(cmd)
     db.commit()
     db.refresh(cmd)
+    # Không đánh dấu "đã giao" ở đây: chỉ khi agent xác nhận (ack_command_ids
+    # trong heartbeat) — WS gửi được chưa chắc agent đã nhận/thực hiện
     sent = await send_command(device.id, action, command_id=cmd.id, **payload)
-    if sent > 0:
-        cmd.delivered_at = datetime.utcnow()
-        db.commit()
     return {"command_id": cmd.id, "realtime_sent": sent > 0}
 
 
@@ -387,20 +476,52 @@ async def _issue_command(db: Session, device: Device, user: User, action: str,
 async def remote_lock_device(
     device_id: int,
     request: Request,
+    grace_seconds: int = Query(REMOTE_LOCK_GRACE_SECONDS, ge=0, le=REMOTE_LOCK_GRACE_MAX_SECONDS),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Phụ huynh khóa máy ngay (WS realtime; offline => hàng lệnh chờ)."""
+    """Phụ huynh khóa máy (WS realtime < 5 giây; offline => hàng lệnh chờ).
+
+    grace_seconds (mặc định 60): trẻ được báo trước + đếm ngược để lưu bài
+    và có thể "Xin bố mẹ chưa khóa". grace_seconds=0 = "Khóa tức thì"
+    (khẩn cấp). Bấm "Mở khóa" trong lúc đếm ngược = hủy lệnh khóa.
+    """
     device = get_device_for_user(db, current_user, device_id, write=True)
-    payload = {"reason": f"Phụ huynh {current_user.username} khóa máy từ xa",
-               "by": current_user.username}
+    payload = {
+        "reason": f"Phụ huynh {current_user.username} khóa máy từ xa",
+        "by": current_user.username,
+        "grace_seconds": grace_seconds,
+    }
     res = await _issue_command(db, device, current_user, CMD_LOCK, payload)
-    log_action(db, username=current_user.username, action="lock_device",
-               target=f"device:{device.id}", details=res,
-               ip_address=get_client_ip(request), user_id=current_user.id)
-    return {"ok": True, "device_id": device.id, "is_locked": True, **res,
-            "message": "Đã đẩy lệnh khóa realtime" if res["realtime_sent"]
-            else "Máy đang offline — lệnh sẽ áp dụng ở heartbeat kế tiếp"}
+    log_action(
+        db,
+        username=current_user.username,
+        action="lock_device",
+        target=f"device:{device.id}",
+        details={**res, "grace_seconds": grace_seconds},
+        ip_address=get_client_ip(request),
+        user_id=current_user.id,
+    )
+    if grace_seconds:
+        msg = (
+            f"Đã gửi lệnh khóa — con được báo trước, máy sẽ khóa sau {grace_seconds} giây"
+            if res["realtime_sent"]
+            else f"Máy đang offline — khi kết nối lại, con được báo trước {grace_seconds} giây rồi máy khóa"
+        )
+    else:
+        msg = (
+            "Đã khóa máy tức thì"
+            if res["realtime_sent"]
+            else "Máy đang offline — lệnh khóa sẽ áp dụng ngay khi máy kết nối lại"
+        )
+    return {
+        "ok": True,
+        "device_id": device.id,
+        "is_locked": grace_seconds == 0,
+        "grace_seconds": grace_seconds,
+        **res,
+        "message": msg,
+    }
 
 
 @router.post("/{device_id}/unlock")
@@ -412,12 +533,17 @@ async def remote_unlock_device(
 ):
     """Phụ huynh mở khóa máy."""
     device = get_device_for_user(db, current_user, device_id, write=True)
-    res = await _issue_command(db, device, current_user, CMD_UNLOCK,
-                               {"by": current_user.username})
+    res = await _issue_command(db, device, current_user, CMD_UNLOCK, {"by": current_user.username})
     event_service.record_server_event(db, device, EVENT_OVERRIDE_GRANTED, subject="unlock")
-    log_action(db, username=current_user.username, action="unlock_device",
-               target=f"device:{device.id}", details=res,
-               ip_address=get_client_ip(request), user_id=current_user.id)
+    log_action(
+        db,
+        username=current_user.username,
+        action="unlock_device",
+        target=f"device:{device.id}",
+        details=res,
+        ip_address=get_client_ip(request),
+        user_id=current_user.id,
+    )
     return {"ok": True, "device_id": device.id, "is_locked": False, **res}
 
 
@@ -432,25 +558,36 @@ async def remote_add_time(
     device = get_device_for_user(db, current_user, device_id, write=True)
     now = datetime.utcnow()
     grant = RequestModel(
-        device_id=device.id, request_type="extra_time",
+        device_id=device.id,
+        request_type="extra_time",
         reason=f"Phụ huynh cộng thêm {ADD_TIME_MINUTES} phút",
-        extra_minutes=ADD_TIME_MINUTES, status=REQUEST_APPROVED,
-        responded_at=now, responded_by_user_id=current_user.id,
-        parent_response=f"Cộng thêm {ADD_TIME_MINUTES} phút", grant_minutes=ADD_TIME_MINUTES,
+        extra_minutes=ADD_TIME_MINUTES,
+        status=REQUEST_APPROVED,
+        responded_at=now,
+        responded_by_user_id=current_user.id,
+        parent_response=f"Cộng thêm {ADD_TIME_MINUTES} phút",
+        grant_minutes=ADD_TIME_MINUTES,
         created_at=now,
     )
     db.add(grant)
     db.commit()
     policy_dict = _effective_policy_dict(db, device)
-    res = await _issue_command(db, device, current_user, CMD_ADD_TIME,
-                               {"minutes": ADD_TIME_MINUTES, "by": current_user.username})
+    res = await _issue_command(
+        db, device, current_user, CMD_ADD_TIME, {"minutes": ADD_TIME_MINUTES, "by": current_user.username}
+    )
     if policy_dict:
         await send_policy_update(device.id, policy_dict)
-    event_service.record_server_event(db, device, EVENT_OVERRIDE_GRANTED,
-                                      subject="add_time", duration_sec=ADD_TIME_MINUTES * 60)
-    log_action(db, username=current_user.username, action="add_time",
-               target=f"device:{device.id}", details={"minutes": ADD_TIME_MINUTES, **res},
-               ip_address=get_client_ip(request), user_id=current_user.id)
-    await send_notify(device.id, "Bố mẹ đã cộng thêm giờ",
-                      f"Con được thêm {ADD_TIME_MINUTES} phút hôm nay.")
+    event_service.record_server_event(
+        db, device, EVENT_OVERRIDE_GRANTED, subject="add_time", duration_sec=ADD_TIME_MINUTES * 60
+    )
+    log_action(
+        db,
+        username=current_user.username,
+        action="add_time",
+        target=f"device:{device.id}",
+        details={"minutes": ADD_TIME_MINUTES, **res},
+        ip_address=get_client_ip(request),
+        user_id=current_user.id,
+    )
+    await send_notify(device.id, "Bố mẹ đã cộng thêm giờ", f"Con được thêm {ADD_TIME_MINUTES} phút hôm nay.")
     return {"ok": True, "device_id": device.id, "minutes": ADD_TIME_MINUTES, **res}

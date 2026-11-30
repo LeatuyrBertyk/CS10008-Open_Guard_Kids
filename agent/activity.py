@@ -47,6 +47,7 @@ def session_locked() -> Optional[bool]:
         return None
     try:
         import ctypes
+
         user32 = ctypes.windll.user32
         DESKTOP_SWITCHDESKTOP = 0x0100
         h = user32.OpenInputDesktop(0, False, DESKTOP_SWITCHDESKTOP)
@@ -66,6 +67,7 @@ def foreground_pid() -> Optional[int]:
     try:
         import ctypes
         from ctypes import wintypes
+
         user32 = ctypes.windll.user32
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
@@ -78,9 +80,14 @@ def foreground_pid() -> Optional[int]:
 
 
 def local_sample() -> dict:
-    return {"idle_seconds": idle_seconds(), "session_locked": session_locked(),
-            "foreground_pid": foreground_pid(), "username": current_username(),
-            "source": "local", "at": time.time()}
+    return {
+        "idle_seconds": idle_seconds(),
+        "session_locked": session_locked(),
+        "foreground_pid": foreground_pid(),
+        "username": current_username(),
+        "source": "local",
+        "at": time.time(),
+    }
 
 
 def current_username() -> str:
@@ -112,7 +119,8 @@ class ActivityProbe:
             "session_locked": bool(sl) if sl is not None else None,
             "foreground_pid": int(fp) if isinstance(fp, int) or str(fp or "").isdigit() else None,
             "username": str(sample.get("username") or "")[:64] or None,
-            "source": "tray", "at": time.time(),
+            "source": "tray",
+            "at": time.time(),
         }
         with self._lock:
             self._tray_sample = clean

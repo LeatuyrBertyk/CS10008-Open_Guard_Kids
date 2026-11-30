@@ -30,6 +30,7 @@ _VERSION_FIELD = "policy_version"
 def master_key() -> bytes:
     """Khóa chủ phía server (env > kho bí mật). Không có giá trị viết cứng."""
     from shared.secrets_store import get_secret_bytes
+
     return get_secret_bytes("policy", ENV_POLICY_SIGNING_KEY, 32)
 
 
@@ -54,8 +55,7 @@ def _resolve_key(policy: dict, key: Optional[Union[str, bytes]]) -> bytes:
 def _canonical(policy: dict) -> str:
     """Chuỗi canonical để ký: JSON sort_keys, bỏ trường chữ ký."""
     payload = {k: v for k, v in policy.items() if k != _SIGNED_FIELD}
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False)
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 def sign_policy(policy: dict, key: Optional[Union[str, bytes]] = None) -> dict:

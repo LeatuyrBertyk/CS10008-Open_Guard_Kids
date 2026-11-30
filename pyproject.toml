@@ -1,0 +1,49 @@
+# Cấu hình công cụ cho OGK Parental Control (không đóng gói thành thư viện).
+#
+#   python -m pytest                 toàn bộ test (tests/server + tests/agent)
+#   python -m pytest tests/agent     chỉ test agent
+#   python -m pytest -m "not slow"   bỏ test chậm
+#   ruff check . && ruff format .    kiểm tra + định dạng mã (PEP 8)
+
+[project]
+name = "ogk-parental-control"
+version = "1.0.0"
+description = "Đồ án CS10008 — ứng dụng hỗ trợ quản lý việc sử dụng máy tính của trẻ em"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+markers = [
+    "unit: Unit test - chạy nhanh, không cần network",
+    "integration: Integration test - cần server chạy",
+    "slow: Test chạy chậm",
+]
+addopts = "-ra --strict-markers"
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+extend-exclude = [".secrets"]
+
+[tool.ruff.lint]
+# pycodestyle (E, W), pyflakes (F), sắp xếp import (I)
+select = ["E", "W", "F", "I"]
+ignore = [
+    "E402",  # import sau sys.path.insert ở script/test chạy trực tiếp
+    "E501",  # dòng dài: đã để ruff format xử lý; chuỗi tiếng Việt dài được giữ nguyên
+    "E731",  # lambda gán biến dùng trong test
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["agent", "server", "shared", "tests"]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]
+
+[tool.ruff.format]
+quote-style = "double"
+line-ending = "auto"

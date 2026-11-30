@@ -2,12 +2,12 @@
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Request, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
-from server.db.session import get_db
-from server.db.models import User
 from server.auth import get_current_user
+from server.db.models import User
+from server.db.session import get_db
 from server.permissions import get_child_for_user
 from server.routers.devices import get_device_or_401
 from server.services.audit_service import get_logs_for_child, get_logs_for_parent
@@ -25,8 +25,14 @@ def _page(logs, total, page, page_size, hide_ip: bool = False):
         items = [i.model_copy(update={"ip_address": None}) for i in items]
     return PageResponse(
         items=items,
-        page_info=PageInfo(page=page, page_size=page_size, total=total, total_pages=total_pages,
-                           has_next=page < total_pages, has_prev=page > 1),
+        page_info=PageInfo(
+            page=page,
+            page_size=page_size,
+            total=total,
+            total_pages=total_pages,
+            has_next=page < total_pages,
+            has_prev=page > 1,
+        ),
     )
 
 
@@ -53,9 +59,9 @@ def get_my_usage_stats(
     device=Depends(get_device_or_401),
 ):
     """NT5: trẻ xem CÙNG bộ báo cáo với phụ huynh (biểu đồ, top 10, bị chặn)."""
-    report = get_usage_stats_for_child(db, device.child_id, days=days,
-                                       tz_offset_minutes=tz_offset_minutes)
+    report = get_usage_stats_for_child(db, device.child_id, days=days, tz_offset_minutes=tz_offset_minutes)
     from server.db.models import Device
+
     ids = [d.id for d in db.query(Device.id).filter(Device.child_id == device.child_id).all()]
     report["requests"] = recent_requests(db, ids, limit=10)
     return report
@@ -83,4 +89,5 @@ def list_audit_logs(
     else:
         logs, total = get_logs_for_parent(db, current_user, page=page, page_size=page_size)
     from shared.constants import ROLE_CHILD_VIEW
+
     return _page(logs, total, page, page_size, hide_ip=current_user.role == ROLE_CHILD_VIEW)

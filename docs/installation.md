@@ -56,6 +56,13 @@ $env:OGK_USE_HTTPS = "true"; $env:OGK_SERVER_HOST = "0.0.0.0"
 python -m server.main
 ```
 
+**Production bắt buộc TLS (spec F5).** Khi `OGK_ENV=production` mà không bật `OGK_USE_HTTPS`, server **từ chối khởi động**. Hai ngoại lệ, phải đặt rõ ràng:
+
+| Biến | Khi nào dùng |
+|---|---|
+| `OGK_TLS_EXTERNAL=true` | TLS được kết thúc ở reverse proxy (nginx/Caddy) đứng trước server |
+| `OGK_ALLOW_INSECURE_HTTP=true` | Chỉ trong lab; server in cảnh báo mỗi lần khởi động |
+
 Bí mật (khóa JWT, khóa mã hóa AES-GCM, khóa ký policy) lấy từ biến môi trường `OGK_JWT_SECRET`, `OGK_DATA_KEY`, `OGK_POLICY_SIGNING_KEY`. Nếu không có, server tự sinh vào thư mục `.secrets/` và bọc DPAPI. Cũng có thể đặt các biến này trong tệp `.env` ở thư mục gốc.
 
 ### 3.4 Lần đầu dùng dashboard
@@ -75,6 +82,7 @@ python -m agent.enroll --code <MÃ> --server https://192.168.1.10:8000 --pin <SH
 
 - Lệnh in ra những gì phần mềm sẽ làm và không làm, rồi yêu cầu gõ `y` để xác nhận.
 - `--pin` chốt chứng chỉ server: nếu có kẻ giả mạo server trong LAN, agent từ chối kết nối. Khi chạy server HTTP trên cùng máy thì bỏ `--pin`.
+- Agent **từ chối** ghép đôi qua `http://` tới máy khác (không phải 127.0.0.1/localhost) vì token sẽ đi dạng rõ trong LAN. Chỉ khi thử trong lab mới thêm `--allow-http` (có cảnh báo).
 - Token được lưu trong `credentials.bin` (DPAPI), không nằm trong `config.json`.
 
 ### 4.2a Chạy thử (dev): lõi và khay trong một tiến trình
@@ -133,7 +141,7 @@ python -m shared.classification --markdown > docs\CLASSIFICATION.md
 | Triệu chứng | Cách xử lý |
 |---|---|
 | `Không kết nối được tới server` khi ghép đôi | Kiểm tra `https://<server>:8000/api/health`, tường lửa cổng 8000, và `--pin` có đúng dấu vân tay của chứng chỉ hiện tại không (tạo lại cert thì dấu vân tay đổi) |
-| DNS proxy không khởi động (`Permission denied`/cổng 53 bận) | Chạy với quyền Administrator; tắt dịch vụ DNS khác đang chiếm cổng 53 |
+| DNS proxy không khởi động (`agent.log`: "Không mở được DNS proxy … cổng đang bị chương trình khác dùng") | Windows **không** cần quyền Administrator để mở cổng 53; lỗi này nghĩa là cổng đang bị chương trình khác giữ. Tìm bằng `netstat -ano \| findstr :53`, tắt dịch vụ DNS đó (vd Internet Connection Sharing: `net stop SharedAccess`). Quyền Administrator chỉ cần cho `set_dns.bat` và cài service |
 | Không vào được web nào sau `set_dns on` | Agent chưa chạy hoặc upstream sai: `scripts\set_dns.bat off`, kiểm tra `agent.log`, đặt `dns_upstream` trong `config.json` |
 | Khay không hiện, agent tự dừng | Đúng thiết kế (F5). Cài `pystray pillow`; khi chạy service, khay chạy bằng `pythonw agent\main.py --tray` |
 | Máy bị khóa "fail-closed" | Máy offline quá 7 ngày hoặc luật lưu trên máy bị sửa. Kết nối lại server, hoặc phụ huynh bấm "Mở khóa"; vẫn gọi được số khẩn cấp |

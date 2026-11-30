@@ -36,12 +36,14 @@ def process_executable_path(name: str, pid: Optional[int] = None) -> Optional[st
     if pid is not None:
         try:
             import psutil
+
             p = psutil.Process(pid)
             return p.exe()
         except Exception:
             return None
     try:
         import psutil
+
         for proc in psutil.process_iter(["name", "pid", "exe"]):
             if proc.info["name"] and proc.info["name"].lower() == name.lower():
                 if proc.info.get("exe"):

@@ -42,6 +42,18 @@
     </div>
 
     <div class="card">
+        <h3>Nhiệm vụ thưởng giờ</h3>
+        <p class="muted">Giao việc cho con (vd "Làm xong bài tập Toán"). Con bấm "Con làm xong rồi" trên biểu tượng khay;
+            bố mẹ duyệt ở mục Yêu cầu thì con được cộng số phút thưởng cho hôm đó.</p>
+        <form id="task-form" class="inline-form">
+            <label>Nhiệm vụ<br><input id="t-title" required maxlength="120" style="min-width:18em"></label>
+            <label>Thưởng (phút)<br><input id="t-reward" type="number" min="1" max="120" value="15" required style="width:6em"></label>
+            <button class="btn-primary" type="submit">Giao nhiệm vụ</button>
+        </form>
+        <div id="tasks" style="margin-top:10px"></div>
+    </div>
+
+    <div class="card">
         <h3>Yêu cầu gần đây của con</h3>
         <div id="requests"></div>
         <p><a href="/requests">Xem và trả lời mọi yêu cầu →</a></p>
@@ -81,7 +93,10 @@ const CHILD_ID = Number(document.querySelector(".detail-page").dataset.childId);
 const esc = OGK.escapeHtml;
 let childName = "";
 
-const REQ_TYPE = { extra_time: "Xin thêm giờ", report_false_block: "Báo chặn nhầm" };
+const REQ_TYPE = { extra_time: "Xin thêm giờ", report_false_block: "Báo chặn nhầm", unlock: "Xin chưa khóa / mở khóa",
+                   task_done: "Đã làm xong nhiệm vụ" };
+const TASK_STATUS = { open: ["Đang giao", "badge-pending"], submitted: ["Con báo xong — chờ duyệt", "badge-pending"],
+                      done: ["Hoàn thành", "badge-approved"], cancelled: ["Đã hủy", "badge-rejected"] };
 const REQ_STATUS = { pending: ["Đang chờ", "badge-pending"], approved: ["Đã duyệt", "badge-approved"],
                      rejected: ["Từ chối", "badge-rejected"] };
 const BLOCK_TYPE = { blocked_app: "Ứng dụng", blocked_domain: "Tên miền" };
@@ -114,7 +129,10 @@ function renderDevices(devs) {
             <td>${OGK.minutes(d.usage_today)}</td>
             <td>${esc(quota)}</td>
             <td class="actions">
-                <button class="btn-small danger" data-act="lock" data-id="${d.id}">Khóa ngay</button>
+                <button class="btn-small danger" data-act="lock" data-grace="60" data-id="${d.id}"
+                        title="Con được báo trước 60 giây để lưu bài, có thể xin bố mẹ chưa khóa">Khóa máy (báo trước 60s)</button>
+                <button class="btn-small danger" data-act="lock" data-grace="0" data-id="${d.id}"
+                        title="Khẩn cấp: khóa ngay, không báo trước — bài chưa lưu của con có thể bị mất">Khóa tức thì</button>
                 <button class="btn-small" data-act="unlock" data-id="${d.id}">Mở khóa</button>
                 <button class="btn-small primary" data-act="add-time" data-id="${d.id}">+15 phút</button>
                 <a class="btn-small" href="/child/${CHILD_ID}/policy?device_id=${d.id}">Sửa luật</a>
@@ -130,7 +148,7 @@ function renderRequests(reqs) {
         <th>Trạng thái</th><th>Phản hồi</th></tr></thead><tbody>` + reqs.map(r => {
         const st = REQ_STATUS[r.status] || [r.status, ""];
         return `<tr><td>${OGK.formatDate(r.created_at)}</td><td>${esc(REQ_TYPE[r.request_type] || r.request_type)}
-            ${r.request_type === "extra_time" ? ` (${r.extra_minutes}′)` : ""}</td>
+            ${r.request_type === "extra_time" || r.request_type === "task_done" ? ` (${r.extra_minutes}′)` : ""}</td>
             <td>${esc(r.reason)}</td><td><span class="status-badge ${st[1]}">${esc(st[0])}</span></td>
             <td>${esc(r.parent_response || "")}</td></tr>`;
     }).join("") + "</tbody></table>";
@@ -176,10 +194,46 @@ async function load() {
 
         renderDevices(r.devices);
         renderRequests(r.requests || []);
+        loadTasks();
     } catch (e) {
         document.getElementById("child-title").textContent = "Không tải được: " + e.message;
     }
 }
+
+async function loadTasks() {
+    const box = document.getElementById("tasks");
+    try {
+        const items = (await OGK.json(`/api/children/${CHILD_ID}/tasks`)).items || [];
+        box.innerHTML = items.length ? `<table class="data-table"><thead><tr><th>Nhiệm vụ</th><th>Thưởng</th>
+            <th>Trạng thái</th><th></th></tr></thead><tbody>` + items.map(t => {
+                const st = TASK_STATUS[t.status] || [t.status, ""];
+                return `<tr><td>${esc(t.title)}</td><td>${Number(t.reward_minutes)} phút</td>
+                    <td><span class="status-badge ${st[1]}">${esc(st[0])}</span></td>
+                    <td>${t.status === "open" || t.status === "submitted"
+                        ? `<button class="btn-small danger" data-task="${t.id}">Hủy</button>` : ""}</td></tr>`;
+            }).join("") + "</tbody></table>"
+            : `<p class="muted">Chưa giao nhiệm vụ nào.</p>`;
+    } catch (e) { box.innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
+}
+
+document.getElementById("task-form").addEventListener("submit", async e => {
+    e.preventDefault();
+    try {
+        await OGK.json(`/api/children/${CHILD_ID}/tasks`, { method: "POST", body: {
+            title: document.getElementById("t-title").value.trim(),
+            reward_minutes: Number(document.getElementById("t-reward").value) } });
+        document.getElementById("t-title").value = "";
+        OGK.toast("Đã giao nhiệm vụ — con thấy ngay trên máy");
+        loadTasks();
+    } catch (err) { OGK.toast(err.message, "err"); }
+});
+
+document.getElementById("tasks").addEventListener("click", async e => {
+    const b = e.target.closest("button[data-task]");
+    if (!b || !confirm("Hủy nhiệm vụ này?")) return;
+    try { await OGK.json(`/api/tasks/${b.dataset.task}`, { method: "DELETE" }); loadTasks(); }
+    catch (err) { OGK.toast(err.message, "err"); }
+});
 
 document.getElementById("days").addEventListener("change", load);
 
@@ -192,6 +246,11 @@ document.getElementById("devices").addEventListener("click", async e => {
             if (!confirm(`Gỡ máy "${b.dataset.name}"? Máy sẽ bị thu hồi quyền và agent tự dừng.`)) return;
             await OGK.json(`/api/devices/${id}`, { method: "DELETE" });
             OGK.toast("Đã gỡ thiết bị");
+        } else if (act === "lock") {
+            const grace = Number(b.dataset.grace || 0);
+            if (grace === 0 && !confirm("Khóa tức thì (không báo trước)?\nCác ứng dụng đang mở trên máy của con sẽ bị đóng ngay, bài chưa lưu có thể bị mất.\nNếu không khẩn cấp, hãy dùng \"Khóa máy (báo trước 60s)\".")) return;
+            const r = await OGK.json(`/api/devices/${id}/lock?grace_seconds=${grace}`, { method: "POST" });
+            OGK.toast(r.message);
         } else {
             const r = await OGK.json(`/api/devices/${id}/${act}`, { method: "POST" });
             OGK.toast(r.message || (r.realtime_sent ? "Đã gửi lệnh tới máy" : "Máy offline — lệnh sẽ áp dụng khi máy kết nối lại"));

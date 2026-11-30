@@ -56,22 +56,34 @@ def main(argv=None) -> int:
             san.append(x509.DNSName(n))
 
     key = ec.generate_private_key(ec.SECP256R1())
-    subject = x509.Name([x509.NameAttribute(NameOID.COUNTRY_NAME, "VN"),
-                         x509.NameAttribute(NameOID.ORGANIZATION_NAME, "OGK Parental Control"),
-                         x509.NameAttribute(NameOID.COMMON_NAME, names[0])])
+    subject = x509.Name(
+        [
+            x509.NameAttribute(NameOID.COUNTRY_NAME, "VN"),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "OGK Parental Control"),
+            x509.NameAttribute(NameOID.COMMON_NAME, names[0]),
+        ]
+    )
     now = dt.datetime.now(dt.timezone.utc)
-    cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
-            .public_key(key.public_key()).serial_number(x509.random_serial_number())
-            .not_valid_before(now - dt.timedelta(minutes=5)).not_valid_after(now + dt.timedelta(days=a.days))
-            .add_extension(x509.SubjectAlternativeName(san), critical=False)
-            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-            .sign(key, hashes.SHA256()))
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(minutes=5))
+        .not_valid_after(now + dt.timedelta(days=a.days))
+        .add_extension(x509.SubjectAlternativeName(san), critical=False)
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
 
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "key.pem").write_bytes(key.private_bytes(serialization.Encoding.PEM,
-                                                    serialization.PrivateFormat.PKCS8,
-                                                    serialization.NoEncryption()))
+    (out / "key.pem").write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        )
+    )
     (out / "cert.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     fp = cert.fingerprint(hashes.SHA256()).hex()
 
@@ -80,7 +92,9 @@ def main(argv=None) -> int:
     print("\nDấu vân tay SHA-256 (dùng cho --pin khi ghép đôi agent):")
     print("  " + fp)
     print("\nChạy server HTTPS:  set OGK_USE_HTTPS=true  &&  python -m server.main")
-    print(f"Ghép đôi agent:     python -m agent.enroll --code <MÃ> --server https://{lan or 'IP_SERVER'}:8000 --pin {fp}")
+    print(
+        f"Ghép đôi agent:     python -m agent.enroll --code <MÃ> --server https://{lan or 'IP_SERVER'}:8000 --pin {fp}"
+    )
     return 0
 
 

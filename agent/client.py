@@ -27,10 +27,16 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from shared.constants import HEARTBEAT_RETRY_TIMES, REQUEST_TIMEOUT_SECONDS
 from agent import config as agent_config
+from shared.constants import HEARTBEAT_RETRY_TIMES, REQUEST_TIMEOUT_SECONDS
 
 logger = logging.getLogger("ogk.agent.client")
+
+
+def _clock_today() -> str:
+    from agent import clock
+
+    return clock.today_str()
 
 
 class NotEnrolledError(Exception):
@@ -38,7 +44,21 @@ class NotEnrolledError(Exception):
 
 
 class DeviceRevokedError(Exception):
-    """Refresh token bị từ chối: thiết bị đã bị phụ huynh gỡ / thu hồi."""
+    """Server xác nhận thiết bị đã bị phụ huynh gỡ / thu hồi."""
+
+
+class DeviceAuthRejectedError(Exception):
+    """Refresh token bị từ chối nhưng máy KHÔNG bị gỡ (token cũ/sai, vd phản
+    hồi làm mới bị mất). Agent KHÔNG được tự gỡ: giữ nguyên luật đang có và
+    coi như mất kết nối (fail-closed sau OFFLINE_FAIL_CLOSED_DAYS)."""
+
+
+def _refresh_error_code(resp) -> Optional[str]:
+    try:
+        detail = resp.json().get("detail")
+    except Exception:
+        return None
+    return detail.get("code") if isinstance(detail, dict) else None
 
 
 def normalize_fingerprint(fp: Optional[str]) -> Optional[str]:
@@ -73,6 +93,7 @@ def device_fingerprint() -> str:
     parts = [socket.gethostname()]
     try:
         import winreg
+
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography") as k:
             parts.append(str(winreg.QueryValueEx(k, "MachineGuid")[0]))
     except Exception:
@@ -98,8 +119,12 @@ class ServerClient:
         self._access_exp = float(creds.get("access_expires_at") or 0)
 
         self.session = requests.Session()
-        retry = Retry(total=HEARTBEAT_RETRY_TIMES, backoff_factor=1,
-                      status_forcelist=[500, 502, 503, 504], allowed_methods=None)
+        retry = Retry(
+            total=HEARTBEAT_RETRY_TIMES,
+            backoff_factor=1,
+            status_forcelist=[500, 502, 503, 504],
+            allowed_methods=None,
+        )
         self.verify = True
         pin = normalize_fingerprint(cfg.get("server_cert_sha256"))
         if self.base_url.startswith("https://") and pin:
@@ -140,11 +165,16 @@ class ServerClient:
             device_id = self.device_id or agent_config.get("device_id")
             if not refresh or not device_id:
                 raise NotEnrolledError("Chưa ghép đôi")
-            resp = self.session.post(self._url("/api/devices/token/refresh"),
-                                     json={"device_id": device_id, "refresh_token": refresh},
-                                     timeout=REQUEST_TIMEOUT_SECONDS, verify=self.verify)
+            resp = self.session.post(
+                self._url("/api/devices/token/refresh"),
+                json={"device_id": device_id, "refresh_token": refresh},
+                timeout=REQUEST_TIMEOUT_SECONDS,
+                verify=self.verify,
+            )
             if resp.status_code == 401:
-                raise DeviceRevokedError("Thiết bị đã bị gỡ hoặc token bị thu hồi")
+                if _refresh_error_code(resp) == "device_revoked":
+                    raise DeviceRevokedError("Thiết bị đã bị phụ huynh gỡ")
+                raise DeviceAuthRejectedError("Refresh token bị từ chối — cần ghép đôi lại máy")
             resp.raise_for_status()
             self._store_tokens(resp.json())
             return self._access
@@ -176,8 +206,12 @@ class ServerClient:
             "os_version": f"Windows {platform.release()} {platform.version()}",
             "fingerprint": device_fingerprint(),
         }
-        resp = self.session.post(self._url("/api/devices/enroll"), json=payload,
-                                 timeout=REQUEST_TIMEOUT_SECONDS, verify=self.verify)
+        resp = self.session.post(
+            self._url("/api/devices/enroll"),
+            json=payload,
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            verify=self.verify,
+        )
         if resp.status_code != 200:
             try:
                 detail = resp.json().get("detail", resp.text)
@@ -186,8 +220,7 @@ class ServerClient:
             raise Exception(f"Ghép đôi thất bại ({resp.status_code}): {detail}")
         data = resp.json()
         agent_config.clear_credentials()
-        agent_config.update_config({"device_id": data["device_id"],
-                                    "child_name": data.get("child_name")})
+        agent_config.update_config({"device_id": data["device_id"], "child_name": data.get("child_name")})
         agent_config.save_credentials({"policy_signing_key": data["policy_signing_key"]})
         self.device_id = data["device_id"]
         self._store_tokens(data)
@@ -196,21 +229,34 @@ class ServerClient:
     # ==========================================
     # API thiết bị
     # ==========================================
-    def heartbeat(self, usage_minutes_today: int, is_locked: bool = False,
-                  pending_events_count: int = 0, usage_date: Optional[str] = None,
-                  policy_version: Optional[int] = None,
-                  policy_signature: Optional[str] = None) -> dict:
+    def heartbeat(
+        self,
+        usage_minutes_today: int,
+        is_locked: bool = False,
+        pending_events_count: int = 0,
+        usage_date: Optional[str] = None,
+        policy_version: Optional[int] = None,
+        policy_signature: Optional[str] = None,
+        ack_command_ids: Optional[list] = None,
+    ) -> dict:
         payload = {
             "usage_minutes_today": int(usage_minutes_today),
-            "usage_date": usage_date or datetime.now().strftime("%Y-%m-%d"),
+            "usage_date": usage_date or _clock_today(),
             "is_locked": bool(is_locked),
             "pending_events_count": int(pending_events_count),
             "policy_version": policy_version,
             "policy_signature": policy_signature,
+            # Xác nhận đã nhận lệnh (server mới thôi gửi lại)
+            "ack_command_ids": list(ack_command_ids or []),
         }
         resp = self._auth_request("POST", "/api/devices/heartbeat", json=payload)
         resp.raise_for_status()
-        return resp.json()
+        data = resp.json()
+        try:
+            data["_rtt"] = resp.elapsed.total_seconds()
+        except Exception:
+            pass
+        return data
 
     def get_policy(self) -> dict:
         resp = self._auth_request("GET", "/api/devices/me/policy")
@@ -224,17 +270,22 @@ class ServerClient:
         resp.raise_for_status()
         return resp.json()
 
-    def push_alert(self, alert_type: str, details: Optional[dict] = None,
-                   ts: Optional[str] = None) -> dict:
-        resp = self._auth_request("POST", "/api/events/alerts",
-                                  json={"type": alert_type, "details": details or {}, "ts": ts})
+    def push_alert(self, alert_type: str, details: Optional[dict] = None, ts: Optional[str] = None) -> dict:
+        resp = self._auth_request(
+            "POST", "/api/events/alerts", json={"type": alert_type, "details": details or {}, "ts": ts}
+        )
         resp.raise_for_status()
         return resp.json()
 
-    def create_request(self, request_type: str, reason: str, extra_minutes: int = 15,
-                       context: Optional[dict] = None) -> dict:
-        payload = {"request_type": request_type, "reason": reason,
-                   "extra_minutes": extra_minutes, "context": context}
+    def create_request(
+        self, request_type: str, reason: str, extra_minutes: int = 15, context: Optional[dict] = None
+    ) -> dict:
+        payload = {
+            "request_type": request_type,
+            "reason": reason,
+            "extra_minutes": extra_minutes,
+            "context": context,
+        }
         resp = self._auth_request("POST", "/api/requests", json=payload)
         resp.raise_for_status()
         return resp.json()
@@ -250,7 +301,8 @@ class ServerClient:
         """NT5: báo cáo cho trẻ xem (cùng dữ liệu phụ huynh thấy)."""
         try:
             resp = self._auth_request(
-                "GET", f"/api/agent/usage-stats?days={days}&tz_offset_minutes={local_tz_offset_minutes()}")
+                "GET", f"/api/agent/usage-stats?days={days}&tz_offset_minutes={local_tz_offset_minutes()}"
+            )
             return resp.json() if resp.status_code == 200 else {"error": f"status_{resp.status_code}"}
         except Exception as e:
             return {"error": str(e)}

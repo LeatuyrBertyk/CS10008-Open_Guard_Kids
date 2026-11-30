@@ -13,7 +13,7 @@ import json
 import os
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from sqlalchemy.types import TypeDecorator, Text
+from sqlalchemy.types import Text, TypeDecorator
 
 from shared.secrets_store import get_secret_bytes
 
@@ -27,6 +27,7 @@ def _cipher() -> AESGCM:
         key = get_secret_bytes("data", "OGK_DATA_KEY", 32)
         if len(key) not in (16, 24, 32):
             import hashlib
+
             key = hashlib.sha256(key).digest()
         _aes = AESGCM(key)
     return _aes
@@ -47,7 +48,7 @@ def encrypt_str(plain: str, aad: bytes = b"ogk") -> str:
 def decrypt_str(value: str, aad: bytes = b"ogk") -> str:
     if not isinstance(value, str) or not value.startswith(_PREFIX):
         return value  # dữ liệu cũ chưa mã hóa
-    raw = base64.b64decode(value[len(_PREFIX):])
+    raw = base64.b64decode(value[len(_PREFIX) :])
     return _cipher().decrypt(raw[:12], raw[12:], aad).decode("utf-8")
 
 
@@ -57,6 +58,7 @@ def is_encrypted(value) -> bool:
 
 class EncryptedString(TypeDecorator):
     """Cột chuỗi được mã hóa AES-GCM trong DB, rõ trong Python."""
+
     impl = Text
     cache_ok = True
 
@@ -76,6 +78,7 @@ class EncryptedString(TypeDecorator):
 
 class EncryptedJSON(TypeDecorator):
     """JSON được mã hóa AES-GCM."""
+
     impl = Text
     cache_ok = True
 
