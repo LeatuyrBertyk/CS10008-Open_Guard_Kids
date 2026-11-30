@@ -10,6 +10,11 @@ import bcrypt
 from sqlalchemy.orm import sessionmaker
 
 
+def _dev_token(device):
+    from server.auth import create_device_access_token
+    return create_device_access_token(device)
+
+
 def _mk_parent_and_device(engine, username, child_name, dev_hostname, token):
     """Tạo 1 phụ huynh + child + device (token cho trước) + policy.
 
@@ -41,13 +46,11 @@ def _mk_parent_and_device(engine, username, child_name, dev_hostname, token):
         device = Device(
             child_id=child.id,
             hostname=dev_hostname,
-            token_hash=bcrypt.hashpw(
-                token.encode("utf-8"), bcrypt.gensalt(rounds=BCRYPT_ROUNDS)
-            ).decode("utf-8"),
         )
         db.add(device)
         db.commit()
         db.refresh(device)
+        token = _dev_token(device)
 
         policy = Policy(
             device_id=device.id,
@@ -135,6 +138,27 @@ def test_ws_accepts_valid_token(client, temp_db):
 # ==========================================
 # #16: /api/audit cách ly theo phụ huynh (chống IDOR)
 # ==========================================
+def test_ws_accepts_bearer_header(client, temp_db):
+    """Agent gửi token qua header Authorization (không đặt trong URL → không lộ vào log)."""
+    from starlette.websockets import WebSocketDisconnect
+    a = _mk_parent_and_device(temp_db[1], "pa", "ChildA", "PC-A", "tokenA")
+    from fastapi.testclient import TestClient
+    from server.main import app
+
+    with TestClient(app).websocket_connect(
+        f"/ws/agent/{a['device_id']}", headers={"Authorization": f"Bearer {a['token']}"}
+    ) as ws:
+        assert ws.receive_json().get("type") == "hello"
+    try:
+        with TestClient(app).websocket_connect(
+            f"/ws/agent/{a['device_id']}", headers={"Authorization": "Bearer sai"}
+        ) as ws:
+            ws.receive_json()
+        raise AssertionError("server không từ chối header token sai")
+    except WebSocketDisconnect as e:
+        assert e.code == 1008
+
+
 def test_audit_isolated_to_own_child(client, temp_db):
     """Parent A không thấy audit log của Parent B (chống IDOR, spec F5)."""
     from server.services.audit_service import log_action

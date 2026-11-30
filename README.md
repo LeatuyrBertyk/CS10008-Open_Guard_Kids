@@ -1,203 +1,78 @@
 # OGK Parental Control
 
-**Công cụ đồng hành, không phải phần mềm theo dõi lén**
+**Công cụ đồng hành, không phải phần mềm theo dõi lén.** Đồ án cuối kỳ môn Mạng máy tính (CS10008).
 
-Đồ án cuối kỳ môn Mạng máy tính - CS10008.
+> ⚠️ **Phạm vi sử dụng hợp pháp:** chỉ dành cho phụ huynh/người giám hộ, cài trên máy của chính trẻ, **có thông báo cho trẻ**. Không có chế độ ẩn: nếu không hiển thị được biểu tượng khay, agent tự dừng. Xem [docs/LEGAL_USE.md](docs/LEGAL_USE.md).
 
-## Tính năng
+## Tính năng theo yêu cầu
 
-- **Giám sát siêu dữ liệu tối thiểu** (chỉ tên app, tên miền, thời lượng - KHÔNG nội dung)
-- **Chặn ứng dụng & website** theo lịch do phụ huynh đặt
-- **Giới hạn thời gian dùng máy** mỗi ngày
-- **Dashboard web** cho phụ huynh xem báo cáo
-- **Nút "Xin thêm giờ"** cho con - có phản hồi từ bố mẹ
-- **Biểu tượng khay hệ thống** luôn hiển thị (minh bạch)
-- **Allowlist khẩn cấp** - luôn cho phép gọi 111, vào web trường
-- **Audit log** - mọi thay đổi luật đều được ghi lại
+| Yêu cầu | Đã làm |
+|---|---|
+| **F1 Thời gian** | Hạn mức ngày thường/cuối tuần; giờ ngủ; lịch tuần 7×48 ô (30 phút); cảnh báo trước 10/5/1 phút; 60 giây ân hạn; chỉ đếm khi trẻ thực sự dùng máy; phát hiện lùi đồng hồ |
+| **F2 Chặn** | Ứng dụng (tên + SHA-256 của file .exe); tên miền qua DNS proxy cục bộ (266 mục phân loại thành 6 nhóm); SafeSearch; chặn DNS-over-HTTPS. `scripts/eval_f2.py`: **96%** bị chặn, **0** chặn nhầm trang giáo dục |
+| **F3 Dữ liệu** | Lược đồ sự kiện đóng 5 trường; chỉ lưu eTLD+1; báo cáo ngày, tuần, top 10; tự xóa sau 90 ngày; nút "Xóa toàn bộ dữ liệu của con tôi" (server + máy) |
+| **F4 Quản lý** | Dashboard nhiều trẻ × nhiều máy; ghép đôi bằng mã một lần; lệnh khẩn qua WebSocket < 5 giây; policy ký HMAC riêng từng máy; nhật ký cũ → mới |
+| **F5 Bảo mật** | scrypt; phiên phía server với cookie HttpOnly + CSRF; khóa tài khoản sau 5 lần sai; vai trò child-view chỉ đọc; chống IDOR; AES-256-GCM cho trường nhạy cảm; TLS 1.2+ và chốt chứng chỉ; token thiết bị 15 phút + refresh xoay vòng; bí mật lưu bằng DPAPI; không chế độ ẩn |
+| **NT1–NT6** | Khay luôn hiện; tối thiểu dữ liệu; nút "Xin thêm giờ" / "Con nghĩ bị chặn nhầm"; popup ghi lý do và người đặt luật; trẻ xem cùng báo cáo và nhật ký; số 111/113/114/115 luôn hiện |
 
-## Yêu cầu hệ thống
-
-- Windows 10/11 (x64)
-- Python 3.11+
-- Conda (Miniconda hoặc Anaconda)
-
-## Cài đặt
-
-### 1. Tạo môi trường ảo
+## Chạy nhanh (demo trên 1 máy)
 
 ```bash
-conda env create -f environment.yml
-conda activate computer_network
+conda env create -f environment.yml && conda activate computer_network
+
+python -m uvicorn server.main:app --reload     # 1. server: http://127.0.0.1:8000
+# 2. Mở trình duyệt → Đăng ký → Thêm hồ sơ trẻ → Xem chi tiết → "Tạo mã ghép đôi"
+python -m agent.enroll --code <MÃ>             # 3. ghép đôi (đọc điều kiện, gõ y)
+python -m agent.main --dev                     # 4. agent + biểu tượng khay 🛡️
 ```
 
-### 2. Cài thêm thư viện phụ
+Hoặc dùng `python -m server.db.init_db` để tạo sẵn admin và phụ huynh demo (mật khẩu sinh ngẫu nhiên, chỉ in ra một lần).
+
+Cài thật (HTTPS, chốt chứng chỉ, Windows Service, lọc DNS): xem [docs/installation.md](docs/installation.md).
+
+## Kiểm thử
 
 ```bash
-pip install pystray pillow dnslib bcrypt python-jose[cryptography] passlib pytest httpx pytest-cov
+python -m pytest -q          # server + agent: unit, e2e với uvicorn thật, F1–F5
+python scripts/eval_f2.py    # tiêu chí chặn F2
 ```
 
-### 3. Khởi tạo database
+## Tài liệu
 
-```bash
-python -m server.db.init_db
-```
+| Tệp | Nội dung |
+|---|---|
+| [docs/installation.md](docs/installation.md) | Cài đặt server, agent, service, DNS, HTTPS + `--pin` |
+| [docs/usage.md](docs/usage.md) | Hướng dẫn cho phụ huynh và cho trẻ |
+| [docs/architecture.md](docs/architecture.md) | Kiến trúc, luồng, module, ánh xạ nguyên tắc |
+| [docs/api.md](docs/api.md) | REST, WebSocket, API cục bộ |
+| [docs/security.md](docs/security.md) | Biện pháp bảo mật, chống bypass, hạn chế còn lại |
+| [docs/PRIVACY.md](docs/PRIVACY.md) | Trường dữ liệu ↔ mục đích ↔ thời hạn ↔ ai thấy |
+| [docs/CLASSIFICATION.md](docs/CLASSIFICATION.md) | Bảng phân loại nội dung (sinh tự động) |
+| [docs/LEGAL_USE.md](docs/LEGAL_USE.md) | Phạm vi sử dụng hợp pháp, cơ chế chống lạm dụng |
 
-Hoặc trên Windows:
-```bash
-scripts\init_db.bat
-```
-
-## Chạy nhanh (demo)
-
-### Bước 1: Khởi động Server
-
-Terminal 1:
-```bash
-conda activate computer_network
-python -m uvicorn server.main:app --reload
-```
-
-Hoặc:
-```bash
-scripts\run_server.bat
-```
-
-Server chạy tại: http://127.0.0.1:8000
-
-### Bước 2: Đăng nhập Dashboard
-
-Mở trình duyệt: http://127.0.0.1:8000
-
-Đăng nhập với:
-- Username: `admin`
-- Password: `admin123`
-
-### Bước 3: Đăng ký máy Agent
-
-Terminal 2:
-```bash
-conda activate computer_network
-python -m agent.enroll --code <MÃ_TỪ_DASHBOARD>
-```
-
-### Bước 4: Chạy Agent
-
-```bash
-python -m agent.main --dev
-```
-
-Hoặc:
-```bash
-scripts\run_agent_dev.bat
-```
-
-## Cài đặt dạng Windows Service (production)
-
-```bash
-# Cần chạy với quyền Administrator
-scripts\install_service.bat
-```
-
-Sau khi cài, service tên `OGKAgent` sẽ tự chạy khi bật máy.
-
-Để gỡ: `scripts\uninstall_service.bat`
-
-## Chạy test
-
-```bash
-pytest                    # Tất cả test
-pytest -v                 # Verbose
-pytest --cov=server --cov=agent  # Đo coverage
-pytest -m unit            # Chỉ test unit
-```
-
-## Cấu trúc thư mục
+## Cấu trúc
 
 ```
-CS10008-Parental_Control_Software/
-├── shared/              # Code dùng chung
-│   ├── constants.py
-│   ├── schemas.py
-│   └── allowlist.py
-├── server/              # FastAPI server
-│   ├── main.py
-│   ├── config.py
-│   ├── auth.py
-│   ├── db/
-│   ├── routers/
-│   ├── services/
-│   ├── templates/       # HTML dashboard
-│   ├── static/          # CSS, JS
-│   └── tests/
-├── agent/               # Phần mềm trên máy con
-│   ├── main.py
-│   ├── service.py       # Windows Service
-│   ├── config.py
-│   ├── client.py
-│   ├── enroll.py
-│   ├── heartbeat.py
-│   ├── events.py
-│   ├── local_cache.py
-│   ├── screentime.py
-│   ├── app_controller.py
-│   ├── dns_proxy.py
-│   ├── tray_ui.py
-│   ├── local_server.py
-│   └── tests/
-├── scripts/             # Script .bat
-├── docs/                # Tài liệu
-│   ├── architecture.md
-│   ├── api.md
-│   └── security.md
-├── environment.yml
-└── README.md (file này)
+shared/    hằng số, lược đồ, phân loại, lịch 7×48, ký policy, DPAPI, kho bí mật
+server/    FastAPI: routers/, services/, db/, templates/ + static/ (dashboard), tests/
+agent/     service, screentime, app_controller, dns_proxy, heartbeat, ws_client,
+           local_server, tray_ui, enroll, tests/
+scripts/   run_server, init_db, gen_cert, install/uninstall_service, set_dns, eval_f2
+docs/      tài liệu + testdata/ (danh sách kiểm thử F2, chỉ dùng tên miền .example)
 ```
 
-## Cấu hình nâng cao
+## Biến môi trường
 
-Qua biến môi trường:
-
-| Biến | Mặc định | Mô tả |
+| Biến | Mặc định | Ý nghĩa |
 |---|---|---|
-| `OGK_SERVER_HOST` | 127.0.0.1 | Host server |
-| `OGK_SERVER_PORT` | 8000 | Port server |
-| `OGK_JWT_SECRET` | (mặc định dev) | Secret JWT |
-| `OGK_USE_HTTPS` | false | Bật HTTPS |
-| `OGK_ADMIN_USERNAME` | admin | User admin |
-| `OGK_ADMIN_PASSWORD` | admin123 | Password admin |
-
-Ví dụ:
-```bash
-# Windows CMD
-set OGK_JWT_SECRET=my_super_secret_key
-python -m uvicorn server.main:app
-
-# PowerShell
-$env:OGK_JWT_SECRET="my_super_secret_key"
-python -m uvicorn server.main:app
-```
-
-## Nguyên tắc thiết kế (BẮT BUỘC)
-
-1. **Con phải biết phần mềm đang chạy** - luôn có biểu tượng khay
-2. **Chỉ thu thập siêu dữ liệu tối thiểu** - không lưu nội dung
-3. **Con có tiếng nói** - có nút xin thêm giờ, báo chặn nhầm
-4. **Mọi hành động phải giải thích được** - khi chặn, kèm lý do
-5. **Minh bạch hai chiều** - con xem được báo cáo + log phụ huynh
-6. **An toàn tuyệt đối** - luôn cho phép gọi khẩn cấp
-
-## Cảnh báo
-
-⚠️ **Phần mềm này chỉ dành cho mục đích giáo dục và đồ án.**
-
-- KHÔNG cài lên máy người khác khi chưa được phép
-- KHÔNG dùng để theo dõi người lớn (vi phạm pháp luật)
-- KHÔNG dùng để kiểm soát, gây áp lực lên trẻ
-- NÊN thông báo rõ ràng với trẻ về sự tồn tại của phần mềm
-
-## Tác giả
-
-Đồ án CS10008 - Mạng máy tính
+| `OGK_SERVER_HOST` / `OGK_SERVER_PORT` | 127.0.0.1 / 8000 | Địa chỉ server (`0.0.0.0` để mở cho LAN) |
+| `OGK_USE_HTTPS`, `OGK_SSL_CERT`, `OGK_SSL_KEY` | false, `certs/*.pem` | HTTPS (TLS ≥ 1.2) |
+| `OGK_JWT_SECRET`, `OGK_DATA_KEY`, `OGK_POLICY_SIGNING_KEY` | tự sinh vào `.secrets/` (DPAPI) | Khóa JWT, AES-GCM, ký policy |
+| `OGK_ADMIN_USERNAME` / `OGK_ADMIN_PASSWORD` | admin / *ngẫu nhiên* | Tài khoản admin do `init_db` tạo |
+| `OGK_DB_PATH` | `server/ogk.db` | Tệp SQLite |
+| `OGK_ENV` | development | `production` tắt `/docs` và auto-reload |
+| `OGK_AGENT_DATA_DIR` | `agent/` (dev), `C:\ProgramData\OGK` (service) | Thư mục dữ liệu agent |
+| `OGK_DNS_UPSTREAM` | DNS gốc của mạng | Upstream cho DNS proxy (`set_dns.bat` tự đặt) |
 
 ## License
 

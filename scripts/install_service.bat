@@ -1,21 +1,19 @@
 @echo off
+chcp 65001 >nul
 REM ==========================================
-REM Cài đặt OGK Agent như Windows Service
+REM Cài đặt OGK Agent như Windows Service (chạy với quyền Administrator)
 REM ==========================================
-REM Yêu cầu: chạy với quyền Administrator
+REM - Thư mục dữ liệu C:\ProgramData\OGK: ACL chỉ SYSTEM/Administrators đọc-ghi
+REM   (credentials.bin, cache, luật đã ký). Người dùng thường chỉ ĐỌC được
+REM   local_token.txt để biểu tượng khay nói chuyện với service.
+REM - Service hiện công khai trong services.msc (KHÔNG ẩn — spec F5).
+REM - Biểu tượng khay tự chạy khi đăng nhập (HKLM\...\Run). Nếu khay không
+REM   hiện được trong 3 phút, service tự dừng và báo phụ huynh.
 REM ==========================================
-REM Yêu cầu 2.2: Service chạy LocalSystem + Service Recovery Options
-REM ==========================================
-
-echo ============================================================
-echo  Cài đặt OGK Agent như Windows Service
-echo ============================================================
-echo.
 
 net session >nul 2>&1
 if errorlevel 1 (
-    echo [LỖI] Script này cần chạy với quyền Administrator
-    echo        Click phải vào file ^> Run as administrator
+    echo [LỖI] Cần chạy với quyền Administrator ^(chuột phải ^> Run as administrator^)
     pause
     exit /b 1
 )
@@ -28,47 +26,55 @@ if errorlevel 1 (
 )
 
 cd /d "%~dp0.."
+set "ROOT=%CD%"
+set "DATA=%ProgramData%\OGK"
+for /f "delims=" %%P in ('python -c "import sys,os;print(os.path.join(os.path.dirname(sys.executable),'pythonw.exe'))"') do set "PYW=%%P"
 
-echo [1/5] Dừng service nếu đang chạy...
+echo [1/7] Dừng service cũ nếu đang chạy...
 sc stop OGKAgent >nul 2>&1
 
-echo [2/5] Cài đặt service (LocalSystem)...
-python -m agent.service install
+echo [2/7] Tạo thư mục dữ liệu %DATA% ...
+if not exist "%DATA%" mkdir "%DATA%"
+REM Chuyển dữ liệu ghép đôi từ chế độ dev (nếu có)
+for %%F in (config.json credentials.bin local_cache.db) do (
+    if exist "agent\%%F" if not exist "%DATA%\%%F" copy /y "agent\%%F" "%DATA%\%%F" >nul
+)
+REM Token cục bộ cho Tray (tạo trước để đặt quyền đọc cho Users)
+if not exist "%DATA%\local_token.txt" (
+    python -c "import secrets;open(r'%DATA%\local_token.txt','w').write(secrets.token_urlsafe(32))"
+)
+
+echo [3/7] Đặt quyền truy cập (ACL)...
+icacls "%DATA%" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(RX)" >nul
+icacls "%DATA%\local_token.txt" /grant "*S-1-5-32-545:R" >nul
+if errorlevel 1 echo [CẢNH BÁO] Không đặt được ACL — kiểm tra: icacls "%DATA%"
+
+echo [4/7] Biến môi trường OGK_AGENT_DATA_DIR=%DATA% (toàn máy)...
+setx /M OGK_AGENT_DATA_DIR "%DATA%" >nul
+
+echo [5/7] Cài service OGKAgent (LocalSystem, tự khởi động, tự restart khi lỗi)...
+python -m agent.service --startup auto install
 if errorlevel 1 (
-    echo [LỖI] Cài đặt thất bại
+    echo [LỖI] Cài đặt thất bại ^(cần pywin32: pip install pywin32^)
     pause
     exit /b 1
 )
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\OGKAgent" /v Environment /t REG_MULTI_SZ /d "OGK_AGENT_DATA_DIR=%DATA%" /f >nul
+sc failure OGKAgent reset= 60 actions= restart/5000/restart/10000/restart/30000 >nul
 
-echo [3/5] Đặt service chạy với quyền LocalSystem...
-sc config OGKAgent obj= "LocalSystem" password= ""
-if errorlevel 1 (
-    echo [CẢNH BÁO] Không đặt được LocalSystem. Có thể service vẫn OK.
-)
+echo [6/7] Biểu tượng khay tự chạy khi đăng nhập (mọi người dùng)...
+reg add "HKLM\Software\Microsoft\Windows\CurrentVersion\Run" /v OGKTray /t REG_SZ /d "\"%PYW%\" \"%ROOT%\agent\main.py\" --tray" /f >nul
 
-echo [4/5] Cấu hình Service Recovery Options (tự restart khi crash)...
-REM Yêu cầu 2.2: "khởi động lại bằng Service Recovery Options của SCM"
-REM actions: restart=1, run command=2
-sc failure OGKAgent reset= 60 actions= restart/5000/restart/10000/restart/30000
-if errorlevel 1 (
-    echo [CẢNH BÁO] Không set được Service Recovery. Thử: sc failure OGKAgent ...
-)
-
-echo [5/5] Khởi động service...
+echo [7/7] Khởi động service + biểu tượng khay...
 sc start OGKAgent
-if errorlevel 1 (
-    echo [CẢNH BÁO] Service chưa start được. Thử: sc start OGKAgent
-)
+start "" "%PYW%" "%ROOT%\agent\main.py" --tray
 
 echo.
 echo ============================================================
-echo  HOÀN TẤT
-echo ============================================================
-echo  Service đã được cài. Xem trong Services (services.msc)
-echo  Tên service: OGKAgent
-echo  Quyền: LocalSystem
-echo  Recovery: Tự restart sau 5s/10s/30s nếu crash
-echo.
-echo  Để gỡ bỏ: chạy scripts\uninstall_service.bat
+echo  HOÀN TẤT. Service: OGKAgent (xem trong services.msc)
+echo  Dữ liệu: %DATA%
+echo  Nếu máy chưa ghép đôi:  python -m agent.enroll --code ^<MÃ^>
+echo  Bật lọc DNS (chặn web):  scripts\set_dns.bat on
+echo  Gỡ bỏ:                   scripts\uninstall_service.bat
 echo ============================================================
 pause

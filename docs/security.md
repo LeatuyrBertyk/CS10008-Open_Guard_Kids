@@ -1,135 +1,79 @@
-# Phân tích bảo mật
+# Phân tích bảo mật (spec F5)
 
-## Mục đích
+Phần mềm quản lý trẻ có quyền rất lớn trên máy, nên nó cũng dễ bị biến thành mã độc. Tài liệu này mô tả:
+- các biện pháp đã làm, kèm vị trí trong mã và test chứng minh;
+- những hạn chế còn lại.
 
-OGK Parental Control có đặc thù là phần mềm giám sát - vốn dễ bị lạm dụng thành malware. Tài liệu này phân tích các biện pháp bảo mật đã làm, hạn chế còn tồn tại, và cảnh báo cho người dùng.
+## 1. Danh mục cấm — tuân thủ
 
-## Tuân thủ "Danh mục cấm" (theo yêu cầu giáo viên)
+| Hành vi cấm | OGK | Bằng chứng |
+|---|---|---|
+| Đọc nội dung tin nhắn, email, tài liệu | Không làm. Chỉ có lược đồ sự kiện đóng gồm 5 trường | `shared/schemas.py::EventSchema`, [PRIVACY.md](PRIVACY.md) |
+| Ẩn tiến trình, ẩn dịch vụ, rootkit, chống gỡ | Không làm. Service hiện công khai; khay luôn hiện, **không hiện được thì agent tự dừng**; gỡ được hoàn toàn | [LEGAL_USE.md](LEGAL_USE.md), `agent/service.py::_tray_watchdog` |
+| Gửi dữ liệu tới bên thứ ba | Không làm. Chỉ gửi tới server của phụ huynh; DNS chuyển tới DNS gốc của mạng | `agent/dns_proxy.py::resolve_upstream_host` |
+| Thử trên trẻ thật hoặc máy người khác | Không làm. Có luồng đồng ý khi đăng ký và khi ghép đôi; dữ liệu thử chỉ dùng `.example` | `register.html`, `agent/enroll.py::CONSENT_TEXT` |
 
-| Hành vi cấm | OGK có làm không? |
+## 2. Xác thực và phiên
+
+| Biện pháp | Chi tiết | Mã / test |
+|---|---|---|
+| Băm mật khẩu | **scrypt** (N=2¹⁴, r=8, p=1, salt 16 byte). Mật khẩu tối thiểu 10 ký tự. Hash bcrypt cũ vẫn kiểm tra được và tự nâng cấp lên scrypt | `server/auth.py`, `test_f5_security.py::test_scrypt_hash_and_strength` |
+| Khóa tài khoản | Sai 5 lần → khóa 15 phút (mã 423). Ngoài ra có rate-limit theo IP: 5 lần đăng nhập/phút | `test_login_lockout_after_failures` |
+| Phiên web | Phiên lưu ở server (bảng `user_sessions`, chỉ lưu băm SHA-256 của token). Cookie `ogk_session` có HttpOnly, SameSite=Lax, và Secure khi chạy HTTPS; hạn 12 giờ. Đăng xuất thu hồi phiên ở server. **Không** lưu token trong localStorage | `test_session_cookie_flags_and_csrf` |
+| CSRF | Double-submit: mọi thao tác ghi bằng cookie phiên phải gửi header `X-CSRF-Token` khớp cookie `ogk_csrf` | cùng test trên, `server/static/app.js` |
+| Phân quyền | Vai trò `parent`, `admin`, `child_view` (chỉ đọc). Quyền sở hữu được kiểm tra ngay **trong truy vấn** để chống IDOR | `server/permissions.py`, `test_child_view_read_only_and_idor` |
+| Token thiết bị | Access JWT 15 phút cộng refresh token **xoay vòng** (chỉ lưu dạng băm). Gỡ máy → thu hồi ngay, agent tự dừng | `server/routers/devices.py`, `test_e2e_agent.py` |
+| WebSocket | Token gửi qua header `Authorization: Bearer`, không đặt trong URL nên không lộ vào access log. Token phải khớp `device_id`, sai thì đóng với mã 1008 | `test_ws_audit_security.py` |
+| Header bảo mật | `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, HSTS khi chạy HTTPS | `server/main.py` |
+| Rate-limit | login 5/phút, enroll 3/giờ, heartbeat 2/phút, events 30/phút, requests 10/phút, mặc định 100/phút | `server/rate_limiter.py` |
+
+## 3. Mã hóa
+
+| Dữ liệu | Cách bảo vệ |
 |---|---|
-| Đọc nội dung tin nhắn/email/tài liệu | ❌ KHÔNG - chỉ lưu metadata |
-| Ẩn tiến trình/dịch vụ (rootkit) | ❌ KHÔNG - Service hiển thị trong Services |
-| Gửi dữ liệu bên thứ ba | ❌ KHÔNG - chỉ giao tiếp với server cấu hình sẵn |
-| Thử trên trẻ thật / máy người khác | ⚠️ CẢNH BÁO trong README |
+| Đường truyền | HTTPS/WSS, TLS ≥ 1.2. `scripts/gen_cert.py` tạo chứng chỉ có SAN (localhost, tên máy, IP LAN) và in dấu vân tay SHA-256 |
+| Chống MITM trong LAN | Agent **chốt chứng chỉ** khi ghép đôi (`--pin SHA256`). Sai dấu vân tay thì từ chối kết nối, cả với HTTPS lẫn WSS. Đã kiểm tra: pin đúng kết nối được; pin sai hoặc không pin với chứng chỉ tự ký đều bị từ chối |
+| Trường nhạy cảm trong DB | **AES-256-GCM** cho tên trẻ, họ tên, tên máy, lý do, ngữ cảnh và phản hồi yêu cầu (`server/crypto_fields.py`). Test kiểm tra rằng SQL thô không thấy bản rõ |
+| Luật (policy) | Ký **HMAC-SHA256 bằng khóa riêng của từng thiết bị**. Agent từ chối luật bị sửa và báo `policy_tampered`. Cache bị sửa thì agent khóa an toàn (fail-closed) |
+| Khóa bí mật | Đọc từ biến môi trường `OGK_JWT_SECRET`, `OGK_DATA_KEY`, `OGK_POLICY_SIGNING_KEY`, hoặc tự sinh vào `.secrets/` và bọc **DPAPI** (`shared/dpapi.py`). Không có khóa viết cứng (`test_no_hardcoded_secrets`) |
+| Bí mật trên máy trẻ | `credentials.bin` bọc DPAPI. Khi cài service, thư mục `C:\ProgramData\OGK` có ACL chỉ cho SYSTEM và Administrators |
 
-## Các biện pháp bảo mật đã áp dụng
+## 4. Chống vượt rào (bypass) và chống giả mạo
 
-### 1. Mật khẩu
-- Hash bằng **bcrypt** với cost factor = 12 (~250ms/hash, chống brute-force)
-- Không bao giờ lưu plain text
-- Không log mật khẩu
+| Cách vượt | Biện pháp |
+|---|---|
+| Đổi tên file .exe | Chặn thêm theo **SHA-256** của file thực thi (`blocked_app_hashes`) |
+| Đổi DNS sang 8.8.8.8 hoặc dùng DNS-over-HTTPS | DNS proxy chặn các điểm cuối DoH đã biết và trả NXDOMAIN cho canary `use-application-dns.net` (Firefox tự tắt DoH). *Đổi DNS thủ công thì vẫn vượt được*, xem H1 |
+| Lùi đồng hồ | Phát hiện thời gian chạy ngược, gửi cảnh báo `clock_tamper`, và không cộng trả phút đã dùng |
+| Xóa hoặc sửa dữ liệu cục bộ | Thư mục dữ liệu chỉ admin ghi được (ACL). Luật trong cache được kiểm chữ ký; sai thì fail-closed và gửi cảnh báo `policy_tampered`. Mất cache thì agent tải lại luật đã ký từ server |
+| Cắt mạng để thoát luật | Agent vẫn áp dụng luật đã ký gần nhất. Offline quá 7 ngày thì khóa an toàn (`offline_fail_closed`), vẫn cho gọi khẩn cấp |
+| Diệt tiến trình agent | Service Recovery tự khởi động lại sau 5, 10 và 30 giây (`sc failure`). Đây là cơ chế công khai của Windows, không phải chống gỡ |
 
-### 2. JWT Token
-- Ký bằng **HS256**
-- Hết hạn sau 24 giờ
-- Secret key lưu trong env var (không commit vào git)
-- Cảnh báo rõ ràng nếu dùng secret mặc định
+## 5. An toàn cho trẻ (NT6)
 
-### 3. Device Token
-- Sinh ngẫu nhiên 32 bytes (`secrets.token_urlsafe`)
-- Hash bằng bcrypt trước khi lưu DB
-- So sánh qua bcrypt (chậm nhưng an toàn)
+- Số khẩn cấp **111** (bảo vệ trẻ em), **113**, **114**, **115** luôn hiện trên màn hình khóa.
+- Allowlist miễn chặn: trang chính phủ và giáo dục, Windows Update. Agent không bao giờ diệt tiến trình hệ thống hay tiến trình của chính nó.
+- Không diệt tiến trình chạy dưới tài khoản SYSTEM hay dịch vụ; chỉ diệt tiến trình của người dùng.
 
-### 4. HTTPS
-- Có sẵn hỗ trợ HTTPS với self-signed cert
-- Script `gen_cert.bat` để tạo cert
-- ⚠️ Trong production, nên dùng Let's Encrypt
+## 6. Hạn chế còn tồn tại
 
-### 5. Audit Log
-- Mọi hành động của phụ huynh (đổi luật, phản hồi yêu cầu) đều ghi log
-- Bao gồm: ai, làm gì, lúc nào, từ IP nào
-- Trẻ có thể xem log này (nguyên tắc NT5)
+| # | Hạn chế | Hướng cải tiến |
+|---|---|---|
+| H1 | Trẻ có quyền admin trên máy thì đổi được DNS hoặc gỡ service | Cho trẻ dùng tài khoản **Standard** (khuyến nghị trong `installation.md`). Có thể thêm luật Windows Firewall chặn cổng 53 ra ngoài, trừ 127.0.0.1 |
+| H2 | Chặn web ở mức tên miền; VPN hoặc proxy vượt được | Thêm danh sách VPN/proxy vào nhóm chặn |
+| H3 | Chưa có 2FA cho phụ huynh | Thêm TOTP |
+| H4 | SQLite không mã hóa toàn bộ file, chỉ mã hóa các trường nhạy cảm | SQLCipher |
+| H5 | Chứng chỉ tự ký phải chốt bằng tay khi ghép đôi | Dùng CA nội bộ (`server_ca_file`) hoặc Let's Encrypt khi có tên miền |
+| H6 | DPAPI phạm vi máy: tiến trình khác chạy với quyền admin trên cùng máy giải mã được | Đây là giới hạn đã biết; ACL thư mục giảm rủi ro khi trẻ dùng tài khoản Standard |
 
-### 6. Allowlist nghiêm ngặt
-- Domain: luôn cho phép 111.vn, .gov.vn, .edu.vn, Windows Update
-- Process: không bao giờ chặn system, defender, settings
-- → Trẻ luôn gọi được cứu hỏa, vào web trường
+## 7. Cấu hình khuyến nghị khi triển khai
 
-## Hạn chế còn tồn tại
-
-### H1. Device Token lookup chưa tối ưu
-- Hiện tại phải duyệt qua tất cả device để so sánh bcrypt
-- Database lớn sẽ chậm
-- **Cải tiến**: dùng HMAC thay vì bcrypt, hoặc index theo prefix
-
-### H2. ✅ Rate limiting - ĐÃ TRIỂN KHAI
-- ✅ Tích hợp `slowapi` (v0.1.9) vào FastAPI app
-- ✅ Login: tối đa 5 lần/phút (chống brute-force)
-- ✅ Heartbeat: tối đa 2 lần/phút
-- ✅ Enroll: tối đa 3 lần/giờ
-- ✅ Events: tối đa 30 lần/phút
-- ✅ Requests: tối đa 10 lần/phút
-- ✅ Mặc định: 100 lần/phút cho mọi endpoint
-- ✅ Trả HTTP 429 + `Retry-After: 60` khi vượt giới hạn
-
-### H3. ✅ HTTPS/TLS - ĐÃ TRIỂN KHAI
-- ✅ Tự tạo chứng chỉ self-signed qua `scripts/gen_cert.bat` (openssl)
-- ✅ Bật HTTPS bằng `OGK_USE_HTTPS=true`
-- ✅ Bắt buộc TLS 1.2+ qua `ssl_minimum_version=ssl.TLSVersion.TLSv1_2`
-- ✅ Hạn chế cipher yếu
-
-### H4. ✅ Phân trang - ĐÃ TRIỂN KHAI
-- ✅ Tất cả endpoint list có `page` + `page_size` (1-100)
-- ✅ Trả về `PageResponse[T]` với `items` + `page_info` (page, page_size, total, total_pages, has_next, has_prev)
-
-### H3. Không có 2FA
-- Chỉ cần username + password
-- **Cải tiến**: thêm TOTP 2FA cho user admin
-
-### H4. Không mã hóa database
-- SQLite lưu plain text trên disk
-- Nếu attacker có file DB → đọc được hết
-- **Cải tiến**: dùng SQLCipher
-
-### H5. DNS proxy có thể bị bypass
-- Con có thể đổi DNS thủ công sang 8.8.8.8
-- **Khắc phục**: dùng Windows Firewall chặn outgoing port 53 (cần quyền SYSTEM)
-- Hiện tại: chỉ chặn được khi máy dùng DNS mặc định
-
-### H6. App Controller có thể bị bypass
-- Con có thể đổi tên process (vd `chrome.exe` → `myapp.exe`)
-- **Khắc phục**: thêm check thêm parent process, command line, hash
-
-### H7. Không có kill switch
-- Nếu server down → Agent vẫn chặn theo policy local cũ
-- Phụ huynh không tắt được từ xa
-- **Cải tiến**: thêm endpoint "emergency unlock"
-
-## Cảnh báo cho người dùng
-
-⚠️ **Phần mềm này chỉ dành cho mục đích giáo dục**
-
-- KHÔNG cài lên máy người khác khi chưa được phép
-- KHÔNG dùng để theo dõi người lớn - vi phạm pháp luật
-- KHÔNG dùng làm công cụ kiểm soát bạo lực
-- NÊN thông báo rõ cho trẻ biết phần mềm đang chạy
-- NÊN thường xuyên xem log kiểm toán
-
-## Cấu hình Production (khuyến nghị)
-
-```bash
-# Đổi secret mạnh
-export OGK_JWT_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')"
-
-# Dùng HTTPS thật (Let's Encrypt)
-export OGK_USE_HTTPS=true
-export OGK_SSL_CERT=/path/to/cert.pem
-export OGK_SSL_KEY=/path/to/key.pem
-
-# Chạy ở chế độ production
-export OGK_ENV=production
+```powershell
+$env:OGK_ENV = "production"
+$env:OGK_USE_HTTPS = "true"
+$env:OGK_SERVER_HOST = "0.0.0.0"     # để máy trẻ trong LAN kết nối
+python scripts\gen_cert.py           # in SHA-256 để dùng với --pin
+python -m server.main
 ```
 
-## Đánh giá tổng thể
-
-| Tiêu chí | Đánh giá |
-|---|---|
-| Mã hóa truyền thông | ✅ Có (HTTPS) |
-| Xác thực | ✅ JWT + bcrypt |
-| Phân quyền | ⚠️ Cơ bản (chỉ parent/admin) |
-| Audit | ✅ Có đầy đủ |
-| Minh bạch | ✅ Tốt (theo yêu cầu) |
-| Chống bypass | ⚠️ Còn yếu (DNS, app) |
-| Kill switch | ❌ Chưa có |
-| 2FA | ❌ Chưa có |
+Khóa bí mật tự sinh vào `.secrets/` (bọc DPAPI) nếu không có biến môi trường. **Không** commit `.secrets/`, `certs/` hay `*.db` (đã có trong `.gitignore`).

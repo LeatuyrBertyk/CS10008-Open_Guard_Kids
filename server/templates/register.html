@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Đăng ký phụ huynh - OGK{% endblock %}
+
+{% block content %}
+<div class="login-container">
+    <div class="login-card">
+        <h1>Đăng ký tài khoản phụ huynh</h1>
+        <p class="subtitle">Chỉ dành cho phụ huynh / người giám hộ hợp pháp của trẻ.</p>
+        <div id="error-msg" class="error-msg" style="display:none;" role="alert"></div>
+        <form id="reg-form">
+            <div class="form-group">
+                <label for="username">Tên đăng nhập (3–64 ký tự: chữ, số, . _)</label>
+                <input id="username" required autocomplete="username">
+            </div>
+            <div class="form-group">
+                <label for="full_name">Họ tên (tùy chọn — được mã hóa khi lưu)</label>
+                <input id="full_name" autocomplete="name">
+            </div>
+            <div class="form-group">
+                <label for="password">Mật khẩu (≥ 10 ký tự)</label>
+                <input id="password" type="password" required autocomplete="new-password">
+            </div>
+            <div class="form-group">
+                <label for="password2">Nhập lại mật khẩu</label>
+                <input id="password2" type="password" required autocomplete="new-password">
+            </div>
+            <div class="form-group">
+                <label><input type="checkbox" id="agree" required>
+                    Tôi là phụ huynh/người giám hộ, chỉ cài phần mềm trên máy của con mình và sẽ cho
+                    con biết phần mềm đang chạy (biểu tượng luôn hiện ở khay hệ thống).</label>
+            </div>
+            <button class="btn-primary" type="submit">Đăng ký</button>
+        </form>
+        <div class="login-hint"><p>Đã có tài khoản? <a href="/login">Đăng nhập</a></p></div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.getElementById("reg-form").addEventListener("submit", async e => {
+    e.preventDefault();
+    const box = document.getElementById("error-msg");
+    box.style.display = "none";
+    const pw = document.getElementById("password").value;
+    if (pw !== document.getElementById("password2").value) {
+        box.textContent = "Hai mật khẩu không khớp"; box.style.display = "block"; return;
+    }
+    try {
+        await OGK.json("/api/auth/register", { method: "POST", body: {
+            username: document.getElementById("username").value.trim(),
+            full_name: document.getElementById("full_name").value.trim(),
+            password: pw } });
+        const body = new URLSearchParams({ username: document.getElementById("username").value.trim(), password: pw });
+        const r = await fetch("/api/auth/login", { method: "POST", body, credentials: "same-origin" });
+        location.href = r.ok ? "/dashboard" : "/login";
+    } catch (err) {
+        box.textContent = err.message; box.style.display = "block";
+    }
+});
+</script>
+{% endblock %}

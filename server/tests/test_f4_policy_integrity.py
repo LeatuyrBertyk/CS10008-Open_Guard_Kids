@@ -36,9 +36,6 @@ def _setup(engine):
         device = Device(
             child_id=child.id,
             hostname="KID",
-            token_hash=bcrypt.hashpw(
-                b"devtok", bcrypt.gensalt(rounds=BCRYPT_ROUNDS)
-            ).decode("utf-8"),
         )
         db.add(device)
         db.commit()

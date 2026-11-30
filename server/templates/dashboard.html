@@ -1,103 +1,77 @@
 {% extends "base.html" %}
-{% block title %}Dashboard - OGK{% endblock %}
+{% block title %}Trang chủ - OGK{% endblock %}
 
 {% block content %}
 <div class="dashboard">
-    <h1>📊 Tổng quan các thiết bị</h1>
+    <h1>Xin chào, {{ current_user.username }}</h1>
+    <p class="subtitle">Mỗi trẻ có thể có nhiều máy. Bấm vào một trẻ để xem báo cáo, đặt luật, ghép thêm máy.</p>
 
-    <div id="loading" class="loading">Đang tải dữ liệu...</div>
-
-    <div id="devices-list" class="device-grid" style="display:none;">
-        <!-- Cards thiết bị sẽ được render bằng JS -->
+    <div class="card">
+        <h3>Thêm hồ sơ trẻ</h3>
+        <form id="add-child" class="inline-form">
+            <label>Tên gọi<br><input id="child-name" required maxlength="64" placeholder="vd: Bé An"></label>
+            <label>Năm sinh<br><input id="child-year" type="number" min="1990" max="2100" placeholder="2017"></label>
+            <button class="btn-primary" type="submit">Thêm</button>
+        </form>
+        <p class="muted">Năm sinh dùng để chọn luật mặc định theo tuổi (6–11 tuổi: chặn mạng xã hội và nội dung không phù hợp).</p>
     </div>
 
-    <div id="empty-state" class="empty-state" style="display:none;">
-        <p>Chưa có thiết bị nào được đăng ký.</p>
-        <p>Mở trang hồ sơ con (child detail) và bấm "Tạo mã mới" để ghép máy (mã 8 ký tự, hạn 10 phút).</p>
-    </div>
+    <div id="children" class="device-grid"><p class="loading">Đang tải...</p></div>
 </div>
 {% endblock %}
 
 {% block scripts %}
 <script>
-// Tự động redirect nếu chưa có token
-const token = localStorage.getItem("ogk_token");
-if (!token) window.location.href = "/login";
+const esc = OGK.escapeHtml;
 
-async function loadDashboard() {
+function deviceLine(d) {
+    const st = d.is_online ? '<span class="status-badge badge-online">trực tuyến</span>'
+                           : '<span class="status-badge badge-offline">ngoại tuyến</span>';
+    const lock = d.is_locked ? ' <span class="status-badge badge-rejected">đang khóa</span>' : "";
+    return `<li>💻 <b>${esc(d.hostname)}</b> ${st}${lock}<br>
+        <span class="muted">Hôm nay: ${OGK.minutes(d.usage_today)} · lần cuối: ${OGK.formatDate(d.last_seen)}</span></li>`;
+}
+
+async function load() {
+    const box = document.getElementById("children");
     try {
-        const resp = await fetch("/api/reports/dashboard", {
-            headers: {"Authorization": "Bearer " + token},
-        });
-        if (resp.status === 401) {
-            localStorage.removeItem("ogk_token");
-            window.location.href = "/login";
+        const kids = await OGK.json("/api/reports/dashboard");
+        if (!kids.length) {
+            box.innerHTML = `<div class="empty-state"><p>Chưa có hồ sơ trẻ nào. Thêm hồ sơ ở trên, rồi tạo mã ghép đôi cho máy của trẻ.</p></div>`;
             return;
         }
-        const data = await resp.json();
-        document.getElementById("loading").style.display = "none";
-
-        if (!data || data.length === 0) {
-            document.getElementById("empty-state").style.display = "block";
-            return;
-        }
-
-        const list = document.getElementById("devices-list");
-        list.style.display = "grid";
-        list.innerHTML = data.map(d => `
-            <div class="device-card ${d.is_online ? 'online' : 'offline'}">
+        box.innerHTML = kids.map(k => `
+            <div class="device-card">
                 <div class="device-header">
-                    <h3>👶 ${escapeHtml(d.child_name)}</h3>
-                    <span class="status-badge ${d.is_online ? 'badge-online' : 'badge-offline'}">
-                        ${d.is_online ? '🟢 Online' : '⚪ Offline'}
-                    </span>
+                    <h3>${esc(k.child_name)}</h3>
+                    <span class="muted">${k.birth_year ? (new Date().getFullYear() - k.birth_year) + " tuổi" : ""}</span>
                 </div>
                 <div class="device-body">
-                    <p><strong>🖥️ Máy:</strong> ${escapeHtml(d.device_hostname || 'Chưa đăng ký')}</p>
-                    <p><strong>⏱️ Hôm nay:</strong> ${d.usage_today} phút</p>
-                    <p><strong>🕐 Lần cuối:</strong> ${d.last_seen ? new Date(d.last_seen).toLocaleString('vi-VN') : 'Chưa rõ'}</p>
+                    <p><b>${OGK.minutes(k.usage_today)}</b> hôm nay trên ${k.device_count} máy</p>
+                    <ul style="list-style:none; margin:8px 0">${k.devices.map(deviceLine).join("") || '<li class="muted">Chưa ghép máy nào</li>'}</ul>
                 </div>
                 <div class="device-actions">
-                    ${d.device_id ? `
-                        <a href="/child/${d.child_id}" class="btn-secondary">📊 Chi tiết</a>
-                        <a href="/child/${d.child_id}/policy" class="btn-secondary">⚙️ Luật</a>
-                    ` : ''}
+                    <a class="btn-primary" href="/child/${k.child_id}">Xem chi tiết</a>
                 </div>
-            </div>
-        `).join("");
-    } catch (err) {
-        document.getElementById("loading").textContent = "Lỗi: " + err.message;
+            </div>`).join("");
+    } catch (e) {
+        box.innerHTML = `<p class="error-msg" style="display:block">${esc(e.message)}</p>`;
     }
 }
 
-function escapeHtml(s) {
-    if (s == null) return "";
-    return String(s).replace(/[&<>"']/g, c => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    }[c]));
-}
-
-document.getElementById("logout-btn").addEventListener("click", (e) => {
+document.getElementById("add-child").addEventListener("submit", async e => {
     e.preventDefault();
-    localStorage.removeItem("ogk_token");
-    window.location.href = "/login";
+    try {
+        const y = document.getElementById("child-year").value;
+        await OGK.json("/api/children", { method: "POST", body: {
+            name: document.getElementById("child-name").value.trim(), birth_year: y ? Number(y) : null } });
+        e.target.reset();
+        OGK.toast("Đã thêm hồ sơ trẻ");
+        load();
+    } catch (err) { OGK.toast(err.message, "err"); }
 });
 
-// Set tên user lên nav
-(async () => {
-    try {
-        const resp = await fetch("/api/auth/me", {
-            headers: {"Authorization": "Bearer " + token},
-        });
-        if (resp.ok) {
-            const u = await resp.json();
-            document.querySelector(".nav-user span").textContent = "👤 " + u.username;
-        }
-    } catch (e) {}
-})();
-
-loadDashboard();
-// Auto refresh mỗi 30s
-setInterval(loadDashboard, 30000);
+load();
+setInterval(load, 30000);
 </script>
 {% endblock %}

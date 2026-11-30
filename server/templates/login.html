@@ -7,7 +7,7 @@
         <h1>🛡️ OGK Parental Control</h1>
         <p class="subtitle">Công cụ đồng hành, không phải phần mềm theo dõi lén</p>
 
-        <div id="error-msg" class="error-msg" style="display:none;"></div>
+        <div id="error-msg" class="error-msg" style="display:none;" role="alert"></div>
 
         <form id="login-form">
             <div class="form-group">
@@ -22,7 +22,8 @@
         </form>
 
         <div class="login-hint">
-            <p><strong>Tài khoản demo:</strong> admin / admin123</p>
+            <p>Chưa có tài khoản phụ huynh? <a href="/register">Đăng ký</a></p>
+            <p class="muted">Nhập sai 5 lần liên tiếp, tài khoản tạm khóa 15 phút.</p>
         </div>
     </div>
 </div>
@@ -32,28 +33,23 @@
 <script>
 document.getElementById("login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const formData = new URLSearchParams();
-    formData.append("username", document.getElementById("username").value);
-    formData.append("password", document.getElementById("password").value);
-
+    const box = document.getElementById("error-msg");
+    const body = new URLSearchParams();
+    body.append("username", document.getElementById("username").value);
+    body.append("password", document.getElementById("password").value);
     try {
-        const resp = await fetch("/api/auth/login", {
-            method: "POST",
-            body: formData,
-            headers: {"Content-Type": "application/x-www-form-urlencoded"},
-        });
+        const resp = await fetch("/api/auth/login", { method: "POST", body, credentials: "same-origin" });
+        const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
-            const err = await resp.json();
-            document.getElementById("error-msg").textContent = err.detail || "Đăng nhập thất bại";
-            document.getElementById("error-msg").style.display = "block";
+            box.textContent = data.detail || "Đăng nhập thất bại";
+            box.style.display = "block";
             return;
         }
-        const data = await resp.json();
-        localStorage.setItem("ogk_token", data.access_token);
-        window.location.href = "/dashboard";
+        // Phiên nằm trong cookie HttpOnly do server đặt — không lưu token ở trình duyệt
+        location.href = data.role === "child_view" ? "/me" : "/dashboard";
     } catch (err) {
-        document.getElementById("error-msg").textContent = "Lỗi kết nối: " + err.message;
-        document.getElementById("error-msg").style.display = "block";
+        box.textContent = "Lỗi kết nối: " + err.message;
+        box.style.display = "block";
     }
 });
 </script>

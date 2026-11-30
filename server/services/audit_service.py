@@ -41,52 +41,38 @@ def get_recent_logs(db: Session, limit: int = 100) -> list[AuditLog]:
     )
 
 
+def _targets_for_children(db: Session, child_ids: list) -> list:
+    """Các target audit liên quan tới danh sách trẻ: child:N, device:N, policy:N."""
+    if not child_ids:
+        return []
+    device_ids = [d.id for d in db.query(Device.id).filter(Device.child_id.in_(child_ids)).all()]
+    policy_ids = [p.id for p in db.query(Policy.id).filter(Policy.device_id.in_(device_ids or [-1])).all()]
+    return ([f"child:{c}" for c in child_ids] + [f"device:{d}" for d in device_ids]
+            + [f"policy:{p}" for p in policy_ids])
+
+
+def _paginate(query, page: int, page_size: int):
+    total = query.count()
+    logs = (query.order_by(AuditLog.timestamp.desc(), AuditLog.id.desc())
+            .offset((page - 1) * page_size).limit(page_size).all())
+    return logs, total
+
+
 def get_logs_for_child(
     db: Session,
     child_id: int,
     page: int = 1,
     page_size: int = 50,
 ) -> tuple[list[AuditLog], int]:
-    """Lấy audit log liên quan tới 1 trẻ (NT5: con xem được nhật ký thay đổi luật).
+    """Nhật ký liên quan tới 1 trẻ (NT5: trẻ xem được nhật ký thay đổi luật).
 
-    Liên quan = action ảnh hưởng tới device của trẻ hoặc policy của device đó.
-    Trong DB:
-    - target = 'device:N' khi action liên quan device N
-    - target = 'policy:N' khi action liên quan policy N
-
-    Returns:
-        (list_logs, total_count)
+    Gồm mọi dòng có target child:N / device:N / policy:N của trẻ: đổi
+    luật (kèm giá trị cũ-mới), khóa/mở khóa, cộng giờ, cảnh báo agent...
     """
-    # Lấy tất cả device_id của trẻ
-    device_ids = [
-        d.id for d in db.query(Device.id).filter(Device.child_id == child_id).all()
-    ]
-    if not device_ids:
+    targets = _targets_for_children(db, [child_id])
+    if not targets:
         return [], 0
-
-    # Lấy policy_id tương ứng
-    policy_ids = [
-        p.id for p in db.query(Policy.id).filter(Policy.device_id.in_(device_ids)).all()
-    ]
-
-    # Build filter: target = 'device:X' hoặc 'policy:Y'
-    target_filters = [AuditLog.target == f"device:{did}" for did in device_ids]
-    target_filters += [AuditLog.target == f"policy:{pid}" for pid in policy_ids]
-
-    if not target_filters:
-        return [], 0
-
-    query = db.query(AuditLog).filter(or_(*target_filters))
-    total = query.count()
-    offset = (page - 1) * page_size
-    logs = (
-        query
-        .order_by(AuditLog.timestamp.desc())
-        .offset(offset)
-        .limit(page_size)
-        .all()
-    )
-    return logs, total
+    return _paginate(db.query(AuditLog).filter(AuditLog.target.in_(targets)), page, page_size)
 
 
 def get_logs_for_parent(
@@ -95,55 +81,23 @@ def get_logs_for_parent(
     page: int = 1,
     page_size: int = 50,
 ) -> tuple[list[AuditLog], int]:
-    """Lấy audit log thuộc về PHỤ HUYNH này (audit #16, chống IDOR spec F5).
+    """Nhật ký của PHỤ HUYNH (audit #16, chống IDOR spec F5).
 
-    Phụ huynh (role='parent') chỉ thấy log liên quan tới thiết bị / chính sách
-    của RIÊNG mình (device:child_id của họ). Admin thấy tất cả (bypass).
-
-    Cách làm: lấy device_ids của children phụ huynh → policy_ids → filter
-    AuditLog.target theo 'device:X'/'policy:Y' (giống get_logs_for_child).
+    - admin: mọi dòng
+    - parent: dòng liên quan tới trẻ/thiết bị/luật của mình + hành động
+      của chính mình (đăng nhập, đăng xuất...)
+    - child_view: như get_logs_for_child
     """
-    # Admin: thấy mọi log
     if parent.role == "admin":
-        total = db.query(AuditLog).count()
-        logs = (
-            db.query(AuditLog)
-            .order_by(AuditLog.timestamp.desc())
-            .offset((page - 1) * page_size)
-            .limit(page_size)
-            .all()
-        )
-        return logs, total
+        return _paginate(db.query(AuditLog), page, page_size)
+    if parent.role == "child_view":
+        if not parent.child_id:
+            return [], 0
+        return get_logs_for_child(db, parent.child_id, page, page_size)
 
-    # Parent: chỉ log của devices/policies thuộc children của mình
     child_ids = [c.id for c in db.query(Child.id).filter(Child.parent_id == parent.id).all()]
-    if not child_ids:
-        return [], 0
-
-    device_ids = [
-        d.id
-        for d in db.query(Device.id).filter(Device.child_id.in_(child_ids)).all()
-    ]
-    if not device_ids:
-        # Chưa có device → không có log nào (target device/policy)
-        return [], 0
-
-    policy_ids = [
-        p.id for p in db.query(Policy.id).filter(Policy.device_id.in_(device_ids)).all()
-    ]
-
-    target_filters = [AuditLog.target == f"device:{did}" for did in device_ids]
-    target_filters += [AuditLog.target == f"policy:{pid}" for pid in policy_ids]
-    if not target_filters:
-        return [], 0
-
-    query = db.query(AuditLog).filter(or_(*target_filters))
-    total = query.count()
-    logs = (
-        query
-        .order_by(AuditLog.timestamp.desc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-        .all()
-    )
-    return logs, total
+    targets = _targets_for_children(db, child_ids)
+    cond = AuditLog.user_id == parent.id
+    if targets:
+        cond = or_(cond, AuditLog.target.in_(targets))
+    return _paginate(db.query(AuditLog).filter(cond), page, page_size)

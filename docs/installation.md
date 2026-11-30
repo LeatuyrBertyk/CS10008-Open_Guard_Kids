@@ -1,256 +1,141 @@
-# Hướng dẫn cài đặt chi tiết
+# Hướng dẫn cài đặt
 
-> Mục đích: Cài đặt OGK Parental Control từ đầu trên máy Windows 10/11.
+> Đọc trước [LEGAL_USE.md](LEGAL_USE.md). Chỉ cài trên máy của trẻ do bạn giám hộ, và **cho trẻ biết** trước khi cài.
 
 ## 1. Chuẩn bị
 
-### Yêu cầu phần cứng
-- **Server (máy phụ huynh):** máy tính Windows/Mac/Linux, 4GB RAM, 1GB ổ cứng trống
-- **Agent (máy của con):** Windows 10/11, 2GB RAM trống, 100MB ổ cứng
-- **Mạng:** cùng LAN (hoặc mở port trên router cho truy cập từ xa)
+| Máy | Yêu cầu |
+|---|---|
+| Server (máy phụ huynh) | Windows, macOS hoặc Linux; Python 3.11+ |
+| Agent (máy của trẻ) | Windows 10/11; Python 3.11+ (Miniconda); quyền Administrator để cài service và đổi DNS |
+| Mạng | Cùng LAN (mở cổng 8000 trên tường lửa của máy server) |
 
-### Yêu cầu phần mềm
-- **Python 3.11+** (tải từ [python.org](https://www.python.org/downloads/))
-- **Conda** (Miniconda hoặc Anaconda - [miniconda](https://docs.conda.io/en/latest/miniconda.html))
-- **Git** (tùy chọn, để clone repo)
+Khuyến nghị: cho trẻ dùng tài khoản Windows loại **Standard** (không phải Administrator). Nếu trẻ có quyền admin thì có thể gỡ service hoặc đổi DNS.
 
-## 2. Cài đặt môi trường
-
-### 2.1 Tạo Conda environment
+## 2. Môi trường Python (cả hai máy)
 
 ```bash
 conda env create -f environment.yml
 conda activate computer_network
+python -c "import fastapi, sqlalchemy, jose, cryptography, dnslib, psutil, pystray, PIL, websockets; print('OK')"
 ```
 
-Lệnh này tạo env tên `computer_network` và cài tất cả thư viện cần thiết.
+Muốn chạy agent dạng service thì cần thêm `pip install pywin32` (đã có trong `environment.yml`).
 
-Nếu lỗi mạng, thử cài thủ công:
+## 3. Server
+
+### 3.1 Khởi tạo database (lần đầu)
 
 ```bash
-conda create -n computer_network python=3.11 -y
-conda activate computer_network
-pip install fastapi uvicorn[standard] sqlalchemy pydantic requests \
-    python-jose[cryptography] bcrypt dnslib psutil pystray pillow \
-    pytest httpx jinja2 python-multipart pywin32
+python -m server.db.init_db            # tạo bảng + admin + phụ huynh demo
+python -m server.db.init_db --no-demo  # không tạo dữ liệu demo
 ```
 
-### 2.2 Kiểm tra cài đặt
+- Mật khẩu `admin` lấy từ `OGK_ADMIN_PASSWORD`. Nếu không đặt, script **sinh ngẫu nhiên và in ra một lần duy nhất**.
+- Mật khẩu phụ huynh demo `phuhuynh` lấy từ `OGK_DEMO_PASSWORD`, hoặc cũng được sinh ngẫu nhiên.
+- Không có mật khẩu viết cứng.
+- Nếu `server/ogk.db` có lược đồ cũ không tương thích, server sẽ tự **sao lưu** nó thành `ogk.legacy-<thời gian>.db` rồi tạo DB mới khi khởi động. Khi đó cần đăng ký và ghép đôi lại.
+- Đặt `OGK_DB_PATH` nếu muốn dùng file DB ở chỗ khác.
+
+### 3.2 Chứng chỉ HTTPS (khuyến nghị)
 
 ```bash
-python -c "import fastapi, sqlalchemy, bcrypt, jose, dnslib, psutil, pystray, PIL; print('All OK')"
+python scripts\gen_cert.py --host 192.168.1.10     # hoặc scripts\gen_cert.bat
 ```
 
-Nếu in ra `All OK` là thành công.
+Lệnh tạo `certs/cert.pem` và `certs/key.pem`, với SAN gồm localhost, tên máy, IP LAN và các `--host`. Nó cũng **in dấu vân tay SHA-256**; hãy ghi lại để dùng ở bước 4.
 
-## 3. Khởi tạo Server
+### 3.3 Chạy server
 
-### 3.1 Khởi tạo database
+```powershell
+# Dev, chỉ máy này truy cập được:
+python -m uvicorn server.main:app --reload            # hoặc scripts\run_server.bat
+
+# Trong LAN, có HTTPS:
+$env:OGK_USE_HTTPS = "true"; $env:OGK_SERVER_HOST = "0.0.0.0"
+python -m server.main
+```
+
+Bí mật (khóa JWT, khóa mã hóa AES-GCM, khóa ký policy) lấy từ biến môi trường `OGK_JWT_SECRET`, `OGK_DATA_KEY`, `OGK_POLICY_SIGNING_KEY`. Nếu không có, server tự sinh vào thư mục `.secrets/` và bọc DPAPI. Cũng có thể đặt các biến này trong tệp `.env` ở thư mục gốc.
+
+### 3.4 Lần đầu dùng dashboard
+
+1. Mở `https://<server>:8000`, chọn **Đăng ký**, tích xác nhận là phụ huynh hoặc người giám hộ.
+2. Ở **Trang chủ**, thêm hồ sơ trẻ (tên gọi, năm sinh). Luật mặc định được chọn theo tuổi (xem [CLASSIFICATION.md](CLASSIFICATION.md)).
+3. Mở trang của trẻ, bấm **"+ Tạo mã ghép đôi máy mới"** để lấy mã 8 ký tự (dùng 1 lần, hạn 10 phút).
+4. (Tùy chọn) Tạo **tài khoản xem cho con** để trẻ đăng nhập web và xem báo cáo của mình.
+
+## 4. Agent (máy của trẻ)
+
+### 4.1 Ghép đôi
 
 ```bash
-python -m server.db.init_db
+python -m agent.enroll --code <MÃ> --server https://192.168.1.10:8000 --pin <SHA256>
 ```
 
-Hoặc trên Windows:
-```bash
-scripts\init_db.bat
-```
+- Lệnh in ra những gì phần mềm sẽ làm và không làm, rồi yêu cầu gõ `y` để xác nhận.
+- `--pin` chốt chứng chỉ server: nếu có kẻ giả mạo server trong LAN, agent từ chối kết nối. Khi chạy server HTTP trên cùng máy thì bỏ `--pin`.
+- Token được lưu trong `credentials.bin` (DPAPI), không nằm trong `config.json`.
 
-Kết quả:
-```
-[1/3] Tạo bảng...      OK
-[2/3] Tạo user admin... OK - user: admin / admin123
-[3/3] Tạo dữ liệu mẫu... OK - child: Nguyễn Văn An (demo)
-                                 OK - device: LAPTOP-DEMO
-                                 OK - enroll code demo: K7M2PX9Q (hạn 10 phút)
-                                 OK - device token demo: demo-device-token-12345
-```
-
-### 3.2 (Tùy chọn) Tạo chứng chỉ HTTPS
-
-Nếu muốn dùng HTTPS (khuyến nghị cho production):
+### 4.2a Chạy thử (dev): lõi và khay trong một tiến trình
 
 ```bash
-# Cần OpenSSL (có sẵn trong Git Bash)
-scripts\gen_cert.bat
+python -m agent.main --dev        # hoặc scripts\run_agent_dev.bat
 ```
 
-Tạo ra `certs/cert.pem` và `certs/key.pem`. Set env:
-```bash
-set OGK_USE_HTTPS=true
-set OGK_SSL_CERT=certs\cert.pem
-set OGK_SSL_KEY=certs\key.pem
-```
+Dữ liệu được lưu trong thư mục `agent\`. Nếu biểu tượng khay không hiện được, tiến trình thoát với mã 2.
 
-### 3.3 Khởi động Server
+### 4.2b Cài đặt thật: Windows Service
+
+Chạy với quyền Administrator: **ghép đôi trước** (bước 4.1, dữ liệu sẽ được chuyển sang) rồi chạy:
 
 ```bash
-python -m uvicorn server.main:app --host 0.0.0.0 --port 8000 --reload
-```
-
-Hoặc:
-```bash
-scripts\run_server.bat
-```
-
-Server chạy tại: **http://127.0.0.1:8000**
-
-### 3.4 Truy cập lần đầu
-
-1. Mở trình duyệt → http://127.0.0.1:8000
-2. Đăng nhập:
-   - Username: `admin`
-   - Password: `admin123`
-3. Đổi mật khẩu ngay (TODO: chức năng đổi mật khẩu trong Settings - sẽ có trong version sau)
-
-## 4. Cài đặt Agent
-
-### 4.1 Chuẩn bị mã enroll (spec §2.3)
-
-1. Mở Dashboard http://127.0.0.1:8000/dashboard
-2. Mở trang hồ sơ con → bấm **"Tạo mã mới"**
-3. Nhận mã 8 ký tự (hạn 10 phút, dùng 1 lần). Mã hết hạn → tạo lại.
-
-### 4.2 Cài đặt trên máy con
-
-Có 2 cách:
-
-#### Cách 1: Chạy thường (development)
-
-```bash
-# Bước 1: enroll
-python -m agent.enroll --code <MÃ_VỪA_TẠO>
-
-# Bước 2: chạy
-python -m agent.main --dev
-```
-
-#### Cách 2: Cài Windows Service (khuyến nghị)
-
-```bash
-# Cần chạy với quyền Administrator!
 scripts\install_service.bat
+scripts\set_dns.bat on            # bật lọc web (DNS = 127.0.0.1)
 ```
 
-Service tên `OGKAgent` sẽ:
-- Tự khởi động khi bật máy
-- Chạy nền, không hiện cửa sổ
-- Tự restart nếu crash
+`install_service.bat` làm các việc sau:
+- tạo `C:\ProgramData\OGK` với ACL chỉ cho SYSTEM và Administrators (người dùng thường chỉ đọc được `local_token.txt`);
+- đặt `OGK_AGENT_DATA_DIR`;
+- cài service `OGKAgent` (LocalSystem, tự khởi động, tự restart khi lỗi);
+- cho biểu tượng khay tự chạy khi đăng nhập (`HKLM\...\Run\OGKTray`).
 
-Để gỡ:
-```bash
-scripts\uninstall_service.bat
-```
+Sau khi cài:
+- Service hiện trong `services.msc`.
+- Nếu khay không báo về trong 3 phút sau khi người dùng đăng nhập, service gửi cảnh báo cho phụ huynh, mở khóa máy rồi **tự dừng**. Không có chế độ ẩn.
+- `set_dns.bat on` lưu DNS gốc của mạng vào `OGK_DNS_UPSTREAM` (agent chuyển truy vấn tới đó), rồi đặt DNS của mọi card mạng đang bật thành 127.0.0.1. Muốn trả lại thì chạy `scripts\set_dns.bat off`.
 
-### 4.3 Kiểm tra Agent hoạt động
+### 4.3 Kiểm tra
 
-Trên máy con, kiểm tra:
-- ✅ Biểu tượng 🛡️ xuất hiện ở khay hệ thống
-- ✅ Click chuột phải → menu có "Mở bảng thông tin"
-- ✅ Trong Dashboard server, máy hiện "🟢 Online"
+- Biểu tượng 🛡️ có ở khay; khi khởi động hiện thông báo "Phần mềm quản lý của bố mẹ đang chạy".
+- Bấm vào biểu tượng: cửa sổ có 5 tab (Bây giờ / Hôm nay em đã dùng gì / 7 ngày qua / Bố mẹ đã thay đổi gì / Phần mềm này làm gì?).
+- Trên dashboard, máy hiện "trực tuyến". Bấm "Khóa ngay" thì máy khóa trong vòng 5 giây.
+- Kiểm tra chặn web: `nslookup <tên miền bị chặn> 127.0.0.1` phải trả về `0.0.0.0`.
 
-Trong log của agent:
-```
-[INFO] Agent starting...
-[INFO] EventQueue started
-[INFO] Heartbeat started (interval=60s)
-[INFO] ScreenTimeCounter started
-[INFO] AppController started
-[INFO] Agent started
-```
-
-## 5. Cấu hình nâng cao
-
-### 5.1 Biến môi trường
-
-Tạo file `.env` (cùng cấp `server/`) với nội dung:
+## 5. Gỡ cài đặt
 
 ```bash
-# Server
-OGK_SERVER_HOST=0.0.0.0
-OGK_SERVER_PORT=8000
-
-# Bảo mật - QUAN TRỌNG: đổi secret này!
-OGK_JWT_SECRET=tao-mot-chuoi-bi-mat-dai-o-day-64-ky-tu
-OGK_USE_HTTPS=true
-OGK_SSL_CERT=certs\cert.pem
-OGK_SSL_KEY=certs\key.pem
-
-# Admin
-OGK_ADMIN_USERNAME=admin
-OGK_ADMIN_PASSWORD=mat-khau-man-hon
-
-# Môi trường
-OGK_ENV=production
+scripts\uninstall_service.bat     # trả DNS về DHCP, gỡ service + khay, tùy chọn xóa dữ liệu
 ```
 
-Hoặc set trong Windows:
-```cmd
-setx OGK_JWT_SECRET "secret-dai-o-day-..."
-```
+Sau đó gỡ thiết bị trên dashboard (nút **Gỡ**) để thu hồi token. Agent đang chạy sẽ tự dừng khi token bị thu hồi.
 
-### 5.2 Chạy nhiều máy Agent
-
-Mỗi máy con:
-1. Cài agent (như trên)
-2. Enroll với mã riêng (tạo từ dashboard)
-3. Cùng 1 server quản lý
-
-Dashboard sẽ hiển thị tất cả các máy.
-
-## 6. Khắc phục sự cố
-
-### Lỗi: "ModuleNotFoundError: No module named 'X'"
-
-→ Cài thêm thư viện: `pip install X`
-
-### Lỗi: "Address already in use" khi khởi động server
-
-→ Đổi port: `uvicorn server.main:app --port 8001`
-
-### Lỗi: "Permission denied" khi start DNS proxy
-
-→ Cần chạy với quyền Administrator, hoặc dùng port khác.
-
-### Lỗi: Agent không hiện biểu tượng khay
-
-→ Kiểm tra `pystray` đã cài: `pip install pystray pillow`
-→ Trên Windows Server, khay hệ thống có thể bị tắt.
-
-### Database bị lock
-
-→ Tắt tất cả process dùng DB, hoặc xóa file `server/ogk.db-journal`.
-
-### Không enroll được máy
-
-→ Kiểm tra server có chạy không (`http://127.0.0.1:8000/api/health`)
-→ Kiểm tra mã enroll còn hạn không
-→ Kiểm tra firewall có chặn port 8000 không
-
-## 7. Nâng cấp
-
-Khi có phiên bản mới:
+## 6. Kiểm thử
 
 ```bash
-git pull  # nếu dùng git
-conda activate computer_network
-pip install -r requirements.txt --upgrade
-python -m server.db.init_db  # KHÔNG chạy nếu muốn giữ data thật
+python -m pytest -q                 # toàn bộ test (server + agent, gồm e2e với uvicorn thật)
+python scripts\eval_f2.py           # tiêu chí F2: ≥ 95% chặn, 0 chặn nhầm trang giáo dục
+python -m shared.classification --markdown > docs\CLASSIFICATION.md
 ```
 
-Backup database trước khi nâng cấp:
-```bash
-copy server\ogk.db server\ogk.db.backup
-```
+## 7. Khắc phục sự cố
 
-## 8. Gỡ cài đặt
-
-### Gỡ Agent
-```bash
-scripts\uninstall_service.bat
-```
-
-### Gỡ Server
-- Tắt server (Ctrl+C)
-- Xóa thư mục project
-- (Tùy chọn) `conda env remove -n computer_network`
+| Triệu chứng | Cách xử lý |
+|---|---|
+| `Không kết nối được tới server` khi ghép đôi | Kiểm tra `https://<server>:8000/api/health`, tường lửa cổng 8000, và `--pin` có đúng dấu vân tay của chứng chỉ hiện tại không (tạo lại cert thì dấu vân tay đổi) |
+| DNS proxy không khởi động (`Permission denied`/cổng 53 bận) | Chạy với quyền Administrator; tắt dịch vụ DNS khác đang chiếm cổng 53 |
+| Không vào được web nào sau `set_dns on` | Agent chưa chạy hoặc upstream sai: `scripts\set_dns.bat off`, kiểm tra `agent.log`, đặt `dns_upstream` trong `config.json` |
+| Khay không hiện, agent tự dừng | Đúng thiết kế (F5). Cài `pystray pillow`; khi chạy service, khay chạy bằng `pythonw agent\main.py --tray` |
+| Máy bị khóa "fail-closed" | Máy offline quá 7 ngày hoặc luật lưu trên máy bị sửa. Kết nối lại server, hoặc phụ huynh bấm "Mở khóa"; vẫn gọi được số khẩn cấp |
+| `429 Too Many Requests` | Vượt rate-limit, chờ 1 phút |
+| Service cài được nhưng không start (lỗi 1053) | Với conda, chạy một lần với quyền admin: `python -m pywin32_postinstall -install` (hoặc `python Scripts\pywin32_postinstall.py -install`), rồi `sc start OGKAgent`. Xem Event Viewer → Application |

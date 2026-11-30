@@ -1,254 +1,264 @@
-"""HTTP client giao tiếp với Server.
+"""HTTP client giao tiếp với Server (chỉ server của phụ huynh — không gửi
+dữ liệu tới bên thứ ba).
 
-Cung cấp class ServerClient với các method:
-- enroll(): đăng ký máy mới
-- heartbeat(): gửi heartbeat
-- push_events(): đẩy sự kiện
-- create_request(): tạo yêu cầu
+Xác thực thiết bị (spec F5):
+- access token JWT 15 phút + refresh token xoay vòng (POST /api/devices/token/refresh)
+- tự làm mới khi sắp hết hạn hoặc khi server trả 401
+- token lưu trong credentials.bin (DPAPI), không trong config.json
 
-Có xử lý timeout, retry, lỗi mạng.
+TLS (spec F5): nếu server_url là https:
+- server_cert_sha256 đặt → CHỐT CHỨNG CHỈ (so SHA-256 chứng chỉ DER)
+- server_ca_file đặt → xác minh theo CA/chứng chỉ tự ký đó
+- không đặt gì → xác minh theo kho CA hệ thống
 """
 
-import time
-import socket
-import platform
+import hashlib
 import logging
+import platform
+import socket
+import threading
+import time
+import uuid
+import warnings
+from datetime import datetime, timezone
 from typing import Optional
-from uuid import uuid4
 
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from shared.constants import (
-    HEARTBEAT_RETRY_TIMES,
-    REQUEST_TIMEOUT_SECONDS,
-)
-from agent.config import get
-
+from shared.constants import HEARTBEAT_RETRY_TIMES, REQUEST_TIMEOUT_SECONDS
+from agent import config as agent_config
 
 logger = logging.getLogger("ogk.agent.client")
 
 
+class NotEnrolledError(Exception):
+    pass
+
+
+class DeviceRevokedError(Exception):
+    """Refresh token bị từ chối: thiết bị đã bị phụ huynh gỡ / thu hồi."""
+
+
+def normalize_fingerprint(fp: Optional[str]) -> Optional[str]:
+    if not fp:
+        return None
+    return fp.replace(":", "").replace(" ", "").strip().lower() or None
+
+
+class PinnedAdapter(HTTPAdapter):
+    """HTTPAdapter chốt chứng chỉ server bằng SHA-256 (urllib3 assert_fingerprint)."""
+
+    def __init__(self, fingerprint: str, *args, **kwargs):
+        self._fingerprint = fingerprint
+        super().__init__(*args, **kwargs)
+
+    def init_poolmanager(self, *args, **kwargs):
+        kwargs["assert_fingerprint"] = self._fingerprint
+        return super().init_poolmanager(*args, **kwargs)
+
+    def cert_verify(self, conn, url, verify, cert):
+        super().cert_verify(conn, url, verify, cert)
+        # Chứng chỉ tự ký: tin vào dấu vân tay thay cho chuỗi CA
+        conn.cert_reqs = "CERT_NONE"
+        conn.assert_fingerprint = self._fingerprint
+
+
+def device_fingerprint() -> str:
+    """Dấu vân tay máy (SHA-256 của MachineGuid/MAC + hostname).
+
+    Chỉ dùng để nhận diện thiết bị khi ghép đôi; không chứa dữ liệu cá nhân.
+    """
+    parts = [socket.gethostname()]
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography") as k:
+            parts.append(str(winreg.QueryValueEx(k, "MachineGuid")[0]))
+    except Exception:
+        parts.append(f"{uuid.getnode():012x}")
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
+
+
+def local_tz_offset_minutes() -> int:
+    off = datetime.now(timezone.utc).astimezone().utcoffset()
+    return int(off.total_seconds() // 60) if off else 0
+
+
 class ServerClient:
-    """Client gọi API lên Server."""
+    """Client gọi API Server cho 1 thiết bị."""
 
-    def __init__(self, base_url: Optional[str] = None, device_token: Optional[str] = None):
-        """Khởi tạo client.
+    def __init__(self, base_url: Optional[str] = None):
+        cfg = agent_config.load_config()
+        self.base_url = (base_url or cfg.get("server_url") or "http://127.0.0.1:8000").rstrip("/")
+        self.device_id = cfg.get("device_id")
+        self._token_lock = threading.Lock()
+        creds = agent_config.load_credentials()
+        self._access = creds.get("access_token")
+        self._access_exp = float(creds.get("access_expires_at") or 0)
 
-        Args:
-            base_url: URL của server, mặc định đọc từ config
-            device_token: token xác thực device, mặc định đọc từ config
-        """
-        self.base_url = (base_url or get("server_url", "http://127.0.0.1:8000")).rstrip("/")
-        self.device_token = device_token or get("device_token")
-
-        # Tạo session với retry tự động
         self.session = requests.Session()
-        retry_strategy = Retry(
-            total=HEARTBEAT_RETRY_TIMES,
-            backoff_factor=1,
-            status_forcelist=[500, 502, 503, 504],
-        )
-        adapter = HTTPAdapter(max_retries=retry_strategy)
-        self.session.mount("http://", adapter)
-        self.session.mount("https://", adapter)
+        retry = Retry(total=HEARTBEAT_RETRY_TIMES, backoff_factor=1,
+                      status_forcelist=[500, 502, 503, 504], allowed_methods=None)
+        self.verify = True
+        pin = normalize_fingerprint(cfg.get("server_cert_sha256"))
+        if self.base_url.startswith("https://") and pin:
+            self.session.mount("https://", PinnedAdapter(pin, max_retries=retry))
+            self.verify = False  # xác minh bằng dấu vân tay (đã chốt) thay cho CA
+            warnings.filterwarnings("ignore", message="Unverified HTTPS request")
+        else:
+            self.session.mount("https://", HTTPAdapter(max_retries=retry))
+            if cfg.get("server_ca_file"):
+                self.verify = cfg["server_ca_file"]
+        self.session.mount("http://", HTTPAdapter(max_retries=retry))
+        self.cert_pin = pin
 
     # ==========================================
     # Helpers
     # ==========================================
-    def _headers(self) -> dict:
-        """Headers chung cho mọi request."""
-        headers = {"Content-Type": "application/json"}
-        if self.device_token:
-            headers["Authorization"] = f"Bearer {self.device_token}"
-        return headers
-
     def _url(self, path: str) -> str:
-        """Ghép URL đầy đủ."""
         return f"{self.base_url}{path}"
 
-    def _get_local_info(self) -> dict:
-        """Lấy thông tin máy local để enroll."""
-        hostname = socket.gethostname()
-        os_ver = f"Windows {platform.release()} {platform.version()}"
-        mac = self._get_mac_address()
-        return {"hostname": hostname, "os_version": os_ver, "mac_address": mac}
+    @property
+    def device_token(self) -> Optional[str]:
+        """Access token hiện tại (tương thích tên cũ)."""
+        return self._access
 
-    @staticmethod
-    def _get_mac_address() -> str:
-        """Lấy địa chỉ MAC (best-effort)."""
-        try:
-            mac = uuid4().hex  # fallback
-            for iface in platform.processor():  # dummy
-                pass
-            # Lấy MAC thật
-            import uuid as _uuid
-            mac = f"{(int.from_bytes(_uuid.getnode().to_bytes(6, 'little'), 'little')):012x}"
-            return ":".join(mac[i:i+2] for i in range(0, 12, 2))
-        except Exception:
-            return "00:00:00:00:00:00"
+    def _store_tokens(self, data: dict) -> None:
+        self._access = data["access_token"]
+        self._access_exp = time.time() + int(data.get("expires_in", 900))
+        updates = {"access_token": self._access, "access_expires_at": self._access_exp}
+        if data.get("refresh_token"):
+            updates["refresh_token"] = data["refresh_token"]
+        agent_config.save_credentials(updates)
+
+    def refresh_tokens(self) -> str:
+        """Đổi refresh token lấy cặp token mới (xoay vòng)."""
+        with self._token_lock:
+            creds = agent_config.load_credentials()
+            refresh = creds.get("refresh_token")
+            device_id = self.device_id or agent_config.get("device_id")
+            if not refresh or not device_id:
+                raise NotEnrolledError("Chưa ghép đôi")
+            resp = self.session.post(self._url("/api/devices/token/refresh"),
+                                     json={"device_id": device_id, "refresh_token": refresh},
+                                     timeout=REQUEST_TIMEOUT_SECONDS, verify=self.verify)
+            if resp.status_code == 401:
+                raise DeviceRevokedError("Thiết bị đã bị gỡ hoặc token bị thu hồi")
+            resp.raise_for_status()
+            self._store_tokens(resp.json())
+            return self._access
+
+    def access_token(self) -> str:
+        if not self._access or time.time() > self._access_exp - 60:
+            return self.refresh_tokens()
+        return self._access
+
+    def _auth_request(self, method: str, path: str, **kwargs) -> requests.Response:
+        """Request có access token; 401 → làm mới token rồi thử lại 1 lần."""
+        kwargs.setdefault("timeout", REQUEST_TIMEOUT_SECONDS)
+        kwargs.setdefault("verify", self.verify)
+        for attempt in range(2):
+            token = self.access_token() if attempt == 0 else self.refresh_tokens()
+            headers = {"Authorization": f"Bearer {token}"}
+            resp = self.session.request(method, self._url(path), headers=headers, **kwargs)
+            if resp.status_code != 401:
+                return resp
+        return resp
 
     # ==========================================
-    # Public API
+    # Ghép đôi
     # ==========================================
     def enroll(self, enrollment_code: str) -> dict:
-        """Đăng ký máy mới với server.
-
-        Args:
-            enrollment_code: mã enroll do phụ huynh cấp
-
-        Returns:
-            Dict với device_id, device_token, policy ban đầu
-
-        Raises:
-            Exception nếu enroll thất bại
-        """
-        info = self._get_local_info()
         payload = {
-            "device_code": enrollment_code,
-            **info,
+            "device_code": enrollment_code.strip().upper(),
+            "hostname": socket.gethostname(),
+            "os_version": f"Windows {platform.release()} {platform.version()}",
+            "fingerprint": device_fingerprint(),
         }
-        resp = self.session.post(
-            self._url("/api/devices/enroll"),
-            json=payload,
-            headers=self._headers(),
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        )
+        resp = self.session.post(self._url("/api/devices/enroll"), json=payload,
+                                 timeout=REQUEST_TIMEOUT_SECONDS, verify=self.verify)
         if resp.status_code != 200:
             try:
                 detail = resp.json().get("detail", resp.text)
             except Exception:
                 detail = resp.text
-            raise Exception(f"Enroll thất bại ({resp.status_code}): {detail}")
-
+            raise Exception(f"Ghép đôi thất bại ({resp.status_code}): {detail}")
         data = resp.json()
-        # Cập nhật token vào config
-        from agent.config import update_config
-        update_config({
-            "device_token": data["device_token"],
-            "device_id": data["device_id"],
-        })
-        self.device_token = data["device_token"]
+        agent_config.clear_credentials()
+        agent_config.update_config({"device_id": data["device_id"],
+                                    "child_name": data.get("child_name")})
+        agent_config.save_credentials({"policy_signing_key": data["policy_signing_key"]})
+        self.device_id = data["device_id"]
+        self._store_tokens(data)
         return data
 
-    def heartbeat(
-        self,
-        usage_minutes_today: int,
-        is_locked: bool = False,
-        pending_events_count: int = 0,
-    ) -> dict:
-        """Gửi heartbeat lên server.
-
-        Returns:
-            Dict với ack, server_time, policy, force_lock
-        """
-        if not self.device_token:
-            raise Exception("Chưa enroll, không thể gửi heartbeat")
-
+    # ==========================================
+    # API thiết bị
+    # ==========================================
+    def heartbeat(self, usage_minutes_today: int, is_locked: bool = False,
+                  pending_events_count: int = 0, usage_date: Optional[str] = None,
+                  policy_version: Optional[int] = None,
+                  policy_signature: Optional[str] = None) -> dict:
         payload = {
-            "usage_minutes_today": usage_minutes_today,
-            "is_locked": is_locked,
-            "pending_events_count": pending_events_count,
+            "usage_minutes_today": int(usage_minutes_today),
+            "usage_date": usage_date or datetime.now().strftime("%Y-%m-%d"),
+            "is_locked": bool(is_locked),
+            "pending_events_count": int(pending_events_count),
+            "policy_version": policy_version,
+            "policy_signature": policy_signature,
         }
-        resp = self.session.post(
-            self._url("/api/devices/heartbeat"),
-            json=payload,
-            headers=self._headers(),
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        )
+        resp = self._auth_request("POST", "/api/devices/heartbeat", json=payload)
+        resp.raise_for_status()
+        return resp.json()
+
+    def get_policy(self) -> dict:
+        resp = self._auth_request("GET", "/api/devices/me/policy")
         resp.raise_for_status()
         return resp.json()
 
     def push_events(self, events: list) -> dict:
-        """Đẩy danh sách sự kiện lên server.
-
-        Args:
-            events: list các dict event (đã có timestamp)
-
-        Returns:
-            Dict với số sự kiện accepted/rejected
-        """
-        if not self.device_token:
-            raise Exception("Chưa enroll, không thể gửi events")
         if not events:
-            return {"accepted": 0, "rejected": 0}
-
-        payload = {"events": events}
-        resp = self.session.post(
-            self._url("/api/events"),
-            json=payload,
-            headers=self._headers(),
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        )
+            return {"accepted": 0, "duplicates": 0, "rejected": 0}
+        resp = self._auth_request("POST", "/api/events", json={"events": events})
         resp.raise_for_status()
         return resp.json()
 
-    def create_request(
-        self,
-        request_type: str,
-        reason: str,
-        extra_minutes: int = 15,
-        context: Optional[dict] = None,
-    ) -> dict:
-        """Con tạo yêu cầu gửi lên server."""
-        if not self.device_token:
-            raise Exception("Chưa enroll, không thể gửi yêu cầu")
+    def push_alert(self, alert_type: str, details: Optional[dict] = None,
+                   ts: Optional[str] = None) -> dict:
+        resp = self._auth_request("POST", "/api/events/alerts",
+                                  json={"type": alert_type, "details": details or {}, "ts": ts})
+        resp.raise_for_status()
+        return resp.json()
 
-        payload = {
-            "request_type": request_type,
-            "reason": reason,
-            "extra_minutes": extra_minutes,
-            "context": context,
-        }
-        resp = self.session.post(
-            self._url("/api/requests"),
-            json=payload,
-            headers=self._headers(),
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        )
+    def create_request(self, request_type: str, reason: str, extra_minutes: int = 15,
+                       context: Optional[dict] = None) -> dict:
+        payload = {"request_type": request_type, "reason": reason,
+                   "extra_minutes": extra_minutes, "context": context}
+        resp = self._auth_request("POST", "/api/requests", json=payload)
         resp.raise_for_status()
         return resp.json()
 
     def ping(self) -> bool:
-        """Kiểm tra server có sống không. Trả về True nếu OK."""
         try:
-            resp = self.session.get(
-                self._url("/api/health"),
-                timeout=3,
-            )
+            resp = self.session.get(self._url("/api/health"), timeout=3, verify=self.verify)
             return resp.status_code == 200
         except Exception:
             return False
 
     def get_usage_stats(self, days: int = 7) -> dict:
-        """NT5: Lấy thống kê sử dụng cho con xem (qua agent endpoint)."""
-        if not self.device_token:
-            return {"error": "not_enrolled"}
+        """NT5: báo cáo cho trẻ xem (cùng dữ liệu phụ huynh thấy)."""
         try:
-            resp = self.session.get(
-                self._url(f"/api/agent/usage-stats?days={days}"),
-                headers=self._headers(),
-                timeout=REQUEST_TIMEOUT_SECONDS,
-            )
-            if resp.status_code == 200:
-                return resp.json()
-            return {"error": f"status_{resp.status_code}"}
+            resp = self._auth_request(
+                "GET", f"/api/agent/usage-stats?days={days}&tz_offset_minutes={local_tz_offset_minutes()}")
+            return resp.json() if resp.status_code == 200 else {"error": f"status_{resp.status_code}"}
         except Exception as e:
             return {"error": str(e)}
 
     def get_audit_log(self, page: int = 1, page_size: int = 20) -> dict:
-        """NT5: Lấy audit log cho con xem (lịch sử thay đổi luật)."""
-        if not self.device_token:
-            return {"error": "not_enrolled"}
+        """NT5: nhật ký thay đổi luật cho trẻ xem."""
         try:
-            resp = self.session.get(
-                self._url(f"/api/agent/audit-log?page={page}&page_size={page_size}"),
-                headers=self._headers(),
-                timeout=REQUEST_TIMEOUT_SECONDS,
-            )
-            if resp.status_code == 200:
-                return resp.json()
-            return {"error": f"status_{resp.status_code}"}
+            resp = self._auth_request("GET", f"/api/agent/audit-log?page={page}&page_size={page_size}")
+            return resp.json() if resp.status_code == 200 else {"error": f"status_{resp.status_code}"}
         except Exception as e:
             return {"error": str(e)}

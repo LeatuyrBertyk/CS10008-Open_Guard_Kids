@@ -4,6 +4,11 @@ import pytest
 from sqlalchemy.orm import sessionmaker
 
 
+def _dev_token(device):
+    from server.auth import create_device_access_token
+    return create_device_access_token(device)
+
+
 def _create_full_setup(engine):
     """Tạo user admin + child, trả về dict thông tin."""
     import bcrypt
@@ -53,8 +58,8 @@ def _create_full_setup(engine):
         db.close()
 
 
-def _create_device_with_token(engine, child_id, hostname="TEST-PC", token="test-device-token"):
-    """Tạo device với token đã biết, trả về device_id."""
+def _create_device_with_token(engine, child_id, hostname="TEST-PC"):
+    """Tạo device + access token thiết bị, trả về (device_id, token)."""
     import bcrypt
     from server.config import BCRYPT_ROUNDS
     from server.db.models import Device
@@ -65,14 +70,11 @@ def _create_device_with_token(engine, child_id, hostname="TEST-PC", token="test-
             child_id=child_id,
             hostname=hostname,
             os_version="Windows 11",
-            token_hash=bcrypt.hashpw(
-                token.encode("utf-8"), bcrypt.gensalt(rounds=BCRYPT_ROUNDS)
-            ).decode("utf-8"),
         )
         db.add(device)
         db.commit()
         db.refresh(device)
-        return device.id
+        return device.id, _dev_token(device)
     finally:
         db.close()
 
@@ -85,11 +87,13 @@ def test_enroll_with_valid_code(client, temp_db):
         "device_code": info["enroll_code"],
         "hostname": "TEST-PC",
         "os_version": "Windows 11",
-        "mac_address": "AA:BB:CC:DD:EE:FF",
+        "fingerprint": "ab" * 32,
     })
     assert resp.status_code == 200
     data = resp.json()
-    assert "device_token" in data
+    assert data["access_token"] and data["refresh_token"]
+    assert data["expires_in"] == 900
+    assert len(data["policy_signing_key"]) >= 32
     assert "device_id" in data
     assert data["child_name"] == "Test Child"
     assert "policy" in data
@@ -221,12 +225,12 @@ def test_create_enroll_code_forbidden_for_other_parent(client, temp_db):
 def test_heartbeat_success(client, temp_db):
     """Gửi heartbeat với token hợp lệ."""
     info = _create_full_setup(temp_db[1])
-    _create_device_with_token(temp_db[1], info["child_id"], token="test-token-123")
+    _, token = _create_device_with_token(temp_db[1], info["child_id"])
 
     resp = client.post(
         "/api/devices/heartbeat",
         json={"usage_minutes_today": 30, "is_locked": False, "pending_events_count": 0},
-        headers={"Authorization": "Bearer test-token-123"},
+        headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 200
     data = resp.json()
@@ -246,7 +250,7 @@ def test_heartbeat_without_token(client, temp_db):
 def test_heartbeat_invalid_token(client, temp_db):
     """Heartbeat với token sai → 401."""
     info = _create_full_setup(temp_db[1])
-    _create_device_with_token(temp_db[1], info["child_id"], token="real-token")
+    _create_device_with_token(temp_db[1], info["child_id"])
 
     resp = client.post(
         "/api/devices/heartbeat",

@@ -1,150 +1,283 @@
-"""Xác thực JWT và quản lý mật khẩu.
+"""Xác thực phụ huynh và thiết bị (spec F5).
 
-Luồng hoạt động:
-1. User gửi username + password lên /api/auth/login
-2. Server kiểm tra bằng bcrypt
-3. Server sinh JWT token, trả về cho client
-4. Mọi request sau client gửi kèm header: Authorization: Bearer <token>
-5. Server giải mã token để biết user là ai
+Phụ huynh:
+- Mật khẩu băm bằng **scrypt** (hashlib, N=2^14, r=8, p=1, salt 16 byte);
+  tối thiểu 10 ký tự; KHÓA TẠM 15 phút sau 5 lần sai; rate-limit theo IP
+  (server/rate_limiter.py). Hash bcrypt cũ vẫn kiểm tra được và tự nâng
+  cấp lên scrypt ở lần đăng nhập đúng kế tiếp.
+- Phiên phía máy chủ (bảng user_sessions): cookie HttpOnly + Secure (khi
+  HTTPS) + SameSite=Lax, hạn 12 giờ; đăng xuất = thu hồi phiên ở server.
+- CSRF: double-submit token — mọi thao tác GHI dùng cookie phiên phải gửi
+  header X-CSRF-Token khớp token của phiên.
+- API client (test, script) có thể gửi `Authorization: Bearer <mã phiên>`
+  (không phải credential "tự động" của trình duyệt nên không cần CSRF).
+
+Thiết bị:
+- Access token 15 phút (JWT HS256, gắn device_id + token_version) +
+  refresh token dài hạn (chỉ lưu SHA-256). Thu hồi thiết bị => tăng
+  token_version + xóa refresh hash => mọi token cũ mất hiệu lực.
 """
 
+import base64
+import hashlib
+import hmac
+import secrets
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Optional, Tuple
 
-from fastapi import Depends, HTTPException, status, Request
-from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError, jwt
 import bcrypt
+from fastapi import Depends, HTTPException, Request, status
+from jose import JWTError, jwt
 from sqlalchemy.orm import Session
 
+from server.config import (
+    JWT_ALGORITHM, SESSION_HOURS, USE_HTTPS,
+    PASSWORD_MIN_LENGTH, LOGIN_LOCKOUT_THRESHOLD, LOGIN_LOCKOUT_MINUTES,
+    DEVICE_ACCESS_TOKEN_MINUTES, get_jwt_secret,
+)
+from server.db.models import User, UserSession, Device
 from server.db.session import get_db
-from server.db.models import User
-from server.config import JWT_SECRET, JWT_ALGORITHM, JWT_EXPIRES_HOURS, BCRYPT_ROUNDS
 
+SESSION_COOKIE = "ogk_session"
+CSRF_COOKIE = "ogk_csrf"
+CSRF_HEADER = "X-CSRF-Token"
+_SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
-# OAuth2 scheme - FastAPI dùng cái này để tự động lấy token từ header
-# tokenUrl là endpoint để lấy token
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
+# scrypt: ~16 MiB RAM / lần băm — đủ chậm chống brute-force, đủ nhanh cho lab
+_SCRYPT_N, _SCRYPT_R, _SCRYPT_P = 2 ** 14, 8, 1
 
 
 # ==========================================
-# Hàm về mật khẩu
+# Mật khẩu
 # ==========================================
+def validate_password_strength(pw: str) -> None:
+    if not isinstance(pw, str) or len(pw) < PASSWORD_MIN_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Mật khẩu phải có tối thiểu {PASSWORD_MIN_LENGTH} ký tự",
+        )
+
+
 def hash_password(plain_password: str) -> str:
-    """Hash mật khẩu bằng bcrypt.
-
-    Args:
-        plain_password: mật khẩu gốc (chưa mã hóa)
-
-    Returns:
-        Chuỗi hash dạng '$2b$12$...' an toàn để lưu DB
-    """
-    # Mã hóa password thành bytes, salt tự sinh
-    salt = bcrypt.gensalt(rounds=BCRYPT_ROUNDS)
-    hashed = bcrypt.hashpw(plain_password.encode("utf-8"), salt)
-    return hashed.decode("utf-8")
+    """Băm mật khẩu bằng scrypt. Định dạng: scrypt$N$r$p$salt$hash (base64)."""
+    salt = secrets.token_bytes(16)
+    dk = hashlib.scrypt(plain_password.encode("utf-8"), salt=salt,
+                        n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=32)
+    b64 = lambda b: base64.b64encode(b).decode("ascii")  # noqa: E731
+    return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${b64(salt)}${b64(dk)}"
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Kiểm tra mật khẩu gốc có khớp với hash không.
-
-    Args:
-        plain_password: mật khẩu người dùng nhập
-        hashed_password: hash lưu trong DB
-
-    Returns:
-        True nếu khớp, False nếu sai
-    """
+    """Kiểm tra mật khẩu (scrypt; tương thích bcrypt cũ)."""
     try:
-        return bcrypt.checkpw(
-            plain_password.encode("utf-8"),
-            hashed_password.encode("utf-8"),
-        )
+        if hashed_password.startswith("scrypt$"):
+            _, n, r, p, salt_b64, dk_b64 = hashed_password.split("$")
+            dk = hashlib.scrypt(plain_password.encode("utf-8"),
+                                salt=base64.b64decode(salt_b64),
+                                n=int(n), r=int(r), p=int(p), dklen=32)
+            return hmac.compare_digest(dk, base64.b64decode(dk_b64))
+        if hashed_password.startswith("$2"):
+            return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
     except Exception:
         return False
+    return False
+
+
+def needs_rehash(hashed_password: str) -> bool:
+    return not hashed_password.startswith(f"scrypt${_SCRYPT_N}$")
 
 
 # ==========================================
-# Hàm về JWT
+# Khóa tạm sau nhiều lần sai (spec F5)
 # ==========================================
-def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
-    """Tạo JWT token.
-
-    Args:
-        data: thông tin muốn mã hóa vào token, thường là {"sub": username}
-        expires_delta: thời gian hết hạn (mặc định dùng JWT_EXPIRES_HOURS)
-
-    Returns:
-        Chuỗi token
-    """
-    to_encode = data.copy()
-    if expires_delta:
-        expire = datetime.utcnow() + expires_delta
-    else:
-        expire = datetime.utcnow() + timedelta(hours=JWT_EXPIRES_HOURS)
-
-    to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(to_encode, JWT_SECRET, algorithm=JWT_ALGORITHM)
-    return encoded_jwt
+def is_locked_out(user: User, now: Optional[datetime] = None) -> bool:
+    now = now or datetime.utcnow()
+    return bool(user.locked_until and user.locked_until > now)
 
 
-def decode_access_token(token: str) -> Optional[dict]:
-    """Giải mã JWT token.
+def register_failed_login(db: Session, user: User) -> bool:
+    """Tăng bộ đếm sai; đủ ngưỡng => khóa 15 phút. Trả True nếu vừa khóa."""
+    user.failed_login_count = int(user.failed_login_count or 0) + 1
+    locked_now = False
+    if user.failed_login_count >= LOGIN_LOCKOUT_THRESHOLD:
+        user.locked_until = datetime.utcnow() + timedelta(minutes=LOGIN_LOCKOUT_MINUTES)
+        user.failed_login_count = 0
+        locked_now = True
+    db.commit()
+    return locked_now
 
-    Args:
-        token: chuỗi JWT
 
-    Returns:
-        Dict chứa payload nếu hợp lệ, None nếu không hợp lệ / hết hạn
-    """
-    try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-        return payload
-    except JWTError:
+def register_successful_login(db: Session, user: User, plain_password: str) -> None:
+    user.failed_login_count = 0
+    user.locked_until = None
+    if needs_rehash(user.password_hash):
+        user.password_hash = hash_password(plain_password)
+    db.commit()
+
+
+# ==========================================
+# Phiên phía máy chủ
+# ==========================================
+def _sha256(s: str) -> str:
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def create_session(db: Session, user: User, ip: Optional[str] = None) -> Tuple[str, UserSession]:
+    raw = secrets.token_urlsafe(32)
+    sess = UserSession(
+        user_id=user.id,
+        token_hash=_sha256(raw),
+        csrf_token=secrets.token_urlsafe(24),
+        created_at=datetime.utcnow(),
+        expires_at=datetime.utcnow() + timedelta(hours=SESSION_HOURS),
+        ip_address=ip,
+    )
+    db.add(sess)
+    db.commit()
+    db.refresh(sess)
+    return raw, sess
+
+
+def lookup_session(db: Session, raw_token: Optional[str]) -> Optional[UserSession]:
+    if not raw_token:
         return None
+    sess = db.query(UserSession).filter(UserSession.token_hash == _sha256(raw_token)).first()
+    if not sess or sess.revoked_at is not None or sess.expires_at <= datetime.utcnow():
+        return None
+    return sess
 
 
-# ==========================================
-# Dependency cho FastAPI
-# ==========================================
-def get_current_user(
-    token: str = Depends(oauth2_scheme),
-    db: Session = Depends(get_db),
-) -> User:
-    """Lấy user hiện tại từ JWT token trong header.
+def revoke_session(db: Session, sess: UserSession) -> None:
+    sess.revoked_at = datetime.utcnow()
+    db.commit()
 
-    Sử dụng:
-        @app.get("/api/me")
-        def me(user: User = Depends(get_current_user)):
-            return {"username": user.username}
 
-    Raises:
-        HTTPException 401 nếu token không hợp lệ hoặc user không tồn tại
-    """
-    credentials_exception = HTTPException(
+def set_session_cookies(response, raw_token: str, csrf_token: str) -> None:
+    max_age = SESSION_HOURS * 3600
+    response.set_cookie(SESSION_COOKIE, raw_token, max_age=max_age, httponly=True,
+                        secure=USE_HTTPS, samesite="lax", path="/")
+    # CSRF cookie KHÔNG HttpOnly: JS đọc để gửi lại qua header (double-submit)
+    response.set_cookie(CSRF_COOKIE, csrf_token, max_age=max_age, httponly=False,
+                        secure=USE_HTTPS, samesite="lax", path="/")
+
+
+def clear_session_cookies(response) -> None:
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    response.delete_cookie(CSRF_COOKIE, path="/")
+
+
+def _extract_token(request: Request) -> Tuple[Optional[str], bool]:
+    """(token, from_cookie)."""
+    auth = request.headers.get("Authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip(), False
+    cookie = request.cookies.get(SESSION_COOKIE)
+    if cookie:
+        return cookie, True
+    return None, False
+
+
+def _unauthorized():
+    return HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Token không hợp lệ hoặc đã hết hạn",
+        detail="Phiên đăng nhập không hợp lệ hoặc đã hết hạn",
         headers={"WWW-Authenticate": "Bearer"},
     )
 
-    payload = decode_access_token(token)
-    if payload is None:
-        raise credentials_exception
 
-    username: str = payload.get("sub")
-    if username is None:
-        raise credentials_exception
+def resolve_user(db: Session, request: Request) -> Optional[Tuple[User, UserSession, bool]]:
+    token, from_cookie = _extract_token(request)
+    sess = lookup_session(db, token)
+    if not sess:
+        return None
+    user = db.query(User).filter(User.id == sess.user_id).first()
+    if not user or not user.is_active:
+        return None
+    return user, sess, from_cookie
 
-    user = db.query(User).filter(User.username == username).first()
-    if user is None or not user.is_active:
-        raise credentials_exception
 
+def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
+    """Dependency: user hiện tại (cookie phiên HOẶC Bearer).
+
+    Thao tác ghi bằng cookie phải có header X-CSRF-Token đúng (spec F5).
+    """
+    res = resolve_user(db, request)
+    if res is None:
+        raise _unauthorized()
+    user, sess, from_cookie = res
+    if from_cookie and request.method.upper() not in _SAFE_METHODS:
+        sent = request.headers.get(CSRF_HEADER, "")
+        if not sent or not hmac.compare_digest(sent, sess.csrf_token):
+            raise HTTPException(status_code=403, detail="Thiếu hoặc sai CSRF token")
+    request.state.session = sess
     return user
 
 
 def get_client_ip(request: Request) -> str:
-    """Lấy IP của client, xử lý cả khi qua proxy."""
-    forwarded = request.headers.get("X-Forwarded-For")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    """IP của client. Chỉ tin X-Forwarded-For khi bật OGK_TRUST_PROXY."""
+    from server.config import TRUST_PROXY
+    if TRUST_PROXY:
+        forwarded = request.headers.get("X-Forwarded-For")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
+
+
+# ==========================================
+# Token thiết bị (access 15 phút + refresh)
+# ==========================================
+def create_device_access_token(device: Device, minutes: Optional[int] = None) -> str:
+    exp = datetime.utcnow() + timedelta(minutes=minutes or DEVICE_ACCESS_TOKEN_MINUTES)
+    payload = {
+        "typ": "device",
+        "did": int(device.id),
+        "ver": int(device.token_version or 1),
+        "jti": secrets.token_hex(8),
+        "exp": exp,
+    }
+    return jwt.encode(payload, get_jwt_secret(), algorithm=JWT_ALGORITHM)
+
+
+def issue_device_tokens(db: Session, device: Device) -> Tuple[str, str]:
+    """Cấp cặp (access, refresh) mới; refresh cũ (nếu có) bị thay thế."""
+    refresh = secrets.token_urlsafe(32)
+    device.refresh_token_hash = _sha256(refresh)
+    db.commit()
+    db.refresh(device)
+    return create_device_access_token(device), refresh
+
+
+def verify_device_access_token(db: Session, token: Optional[str]) -> Optional[Device]:
+    if not token:
+        return None
+    try:
+        payload = jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALGORITHM])
+    except JWTError:
+        return None
+    if payload.get("typ") != "device":
+        return None
+    device = db.query(Device).filter(Device.id == payload.get("did")).first()
+    if not device or not device.is_active or device.revoked_at is not None:
+        return None
+    if int(payload.get("ver", -1)) != int(device.token_version or 1):
+        return None
+    return device
+
+
+def refresh_device_tokens(db: Session, device_id: int, refresh_token: str) -> Optional[Tuple[str, str]]:
+    device = db.query(Device).filter(Device.id == device_id).first()
+    if not device or not device.is_active or device.revoked_at is not None:
+        return None
+    if not device.refresh_token_hash or not refresh_token:
+        return None
+    if not hmac.compare_digest(device.refresh_token_hash, _sha256(refresh_token)):
+        return None
+    return issue_device_tokens(db, device)  # xoay vòng refresh token
+
+
+def revoke_device_tokens(db: Session, device: Device) -> None:
+    device.token_version = int(device.token_version or 1) + 1
+    device.refresh_token_hash = None
+    device.revoked_at = datetime.utcnow()
+    device.is_active = False
+    db.commit()

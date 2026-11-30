@@ -1,138 +1,206 @@
-"""Module quản lý hàng đợi sự kiện + flush lên server.
+"""Hàng đợi sự kiện của agent (spec F3) + kênh cảnh báo hệ thống.
 
-Sự kiện được tạo ra liên tục (mở app, vào web...). Thay vì gửi
-ngay từng cái lên server (tốn network), ta gom vào hàng đợi và
-flush theo định kỳ.
+Sự kiện theo lược đồ ĐÓNG: type ∈ EVENT_TYPES, subject (tên ứng dụng hoặc
+tên miền đăng ký eTLD+1), duration_sec, ts (UTC ISO-8601), client_event_id
+(khóa chống trùng). Ghi vào SQLite cục bộ trước, đồng bộ theo lô định kỳ
+— mất mạng thì đệm lại, có mạng thì gửi tiếp (spec §2.3).
+
+Cảnh báo hệ thống (lùi đồng hồ, policy bị sửa, fail-closed, ...) KHÔNG
+thuộc lược đồ sự kiện → gửi qua POST /api/events/alerts, server ghi vào
+nhật ký kiểm toán để phụ huynh và trẻ cùng thấy (NT5).
 """
 
+import logging
 import threading
 import time
-import logging
-from datetime import datetime
-from typing import Optional, List
+from datetime import datetime, timezone
+from typing import Optional
 from uuid import uuid4
 
-from shared.constants import EVENT_FLUSH_INTERVAL_SECONDS
+from shared.constants import (
+    ALERT_TYPES, DOMAIN_QUERY_DEDUP_SECONDS, EVENT_APP_START, EVENT_APP_STOP,
+    EVENT_BLOCKED_APP, EVENT_BLOCKED_DOMAIN, EVENT_DOMAIN_QUERY,
+    EVENT_FLUSH_INTERVAL_SECONDS, EVENT_LOCKED, EVENT_QUOTA_WARNING, EVENT_TYPES,
+)
+from shared.domains import registrable_domain
 from agent.local_cache import LocalCache
-from agent.client import ServerClient
 
 logger = logging.getLogger("ogk.agent.events")
 
+BLOCKED_DEDUP_SECONDS = 60
+MAX_PENDING_ALERTS = 50
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
 
 class EventQueue:
-    """Hàng đợi sự kiện: ghi local + flush lên server định kỳ."""
+    """Ghi sự kiện cục bộ + flush lên server định kỳ."""
 
-    def __init__(self, cache: LocalCache, client: ServerClient):
+    def __init__(self, cache: LocalCache, client=None):
         self.cache = cache
         self.client = client
         self._stop_event = threading.Event()
         self._flush_thread: Optional[threading.Thread] = None
+        self._dedup: dict = {}
+        self._dedup_lock = threading.Lock()
+        self._alert_lock = threading.Lock()
 
+    # ==========================================
+    # Lifecycle
+    # ==========================================
     def start(self):
-        """Khởi động thread flush định kỳ."""
         if self._flush_thread and self._flush_thread.is_alive():
             return
         self._stop_event.clear()
-        self._flush_thread = threading.Thread(target=self._flush_loop, daemon=True)
+        self._flush_thread = threading.Thread(target=self._flush_loop, daemon=True, name="event-flush")
         self._flush_thread.start()
-        logger.info("EventQueue started")
 
     def stop(self):
-        """Dừng thread flush."""
         self._stop_event.set()
         if self._flush_thread:
             self._flush_thread.join(timeout=5)
-        logger.info("EventQueue stopped")
 
-    def record(
-        self,
-        event_type: str,
-        app_name: Optional[str] = None,
-        domain: Optional[str] = None,
-        duration_seconds: int = 0,
-        timestamp: Optional[datetime] = None,
-    ):
-        """Ghi 1 sự kiện vào hàng đợi (sẽ flush lên server sau).
+    # ==========================================
+    # Ghi sự kiện
+    # ==========================================
+    def _seen_recently(self, key: tuple, window: float) -> bool:
+        now = time.monotonic()
+        with self._dedup_lock:
+            last = self._dedup.get(key)
+            if last is not None and now - last < window:
+                return True
+            self._dedup[key] = now
+            if len(self._dedup) > 5000:
+                cutoff = now - max(window, DOMAIN_QUERY_DEDUP_SECONDS)
+                self._dedup = {k: v for k, v in self._dedup.items() if v >= cutoff}
+            return False
 
-        Args:
-            event_type: loại sự kiện (app_start, web_visit, app_blocked, ...)
-            app_name: tên process (vd 'chrome')
-            domain: tên miền (vd 'facebook.com')
-            duration_seconds: thời lượng
-            timestamp: thời điểm xảy ra (mặc định: now)
-        """
-        if timestamp is None:
-            timestamp = datetime.now()
+    def record(self, type: str, subject: Optional[str] = None, duration_sec: int = 0,
+               ts: Optional[datetime] = None) -> Optional[int]:
+        """Ghi 1 sự kiện. Trả id cục bộ (None nếu bị loại vì trùng/không hợp lệ)."""
+        if type not in EVENT_TYPES:
+            logger.debug(f"Bỏ qua loại sự kiện ngoài lược đồ: {type}")
+            return None
+        ts = ts or datetime.now(timezone.utc)
+        if ts.tzinfo is None:
+            ts = ts.astimezone(timezone.utc)
+        subject = (str(subject).strip()[:255] if subject else None) or None
+        cid = f"{int(ts.timestamp() * 1000)}-{uuid4().hex[:12]}"
+        return self.cache.save_event(type=type, ts=ts, subject=subject,
+                                     duration_sec=max(0, int(duration_sec or 0)),
+                                     client_event_id=cid)
 
-        # Mỗi event có 1 client_event_id duy nhất (chống trùng khi retry)
-        client_id = f"{int(timestamp.timestamp() * 1000)}-{uuid4().hex[:8]}"
+    def app_start(self, app: str):
+        return self.record(EVENT_APP_START, app)
 
-        self.cache.save_event(
-            event_type=event_type,
-            timestamp=timestamp,
-            app_name=app_name,
-            domain=domain,
-            duration_seconds=duration_seconds,
-            client_event_id=client_id,
-        )
+    def app_stop(self, app: str, duration_sec: int):
+        return self.record(EVENT_APP_STOP, app, duration_sec)
 
-    def record_app_start(self, app_name: str):
-        """Ghi sự kiện mở app."""
-        self.record("app_start", app_name=app_name)
+    def blocked_app(self, app: str):
+        if self._seen_recently(("ba", app), BLOCKED_DEDUP_SECONDS):
+            return None
+        self.cache.add_blocked("app", app)
+        return self.record(EVENT_BLOCKED_APP, app)
 
-    def record_app_end(self, app_name: str, duration_seconds: int):
-        """Ghi sự kiện đóng app."""
-        self.record("app_end", app_name=app_name, duration_seconds=duration_seconds)
+    def domain_query(self, domain: str):
+        """NT2: chỉ tên miền đăng ký (eTLD+1), khử trùng 10 phút/tên miền."""
+        reg = registrable_domain(domain)
+        if not reg or self._seen_recently(("dq", reg), DOMAIN_QUERY_DEDUP_SECONDS):
+            return None
+        self.cache.add_domain(reg)
+        return self.record(EVENT_DOMAIN_QUERY, reg)
 
-    def record_app_blocked(self, app_name: str):
-        """Ghi sự kiện app bị chặn."""
-        self.record("app_blocked", app_name=app_name)
+    def blocked_domain(self, domain: str):
+        reg = registrable_domain(domain)
+        if not reg or self._seen_recently(("bd", reg), BLOCKED_DEDUP_SECONDS):
+            return None
+        self.cache.add_blocked("web", reg)
+        return self.record(EVENT_BLOCKED_DOMAIN, reg)
 
-    def record_web_visit(self, domain: str):
-        """Ghi sự kiện vào web."""
-        self.record("web_visit", domain=domain)
+    def quota_warning(self, remaining_minutes: int):
+        return self.record(EVENT_QUOTA_WARNING, f"{remaining_minutes}m", remaining_minutes * 60)
 
-    def record_web_blocked(self, domain: str):
-        """Ghi sự kiện web bị chặn."""
-        self.record("web_blocked", domain=domain)
+    def locked(self, reason: str):
+        return self.record(EVENT_LOCKED, reason)
 
+    # Tên cũ (giữ tương thích)
+    record_app_blocked = blocked_app
+    record_web_blocked = blocked_domain
+    record_web_visit = domain_query
+
+    # ==========================================
+    # Cảnh báo hệ thống → nhật ký kiểm toán server
+    # ==========================================
+    def alert(self, alert_type: str, details: Optional[dict] = None) -> None:
+        if alert_type not in ALERT_TYPES:
+            return
+        pending = self.cache.get_state("pending_alerts", []) or []
+        pending.append({"type": alert_type, "details": details or {}, "ts": utc_now_iso()})
+        self.cache.set_state("pending_alerts", pending[-MAX_PENDING_ALERTS:])
+        threading.Thread(target=self._flush_alerts, daemon=True).start()
+
+    def _flush_alerts(self):
+        if self.client is None or not self._alert_lock.acquire(blocking=False):
+            return
+        try:
+            self._flush_alerts_locked()
+        finally:
+            self._alert_lock.release()
+
+    def _flush_alerts_locked(self):
+        pending = self.cache.get_state("pending_alerts", []) or []
+        remaining = []
+        for i, a in enumerate(pending):
+            try:
+                self.client.push_alert(a["type"], a.get("details"), a.get("ts"))
+            except Exception as e:
+                logger.debug(f"Chưa gửi được cảnh báo {a['type']}: {e}")
+                remaining = pending[i:]
+                break
+        # Ghi lại phần còn lại (cảnh báo mới thêm trong lúc gửi vẫn được giữ)
+        latest = self.cache.get_state("pending_alerts", []) or []
+        extra = latest[len(pending):]
+        self.cache.set_state("pending_alerts", remaining + extra)
+
+    # ==========================================
+    # Đồng bộ lô
+    # ==========================================
     def _flush_loop(self):
-        """Vòng lặp flush: mỗi EVENT_FLUSH_INTERVAL_SECONDS thử gửi 1 lần."""
         while not self._stop_event.is_set():
             try:
                 self._flush_once()
+                self._flush_alerts()
             except Exception as e:
                 logger.error(f"Lỗi flush events: {e}")
             self._stop_event.wait(EVENT_FLUSH_INTERVAL_SECONDS)
 
-    def _flush_once(self):
-        """Gửi 1 batch events lên server (nếu có)."""
-        pending = self.cache.get_pending_events()
-        if not pending:
-            return
-
-        # Chuyển timestamp string -> datetime
-        for ev in pending:
+    def _flush_once(self) -> int:
+        if self.client is None:
+            return 0
+        sent_total = 0
+        for _ in range(20):  # tối đa 20 lô / lần (đuổi kịp sau khi offline lâu)
+            pending = self.cache.get_pending_events()
+            if not pending:
+                break
+            batch = [{"type": e["type"], "subject": e["subject"], "duration_sec": e["duration_sec"],
+                      "ts": e["ts"], "client_event_id": e["client_event_id"]} for e in pending]
             try:
-                ev["timestamp"] = datetime.fromisoformat(ev["timestamp"])
-            except Exception:
-                ev["timestamp"] = datetime.now()
-
-        try:
-            result = self.client.push_events(pending)
-            # Đánh dấu các event đã gửi thành công
+                result = self.client.push_events(batch)
+            except Exception as e:
+                logger.warning(f"Không flush được events (sẽ thử lại): {e}")
+                break
+            # accepted + duplicates + rejected đều là "đã xử lý" → bỏ khỏi hàng đợi
             self.cache.mark_sent([e["id"] for e in pending])
-            logger.info(
-                f"Flushed {result.get('accepted', 0)} events "
-                f"({result.get('rejected', 0)} rejected)"
-            )
-        except Exception as e:
-            logger.warning(f"Không flush được events: {e}")
+            self.cache.delete_sent_events()
+            sent_total += len(pending)
+            logger.info(f"Đồng bộ {len(pending)} sự kiện: {result}")
+        return sent_total
 
     def flush_now(self):
-        """Flush ngay lập tức (gọi trước khi thoát)."""
         try:
             self._flush_once()
-            self.cache.delete_sent_events()
+            self._flush_alerts()
         except Exception as e:
             logger.error(f"Flush trước khi thoát lỗi: {e}")

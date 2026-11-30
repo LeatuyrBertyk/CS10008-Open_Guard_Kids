@@ -13,6 +13,11 @@ import pytest
 from sqlalchemy.orm import sessionmaker
 
 
+def _dev_token(device):
+    from server.auth import create_device_access_token
+    return create_device_access_token(device)
+
+
 def _setup_with_device_and_policy(engine):
     """Tạo admin + child + device + policy + mã enroll."""
     import bcrypt
@@ -41,9 +46,6 @@ def _setup_with_device_and_policy(engine):
         device = Device(
             child_id=child.id,
             hostname="KID-PC",
-            token_hash=bcrypt.hashpw(
-                b"devtok", bcrypt.gensalt(rounds=BCRYPT_ROUNDS)
-            ).decode("utf-8"),
         )
         db.add(device)
         db.commit()
@@ -60,7 +62,7 @@ def _setup_with_device_and_policy(engine):
         db.add(policy)
         db.commit()
         return {"child_id": child.id, "device_id": device.id,
-                "token": "devtok", "admin_id": admin.id}
+                "token": _dev_token(device), "admin_id": admin.id}
     finally:
         db.close()
 

@@ -88,3 +88,13 @@ coverage.xml
 .tox/
 .mypy_cache/
 .ruff_cache/
+
+# ==========================================
+# Bí mật & dữ liệu agent (KHÔNG commit)
+# ==========================================
+.secrets/
+.env
+agent/credentials.bin
+agent/local_token.txt
+agent/notifications.jsonl
+local_token.txt

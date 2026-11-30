@@ -17,16 +17,17 @@ def test_save_and_retrieve_event(tmp_path):
 
     cache = LocalCache(db_path=tmp_path / "test.db")
     cache.save_event(
-        event_type="app_start",
-        app_name="chrome",
-        timestamp=datetime.now(),
+        type="app_start",
+        subject="chrome",
+        ts=datetime.now(),
         client_event_id="abc-123",
     )
 
     pending = cache.get_pending_events()
     assert len(pending) == 1
-    assert pending[0]["app_name"] == "chrome"
-    assert pending[0]["event_type"] == "app_start"
+    assert pending[0]["subject"] == "chrome"
+    assert pending[0]["type"] == "app_start"
+    assert pending[0]["client_event_id"] == "abc-123"
 
 
 def test_mark_sent(tmp_path):
@@ -35,9 +36,9 @@ def test_mark_sent(tmp_path):
 
     cache = LocalCache(db_path=tmp_path / "test.db")
     eid = cache.save_event(
-        event_type="web_visit",
-        domain="google.com",
-        timestamp=datetime.now(),
+        type="domain_query",
+        subject="google.com",
+        ts=datetime.now(),
     )
     # Có 1 event chưa gửi
     assert cache.count_pending() == 1

@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}Nhật ký thay đổi - OGK{% endblock %}
+
+{% block content %}
+<div class="audit-page" data-role="{{ current_user.role }}">
+    {% if current_user.role == "child_view" %}
+    <h1>Bố mẹ đã thay đổi gì</h1>
+    <p class="subtitle">Mỗi lần bố mẹ đổi luật, khóa/mở máy hay trả lời yêu cầu của em đều được ghi ở đây,
+        kèm giá trị cũ và mới. Không ai sửa hay xóa được dòng nhật ký.</p>
+    {% else %}
+    <h1>Nhật ký thay đổi</h1>
+    <p class="subtitle">Ai làm gì, lúc nào, từ địa chỉ IP nào, giá trị cũ → mới (spec F4). Con xem được nhật ký này
+        (không kèm địa chỉ IP).</p>
+    <div class="card inline-form">
+        <label>Trẻ: <select id="child"><option value="">Tất cả</option></select></label>
+    </div>
+    {% endif %}
+
+    <div id="log"><p class="loading">Đang tải...</p></div>
+    <div class="inline-form" style="margin-top:12px">
+        <button class="btn-small" id="prev">← Mới hơn</button>
+        <span id="pageinfo" class="muted"></span>
+        <button class="btn-small" id="next">Cũ hơn →</button>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const esc = OGK.escapeHtml;
+const IS_CHILD = document.querySelector(".audit-page").dataset.role === "child_view";
+let page = 1;
+
+const ACTION_VI = {
+    login_success: "Đăng nhập", logout: "Đăng xuất", login_locked: "Tài khoản bị tạm khóa (sai mật khẩu)",
+    login_blocked_locked: "Đăng nhập khi đang bị khóa", register: "Đăng ký", change_password: "Đổi mật khẩu",
+    create_child: "Thêm hồ sơ trẻ", update_child: "Sửa hồ sơ trẻ", create_child_viewer: "Tạo tài khoản xem cho con",
+    create_enroll_code: "Tạo mã ghép đôi", device_enroll: "Ghép máy mới", remove_device: "Gỡ máy",
+    update_policy: "Đổi luật", lock_device: "Khóa máy từ xa", unlock_device: "Mở khóa máy",
+    add_time: "Cộng thêm 15 phút", respond_request: "Trả lời yêu cầu", delete_all_data: "Xóa toàn bộ dữ liệu",
+    retention_purge: "Tự xóa dữ liệu cũ",
+    clock_tamper: "Cảnh báo: đồng hồ máy bị chỉnh", policy_tampered: "Cảnh báo: luật trên máy bị sửa",
+    offline_fail_closed: "Máy mất kết nối quá lâu → khóa an toàn", local_data_deleted: "Dữ liệu trên máy bị xóa",
+    tray_unavailable: "Không hiện được biểu tượng → agent tự dừng",
+};
+function detailsHtml(it) {
+    const d = it.details || {};
+    const ch = d.changes;
+    if (ch && typeof ch === "object" && Object.keys(ch).length) {
+        return "<ul>" + Object.entries(ch).map(([k, v]) =>
+            `<li><b>${esc(OGK.FIELD_VI[k] || k)}</b>: <span class="diff-old">${esc(OGK.fmtPolicyValue(k, v.old))}</span> → <span class="diff-new">${esc(OGK.fmtPolicyValue(k, v.new))}</span></li>`
+        ).join("") + "</ul>";
+    }
+    const keep = Object.entries(d).filter(([k]) => !["changes", "command_id", "realtime_sent"].includes(k));
+    return keep.length ? `<span class="muted">${keep.map(([k, v]) => `${esc(k)}: ${esc(typeof v === "object" ? JSON.stringify(v) : v)}`).join(" · ")}</span>` : "";
+}
+
+async function load() {
+    const box = document.getElementById("log");
+    const sel = document.getElementById("child");
+    const q = new URLSearchParams({ page, page_size: 25 });
+    if (sel && sel.value) q.set("child_id", sel.value);
+    try {
+        const r = await OGK.json("/api/audit?" + q);
+        const items = r.items || [];
+        box.innerHTML = items.length ? `<table class="data-table"><thead><tr><th>Lúc</th><th>Ai</th><th>Việc</th>
+            <th>Chi tiết (cũ → mới)</th>${IS_CHILD ? "" : "<th>IP</th>"}</tr></thead><tbody>` +
+            items.map(it => `<tr><td>${OGK.formatDate(it.timestamp)}</td><td>${esc(it.username)}</td>
+                <td>${esc(ACTION_VI[it.action] || it.action)}<br><span class="muted">${esc(it.target || "")}</span></td>
+                <td>${detailsHtml(it)}</td>${IS_CHILD ? "" : `<td>${esc(it.ip_address || "")}</td>`}</tr>`).join("") +
+            "</tbody></table>" : `<p class="empty-state">Chưa có thay đổi nào.</p>`;
+        const pi = r.page_info;
+        document.getElementById("pageinfo").textContent = `Trang ${pi.page}/${Math.max(1, pi.total_pages)} · ${pi.total} dòng`;
+        document.getElementById("prev").disabled = !pi.has_prev;
+        document.getElementById("next").disabled = !pi.has_next;
+    } catch (e) {
+        box.innerHTML = `<p class="error-msg" style="display:block">${esc(e.message)}</p>`;
+    }
+}
+
+document.getElementById("prev").onclick = () => { if (page > 1) { page--; load(); } };
+document.getElementById("next").onclick = () => { page++; load(); };
+
+(async () => {
+    const sel = document.getElementById("child");
+    if (sel) {
+        try {
+            const r = await OGK.json("/api/children");
+            sel.insertAdjacentHTML("beforeend", r.items.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join(""));
+        } catch (e) { /* bỏ qua */ }
+        sel.onchange = () => { page = 1; load(); };
+    }
+    load();
+})();
+</script>
+{% endblock %}

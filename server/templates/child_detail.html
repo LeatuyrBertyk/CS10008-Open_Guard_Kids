@@ -2,147 +2,249 @@
 {% block title %}Chi tiết trẻ - OGK{% endblock %}
 
 {% block content %}
-<div class="child-detail">
-    <a href="/dashboard" class="back-link">← Quay lại</a>
-    <h1 id="child-name">Đang tải...</h1>
+<div class="detail-page" data-child-id="{{ child_id }}">
+    <a href="/dashboard" class="back-link">← Về trang chủ</a>
+    <h1 id="child-title">Đang tải...</h1>
 
-    <div class="info-grid">
-        <div class="info-card">
-            <h3>⏱️ Tổng thời gian (7 ngày)</h3>
-            <p class="big-number" id="total-minutes">--</p>
-            <p class="unit">phút</p>
+    <div class="stat-row" id="stats"></div>
+
+    <div class="card">
+        <div class="device-header">
+            <h3>Thời gian dùng máy mỗi ngày</h3>
+            <label>Khoảng:
+                <select id="days">
+                    <option value="7">7 ngày</option>
+                    <option value="14">14 ngày</option>
+                    <option value="30">30 ngày</option>
+                </select>
+            </label>
         </div>
-        <div class="info-card">
-            <h3>🚫 Lần bị chặn (7 ngày)</h3>
-            <p class="big-number" id="blocked-count">--</p>
-            <p class="unit">lần</p>
-        </div>
-        <div class="info-card">
-            <h3>🖥️ Thiết bị</h3>
-            <p id="device-info">--</p>
-        </div>
-        <div class="info-card">
-            <h3>🔑 Mã ghép đôi (hạn 10 phút)</h3>
-            <p style="font-size:0.85rem;color:#5a6675;margin:0 0 8px">
-                Tạo mã để con đăng ký máy mới (spec §2.3). Dùng 1 lần.
-            </p>
-            <button id="btn-gen-code" class="btn btn-primary" type="button">Tạo mã mới</button>
-            <p id="gen-code-out" style="margin-top:8px;font-family:monospace;font-size:1.1rem;letter-spacing:2px;display:none"></p>
-        </div>
+        <div id="chart-daily"></div>
     </div>
 
-    <div class="row">
-        <div class="col">
-            <h2>📱 Top ứng dụng</h2>
-            <table class="data-table" id="apps-table">
-                <thead><tr><th>Tên app</th><th>Phút</th><th>Lượt</th></tr></thead>
-                <tbody></tbody>
-            </table>
-        </div>
-        <div class="col">
-            <h2>🌐 Top website</h2>
-            <table class="data-table" id="domains-table">
-                <thead><tr><th>Domain</th><th>Truy cập</th></tr></thead>
-                <tbody></tbody>
-            </table>
-        </div>
+    <div class="grid-2">
+        <div class="card"><h3>Theo tuần</h3><div id="chart-weekly"></div></div>
+        <div class="card"><h3>Bị chặn nhiều nhất</h3><div id="top-blocked"></div></div>
+    </div>
+    <div class="grid-2">
+        <div class="card"><h3>Top 10 ứng dụng (phút)</h3><div id="chart-apps"></div></div>
+        <div class="card"><h3>Top 10 tên miền (lượt truy cập)</h3><div id="chart-domains"></div>
+            <p class="muted">Chỉ lưu tên miền chính (eTLD+1), không lưu URL đầy đủ hay tiêu đề trang.</p></div>
     </div>
 
-    <div class="row">
-        <h2>📜 Lịch sử sự kiện (gần nhất)</h2>
-        <div class="events-list" id="events-list"></div>
+    <div class="card">
+        <h3>Thiết bị của con</h3>
+        <div id="devices"></div>
+        <div class="inline-form" style="margin-top:12px">
+            <button class="btn-primary" id="btn-enroll">+ Tạo mã ghép đôi máy mới</button>
+        </div>
+        <div id="enroll-box"></div>
+    </div>
+
+    <div class="card">
+        <h3>Yêu cầu gần đây của con</h3>
+        <div id="requests"></div>
+        <p><a href="/requests">Xem và trả lời mọi yêu cầu →</a></p>
+    </div>
+
+    <div class="grid-2">
+        <div class="card">
+            <h3>Tài khoản xem của con</h3>
+            <p class="muted">Con đăng nhập web để xem cùng báo cáo, luật hiện tại và nhật ký thay đổi
+                (chỉ đọc, không sửa được gì).</p>
+            <form id="viewer-form" class="inline-form">
+                <label>Tên đăng nhập<br><input id="v-user" required minlength="3" maxlength="64"></label>
+                <label>Mật khẩu (≥ 10 ký tự)<br><input id="v-pass" type="password" required minlength="10" autocomplete="new-password"></label>
+                <button class="btn-primary" type="submit">Tạo</button>
+            </form>
+        </div>
+        <div class="card">
+            <h3>Hồ sơ</h3>
+            <form id="edit-form" class="inline-form">
+                <label>Tên gọi<br><input id="e-name" required maxlength="64"></label>
+                <label>Năm sinh<br><input id="e-year" type="number" min="1990" max="2100"></label>
+                <button class="btn-small primary" type="submit">Lưu</button>
+            </form>
+            <hr>
+            <h4>Xóa toàn bộ dữ liệu của con tôi</h4>
+            <p class="muted">Xóa trên server (sự kiện, yêu cầu, luật, thiết bị, hồ sơ) và gửi lệnh xóa
+                bộ đệm trên máy con. Không thể hoàn tác.</p>
+            <button class="btn-danger" id="btn-delete">Xóa toàn bộ dữ liệu</button>
+        </div>
     </div>
 </div>
 {% endblock %}
 
 {% block scripts %}
 <script>
-function escapeHtml(s) {
-    if (s == null) return "";
-    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const CHILD_ID = Number(document.querySelector(".detail-page").dataset.childId);
+const esc = OGK.escapeHtml;
+let childName = "";
+
+const REQ_TYPE = { extra_time: "Xin thêm giờ", report_false_block: "Báo chặn nhầm" };
+const REQ_STATUS = { pending: ["Đang chờ", "badge-pending"], approved: ["Đã duyệt", "badge-approved"],
+                     rejected: ["Từ chối", "badge-rejected"] };
+const BLOCK_TYPE = { blocked_app: "Ứng dụng", blocked_domain: "Tên miền" };
+
+function stat(label, value) {
+    return `<div class="stat"><div class="k">${esc(label)}</div><div class="v">${esc(value)}</div></div>`;
 }
 
-const token = localStorage.getItem("ogk_token");
-if (!token) window.location.href = "/login";
+function shortDate(d) { const p = d.split("-"); return `${p[2]}/${p[1]}`; }
 
-const childId = {{ child_id }};
-
-async function loadChildDetail() {
-    // Summary
-    const summaryResp = await fetch(`/api/reports/summary?child_id=${childId}&days=7`, {
-        headers: {"Authorization": "Bearer " + token},
-    });
-    if (summaryResp.status === 401) { localStorage.removeItem("ogk_token"); window.location.href = "/login"; return; }
-    const summary = await summaryResp.json();
-    document.getElementById("child-name").textContent = "👶 " + summary.child_name;
-    document.getElementById("total-minutes").textContent = Math.round(summary.total_minutes);
-    document.getElementById("blocked-count").textContent = summary.blocked_count;
-    if (summary.device) {
-        document.getElementById("device-info").innerHTML =
-            `<strong>${escapeHtml(summary.device.hostname)}</strong><br>
-             ${summary.device.is_online ? '🟢 Online' : '⚪ Offline'}<br>
-             Lần cuối: ${summary.device.last_seen ? new Date(summary.device.last_seen).toLocaleString('vi-VN') : '?'}`;
+function renderDevices(devs) {
+    const box = document.getElementById("devices");
+    if (!devs.length) {
+        box.innerHTML = `<p class="muted">Chưa ghép máy nào. Bấm "Tạo mã ghép đôi", rồi trên máy của con chạy
+            <code>python -m agent.enroll --code MÃ</code>.</p>`;
+        return;
     }
+    box.innerHTML = `<table class="data-table"><thead><tr><th>Máy</th><th>Trạng thái</th><th>Hôm nay</th>
+        <th>Hạn mức</th><th>Thao tác</th></tr></thead><tbody>` + devs.map(d => {
+        const p = d.policy || {};
+        const quota = p.weekday_max_minutes != null
+            ? `${p.weekday_max_minutes} phút` + (p.weekend_max_minutes != null ? ` · cuối tuần ${p.weekend_max_minutes} phút` : "")
+              + (p.granted_minutes_today ? ` (+${p.granted_minutes_today} phút hôm nay)` : "")
+            : "—";
+        return `<tr>
+            <td><b>${esc(d.hostname)}</b><br><span class="muted">${esc(d.os_version || "")}</span></td>
+            <td>${d.is_online ? '<span class="status-badge badge-online">trực tuyến</span>' : '<span class="status-badge badge-offline">ngoại tuyến</span>'}
+                ${d.is_locked ? '<span class="status-badge badge-rejected">đang khóa</span>' : ""}
+                <br><span class="muted">${OGK.formatDate(d.last_seen)}</span></td>
+            <td>${OGK.minutes(d.usage_today)}</td>
+            <td>${esc(quota)}</td>
+            <td class="actions">
+                <button class="btn-small danger" data-act="lock" data-id="${d.id}">Khóa ngay</button>
+                <button class="btn-small" data-act="unlock" data-id="${d.id}">Mở khóa</button>
+                <button class="btn-small primary" data-act="add-time" data-id="${d.id}">+15 phút</button>
+                <a class="btn-small" href="/child/${CHILD_ID}/policy?device_id=${d.id}">Sửa luật</a>
+                <button class="btn-small danger" data-act="remove" data-id="${d.id}" data-name="${esc(d.hostname)}">Gỡ</button>
+            </td></tr>`;
+    }).join("") + "</tbody></table>";
+}
 
-    // Apps
-    const appsTbody = document.querySelector("#apps-table tbody");
-    appsTbody.innerHTML = summary.top_apps.length === 0
-        ? '<tr><td colspan="3">Chưa có dữ liệu</td></tr>'
-        : summary.top_apps.map(a => `<tr><td>${a.name || '?'}</td><td>${a.minutes || 0}</td><td>${a.count || 0}</td></tr>`).join("");
+function renderRequests(reqs) {
+    const box = document.getElementById("requests");
+    if (!reqs.length) { box.innerHTML = `<p class="muted">Chưa có yêu cầu nào.</p>`; return; }
+    box.innerHTML = `<table class="data-table"><thead><tr><th>Lúc</th><th>Loại</th><th>Lý do của con</th>
+        <th>Trạng thái</th><th>Phản hồi</th></tr></thead><tbody>` + reqs.map(r => {
+        const st = REQ_STATUS[r.status] || [r.status, ""];
+        return `<tr><td>${OGK.formatDate(r.created_at)}</td><td>${esc(REQ_TYPE[r.request_type] || r.request_type)}
+            ${r.request_type === "extra_time" ? ` (${r.extra_minutes}′)` : ""}</td>
+            <td>${esc(r.reason)}</td><td><span class="status-badge ${st[1]}">${esc(st[0])}</span></td>
+            <td>${esc(r.parent_response || "")}</td></tr>`;
+    }).join("") + "</tbody></table>";
+}
 
-    // Domains
-    const domTbody = document.querySelector("#domains-table tbody");
-    domTbody.innerHTML = summary.top_domains.length === 0
-        ? '<tr><td colspan="2">Chưa có dữ liệu</td></tr>'
-        : summary.top_domains.map(d => `<tr><td>${d.name || '?'}</td><td>${d.visits || 0}</td></tr>`).join("");
+async function load() {
+    const days = document.getElementById("days").value;
+    try {
+        const r = await OGK.json(`/api/children/${CHILD_ID}?days=${days}&tz_offset_minutes=${OGK.tzOffset()}`);
+        childName = r.child_name;
+        document.getElementById("child-title").textContent =
+            r.child_name + (r.birth_year ? ` (${new Date().getFullYear() - r.birth_year} tuổi)` : "");
+        document.getElementById("e-name").value = r.child_name;
+        document.getElementById("e-year").value = r.birth_year || "";
 
-    // Events
-    if (summary.device) {
-        const evResp = await fetch(`/api/events?device_id=${summary.device.id}&page_size=50&days=7`, {
-            headers: {"Authorization": "Bearer " + token},
-        });
-        if (evResp.ok) {
-            const resp = await evResp.json();
-            const events = resp.items || [];
-            const evList = document.getElementById("events-list");
-            if (events.length === 0) {
-                evList.innerHTML = "<p>Chưa có sự kiện nào.</p>";
-            } else {
-                evList.innerHTML = events.map(e => {
-                    const icon = {
-                        'app_start': '▶️', 'app_end': '⏹️', 'app_blocked': '🚫',
-                        'web_visit': '🌐', 'web_blocked': '🚫', 'lock_screen': '🔒',
-                    }[e.event_type] || '📌';
-                    const color = e.event_type.includes('blocked') ? 'event-blocked' : '';
-                    return `<div class="event-row ${color}">
-                        <span class="event-icon">${icon}</span>
-                        <span class="event-type">${e.event_type}</span>
-                        <span class="event-name">${e.app_name || e.domain || ''}</span>
-                        <span class="event-time">${new Date(e.timestamp).toLocaleString('vi-VN')}</span>
-                    </div>`;
-                }).join("");
-            }
+        const avg = r.period_days ? Math.round(r.total_minutes / r.period_days) : 0;
+        document.getElementById("stats").innerHTML =
+            stat("Hôm nay", OGK.minutes(r.today ? r.today.minutes : 0)) +
+            stat(`Trung bình / ngày (${r.period_days} ngày)`, OGK.minutes(avg)) +
+            stat("Lượt bị chặn", String(r.blocked_count || 0)) +
+            stat("Số máy", String(r.devices.length));
+
+        OGK.barChart(document.getElementById("chart-daily"),
+            r.daily.map(d => ({ label: d.date, short: shortDate(d.date), value: d.minutes })),
+            { fmt: OGK.minutes, title: "Phút dùng máy mỗi ngày", labelHeader: "Ngày", valueHeader: "Thời gian",
+              emptyText: "Chưa có dữ liệu thời gian dùng máy" });
+        OGK.barChart(document.getElementById("chart-weekly"),
+            r.weekly.map(w => ({ label: "Tuần từ " + w.week_start, short: shortDate(w.week_start), value: w.minutes })),
+            { fmt: OGK.minutes, height: 160, title: "Phút dùng máy mỗi tuần", labelHeader: "Tuần", valueHeader: "Thời gian" });
+        OGK.barChart(document.getElementById("chart-apps"),
+            r.top_apps.map(a => ({ label: a.name, value: a.minutes })),
+            { horizontal: true, fmt: v => Math.round(v) + " phút", title: "Top ứng dụng", labelHeader: "Ứng dụng", valueHeader: "Phút" });
+        OGK.barChart(document.getElementById("chart-domains"),
+            r.top_domains.map(d => ({ label: d.name, value: d.visits })),
+            { horizontal: true, fmt: v => v + " lượt", title: "Top tên miền", labelHeader: "Tên miền", valueHeader: "Lượt" });
+
+        const tb = document.getElementById("top-blocked");
+        tb.innerHTML = (r.top_blocked || []).length
+            ? `<table class="data-table"><thead><tr><th>Loại</th><th>Tên</th><th>Số lần</th></tr></thead><tbody>` +
+              r.top_blocked.map(b => `<tr><td>${esc(BLOCK_TYPE[b.type] || b.type)}</td><td>${esc(b.name)}</td><td>${b.count}</td></tr>`).join("") +
+              "</tbody></table>"
+            : `<p class="muted">Không có lượt chặn nào trong khoảng này.</p>`;
+
+        renderDevices(r.devices);
+        renderRequests(r.requests || []);
+    } catch (e) {
+        document.getElementById("child-title").textContent = "Không tải được: " + e.message;
+    }
+}
+
+document.getElementById("days").addEventListener("change", load);
+
+document.getElementById("devices").addEventListener("click", async e => {
+    const b = e.target.closest("button[data-act]");
+    if (!b) return;
+    const id = b.dataset.id, act = b.dataset.act;
+    try {
+        if (act === "remove") {
+            if (!confirm(`Gỡ máy "${b.dataset.name}"? Máy sẽ bị thu hồi quyền và agent tự dừng.`)) return;
+            await OGK.json(`/api/devices/${id}`, { method: "DELETE" });
+            OGK.toast("Đã gỡ thiết bị");
+        } else {
+            const r = await OGK.json(`/api/devices/${id}/${act}`, { method: "POST" });
+            OGK.toast(r.message || (r.realtime_sent ? "Đã gửi lệnh tới máy" : "Máy offline — lệnh sẽ áp dụng khi máy kết nối lại"));
         }
-    }
-}
+        load();
+    } catch (err) { OGK.toast(err.message, "err"); }
+});
 
-loadChildDetail();
+document.getElementById("btn-enroll").addEventListener("click", async () => {
+    try {
+        const r = await OGK.json(`/api/devices/enroll-codes?child_id=${CHILD_ID}`, { method: "POST" });
+        document.getElementById("enroll-box").innerHTML = `
+            <div class="notice">Mã ghép đôi cho <b>${esc(r.child_name)}</b> (dùng 1 lần, hết hạn sau ${r.ttl_minutes} phút):
+            <div class="code-box">${esc(r.code)}</div>
+            Trên máy của con, chạy: <code>python -m agent.enroll --code ${esc(r.code)} --server ${esc(location.origin)}</code>
+            <br><span class="muted">Sau khi ghép, máy con sẽ hiện thông báo và biểu tượng ở khay hệ thống — hãy cho con biết.</span></div>`;
+    } catch (err) { OGK.toast(err.message, "err"); }
+});
 
-// Nút "Tạo mã mới": gọi API tạo mã ghép đôi, hiện mã + thời điểm hết hạn.
-(function initEnrollCode() {
-    const btn = document.getElementById("btn-gen-code");
-    const out = document.getElementById("gen-code-out");
-    if (!btn || !out) return;
-    btn.addEventListener("click", async () => {
-        const r = await fetch(`/api/devices/enroll-codes?child_id=${childId}`, {
-            headers: {"Authorization": "Bearer " + token},
-        });
-        out.style.display = "block";
-        if (!r.ok) { out.textContent = "⚠️ Lỗi: " + (await r.json()).detail; return; }
-        const d = await r.json();
-        out.textContent = d.code + "  (hết hạn " + new Date(d.expires_at + "Z").toLocaleTimeString('vi-VN') + ")";
-        btn.textContent = "Tạo mã khác";
-    });
-})();
+document.getElementById("viewer-form").addEventListener("submit", async e => {
+    e.preventDefault();
+    try {
+        const r = await OGK.json(`/api/children/${CHILD_ID}/viewer`, { method: "POST", body: {
+            username: document.getElementById("v-user").value.trim(),
+            password: document.getElementById("v-pass").value } });
+        e.target.reset();
+        OGK.toast(`Đã tạo tài khoản xem "${r.username}" cho con`);
+    } catch (err) { OGK.toast(err.message, "err"); }
+});
+
+document.getElementById("edit-form").addEventListener("submit", async e => {
+    e.preventDefault();
+    try {
+        const y = document.getElementById("e-year").value;
+        await OGK.json(`/api/children/${CHILD_ID}`, { method: "PATCH", body: {
+            name: document.getElementById("e-name").value.trim(), birth_year: y ? Number(y) : null } });
+        OGK.toast("Đã lưu hồ sơ");
+        load();
+    } catch (err) { OGK.toast(err.message, "err"); }
+});
+
+document.getElementById("btn-delete").addEventListener("click", async () => {
+    const typed = prompt(`Gõ đúng tên "${childName}" để xác nhận xóa TOÀN BỘ dữ liệu của con:`);
+    if (typed === null) return;
+    if (typed.trim() !== childName) { OGK.toast("Tên không khớp — đã hủy", "err"); return; }
+    try {
+        await OGK.json(`/api/children/${CHILD_ID}/delete-data`, { method: "POST" });
+        alert("Đã xóa toàn bộ dữ liệu. Lệnh xóa bộ đệm đã gửi tới các máy đang kết nối.");
+        location.href = "/dashboard";
+    } catch (err) { OGK.toast(err.message, "err"); }
+});
+
+load();
+setInterval(load, 60000);
 </script>
 {% endblock %}

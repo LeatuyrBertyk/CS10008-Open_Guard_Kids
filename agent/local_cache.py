@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import List, Optional, Dict, Any
 
 from shared.constants import (
+    EVENT_TYPES,
     AGENT_LOCAL_DB,
     MAX_LOCAL_EVENTS,
     EVENT_FLUSH_BATCH_SIZE,
@@ -25,9 +26,19 @@ from shared.constants import (
 
 logger = logging.getLogger("ogk.agent.cache")
 
-# Đường dẫn file DB local
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = PROJECT_ROOT / AGENT_LOCAL_DB
+def default_db_path() -> Path:
+    from agent.config import data_dir
+    return data_dir() / Path(AGENT_LOCAL_DB).name
+
+
+# Tương thích tên cũ
+DB_PATH = None
+
+# Bản cũ dùng tên loại sự kiện khác → ánh xạ sang tập đóng của spec F3
+_LEGACY_TYPES = {
+    "app_end": "app_stop", "app_blocked": "blocked_app", "web_visit": "domain_query",
+    "web_blocked": "blocked_domain", "force_locked": "locked",
+}
 
 
 class LocalCache:
@@ -39,7 +50,7 @@ class LocalCache:
         Args:
             db_path: đường dẫn file .db, mặc định dùng AGENT_LOCAL_DB
         """
-        self.db_path = db_path or DB_PATH
+        self.db_path = Path(db_path) if db_path else default_db_path()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._init_db()
@@ -49,16 +60,18 @@ class LocalCache:
         with self._lock:
             conn = sqlite3.connect(str(self.db_path))
             try:
+                cols = [r[1] for r in conn.execute("PRAGMA table_info(pending_events)")]
+                if cols and "event_type" in cols:
+                    self._migrate_legacy(conn)
+                # Lược đồ sự kiện spec F3 (server bổ sung device_id/child_id/policy_id)
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS pending_events (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        event_type TEXT NOT NULL,
-                        app_name TEXT,
-                        domain TEXT,
-                        duration_seconds INTEGER DEFAULT 0,
-                        timestamp TEXT NOT NULL,
+                        type TEXT NOT NULL,
+                        subject TEXT,
+                        duration_sec INTEGER DEFAULT 0,
+                        ts TEXT NOT NULL,
                         client_event_id TEXT,
-                        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                         sent INTEGER DEFAULT 0
                     )
                 """)
@@ -76,23 +89,36 @@ class LocalCache:
             finally:
                 conn.close()
 
+    @staticmethod
+    def _migrate_legacy(conn: sqlite3.Connection) -> None:
+        """Chuyển hàng đợi lược đồ cũ (event_type/app_name/domain) sang lược đồ spec."""
+        rows = conn.execute("SELECT event_type, app_name, domain, duration_seconds, timestamp, "
+                            "client_event_id FROM pending_events WHERE sent = 0").fetchall()
+        conn.execute("ALTER TABLE pending_events RENAME TO pending_events_legacy")
+        conn.execute("""CREATE TABLE pending_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, subject TEXT,
+            duration_sec INTEGER DEFAULT 0, ts TEXT NOT NULL, client_event_id TEXT,
+            sent INTEGER DEFAULT 0)""")
+        for et, app, dom, dur, ts, cid in rows:
+            et = _LEGACY_TYPES.get(et, et)
+            if et not in EVENT_TYPES:
+                continue  # cảnh báo hệ thống cũ không thuộc lược đồ sự kiện
+            conn.execute("INSERT INTO pending_events (type, subject, duration_sec, ts, client_event_id) "
+                         "VALUES (?, ?, ?, ?, ?)", (et, dom or app or None, dur or 0, ts, cid))
+        conn.execute("DROP TABLE pending_events_legacy")
+
     # ==========================================
     # Events
     # ==========================================
     def save_event(
         self,
-        event_type: str,
-        timestamp: datetime,
-        app_name: Optional[str] = None,
-        domain: Optional[str] = None,
-        duration_seconds: int = 0,
+        type: str,
+        ts: datetime,
+        subject: Optional[str] = None,
+        duration_sec: int = 0,
         client_event_id: Optional[str] = None,
     ) -> int:
-        """Lưu 1 sự kiện vào cache local.
-
-        Returns:
-            ID của event vừa lưu
-        """
+        """Lưu 1 sự kiện (lược đồ spec F3) vào hàng đợi cục bộ."""
         with self._lock:
             conn = sqlite3.connect(str(self.db_path))
             try:
@@ -100,17 +126,9 @@ class LocalCache:
                 self._cleanup_if_needed(conn)
 
                 cur = conn.execute(
-                    """INSERT INTO pending_events
-                       (event_type, app_name, domain, duration_seconds, timestamp, client_event_id)
-                       VALUES (?, ?, ?, ?, ?, ?)""",
-                    (
-                        event_type,
-                        app_name,
-                        domain,
-                        duration_seconds,
-                        timestamp.isoformat(),
-                        client_event_id,
-                    ),
+                    """INSERT INTO pending_events (type, subject, duration_sec, ts, client_event_id)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    (type, subject, int(duration_sec or 0), ts.isoformat(), client_event_id),
                 )
                 conn.commit()
                 return cur.lastrowid
@@ -157,6 +175,28 @@ class LocalCache:
             try:
                 conn.execute("DELETE FROM pending_events WHERE sent = 1")
                 conn.commit()
+            finally:
+                conn.close()
+
+    def purge_all(self) -> int:
+        """Xóa TOÀN BỘ dữ liệu cục bộ (spec F3: 'Xóa toàn bộ dữ liệu').
+
+        Xóa: mọi pending_events + toàn bộ app_state, NGOẠI TRỪ các khóa
+        định danh thiết bị (device_id, my_key) — agent phải giữ lại để
+        vẫn reconnect/gọi được server.
+
+        Returns:
+            Số sự kiện đã xóa.
+        """
+        with self._lock:
+            conn = sqlite3.connect(str(self.db_path))
+            try:
+                cur = conn.execute("DELETE FROM pending_events")
+                conn.execute(
+                    "DELETE FROM app_state WHERE key NOT IN ('device_id', 'my_key')"
+                )
+                conn.commit()
+                return int(cur.rowcount)
             finally:
                 conn.close()
 
@@ -240,6 +280,48 @@ class LocalCache:
         today = self._today_str()
         # Chuỗi 'YYYY-MM-DD' so bằng lexicographic tương đương so ngày
         return today if today > state_date else state_date
+
+    def get_usage_date(self) -> str:
+        """Ngày (giờ máy trẻ, YYYY-MM-DD) mà bộ đếm phút hiện tại thuộc về."""
+        self.get_usage_today()
+        return self._usage_state().get("date") or self._today_str()
+
+    # ==========================================
+    # Hoạt động hôm nay (cho tab "Hôm nay em đã dùng gì", tính cục bộ)
+    # ==========================================
+    def add_app_seconds(self, app: str, seconds: float) -> None:
+        if not app or seconds <= 0:
+            return
+        st = self._today_activity()
+        st["apps"][app] = round(st["apps"].get(app, 0) + seconds, 1)
+        self.set_state("today_activity", st)
+
+    def add_blocked(self, kind: str, subject: str) -> None:
+        st = self._today_activity()
+        st["blocked"] = int(st.get("blocked", 0)) + 1
+        recent = st.setdefault("recent_blocked", [])
+        recent.append({"kind": kind, "subject": subject, "at": datetime.now().strftime("%H:%M")})
+        st["recent_blocked"] = recent[-10:]
+        self.set_state("today_activity", st)
+
+    def add_domain(self, domain: str) -> None:
+        if not domain:
+            return
+        st = self._today_activity()
+        st["domains"][domain] = int(st["domains"].get(domain, 0)) + 1
+        self.set_state("today_activity", st)
+
+    def get_today_activity(self) -> dict:
+        return self._today_activity()
+
+    def _today_activity(self) -> dict:
+        st = self.get_state("today_activity") or {}
+        day = self._monotonic_day(st.get("date", "")) if st.get("date") else self._today_str()
+        if st.get("date") != day:
+            st = {"date": day, "apps": {}, "domains": {}, "blocked": 0, "recent_blocked": []}
+        st.setdefault("apps", {})
+        st.setdefault("domains", {})
+        return st
 
     def get_usage_today(self) -> int:
         """Lấy số phút đã dùng hôm nay (tính từ lần reset gần nhất).

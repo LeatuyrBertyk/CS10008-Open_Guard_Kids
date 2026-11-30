@@ -41,6 +41,18 @@ def test_warnings_fire_at_10_5_1(tmp_path):
     assert sorted(fired) == [1, 5, 10], f"đợi [1,5,10], nhận {fired}"
 
 
+def test_sudden_low_quota_warns_once(tmp_path):
+    """Phụ huynh hạ hạn mức còn 1 phút: chỉ 1 cảnh báo (ngưỡng 1), không dồn 10/5/1."""
+    cache = _cache(tmp_path)
+    fired = []
+    st = ScreenTimeCounter(cache, on_quota_warning=lambda rem, th: fired.append(th))
+    st.set_limit(1)
+    t = datetime(2026, 1, 1, 10, 0)
+    st.check_quota(used=0, now_dt=t)
+    st.check_quota(used=0, now_dt=t)
+    assert fired == [1]
+
+
 def test_warning_fires_once_per_day(tmp_path):
     """Mỗi ngưỡng chỉ cảnh báo 1 lần trong ngày (không lặp lại)."""
     cache = _cache(tmp_path)

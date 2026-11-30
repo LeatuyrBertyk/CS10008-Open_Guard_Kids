@@ -1,200 +1,208 @@
-"""Khởi tạo database: tạo bảng + user admin mặc định.
+"""Khởi tạo database: tạo bảng, migration nhẹ, admin + dữ liệu demo.
 
-Chạy lệnh:
-    python -m server.db.init_db
+Chạy:
+    python -m server.db.init_db            # tạo bảng + admin + demo
+    python -m server.db.init_db --no-demo  # không tạo dữ liệu demo
+
+Mật khẩu admin lấy từ biến môi trường OGK_ADMIN_PASSWORD; nếu không đặt,
+script SINH NGẪU NHIÊN và in ra MỘT LẦN (không có mật khẩu viết cứng).
 """
 
+import shutil
+import sqlite3
 import sys
 import secrets
+from datetime import datetime, timedelta
 from pathlib import Path
 
-# Thêm project root vào sys.path để import được các module
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-import bcrypt
-
-from server.db.session import engine, Base, SessionLocal
-from server.db.models import User, Child, Device, Policy, EnrollCode
-from server.config import (
-    DEFAULT_ADMIN_USERNAME,
-    DEFAULT_ADMIN_PASSWORD,
-    DEFAULT_ADMIN_FULLNAME,
+from server.db import session as db_session  # noqa: E402
+from server.db.session import Base  # noqa: E402
+from server.db.models import User, Child, EnrollCode  # noqa: E402
+from server import config as server_config  # noqa: E402
+from server.config import (  # noqa: E402
+    DEFAULT_ADMIN_USERNAME, DEFAULT_ADMIN_PASSWORD, DEFAULT_ADMIN_FULLNAME,
     print_config,
-    DB_PATH,
-    BCRYPT_ROUNDS,
 )
 
 
-def create_all_tables() -> None:
-    """Tạo tất cả bảng trong database (nếu chưa tồn tại)."""
-    import sqlite3
-    print("[1/3] Tạo bảng...")
-    Base.metadata.create_all(bind=engine)
+# Đọc lúc gọi (không chốt lúc import) để test/đổi cấu hình dùng đúng DB
+def _db_path() -> Path:
+    return Path(server_config.DB_PATH)
 
-    # Migration nhẹ: thêm cột mới cho DB cũ (create_all không thêm cột).
+
+def _engine():
+    return db_session.engine
+
+
+def SessionLocal():
+    return db_session.SessionLocal()
+from server.auth import hash_password  # noqa: E402
+
+_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+
+def _random_password() -> str:
+    return secrets.token_urlsafe(12)  # 16 ký tự, > 10 ký tự tối thiểu
+
+
+def _legacy_incompatible(conn: sqlite3.Connection) -> str:
+    """Lý do DB cũ không tương thích (rỗng nếu OK)."""
+    def cols(table):
+        return [r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+    dev = cols("devices")
+    if dev and "token_hash" in dev:
+        return "bảng devices dùng token dài hạn cũ (F5: chuyển sang access 15 phút + refresh)"
+    ev = cols("events")
+    if ev and "ts" not in ev:
+        return "bảng events chưa theo lược đồ spec F3 (ts, type, subject, ...)"
+    return ""
+
+
+def migrate_or_reset() -> bool:
+    """Nếu DB cũ không tương thích: sao lưu rồi tạo mới (trả True)."""
+    db_path = _db_path()
+    if not db_path.exists():
+        return False
+    conn = sqlite3.connect(str(db_path))
     try:
-        conn = sqlite3.connect(str(DB_PATH))
-        cols = [r[1] for r in conn.execute("PRAGMA table_info(policies)").fetchall()]
-        if "blocked_app_hashes" not in cols:
-            conn.execute("ALTER TABLE policies ADD COLUMN blocked_app_hashes JSON")
-            conn.commit()
-            print("      (migration) thêm cột policies.blocked_app_hashes (SHA-256, spec F2)")
-        if "version" not in cols:
-            conn.execute(
-                "ALTER TABLE policies ADD COLUMN version INTEGER NOT NULL DEFAULT 1"
-            )
-            conn.commit()
-            print("      (migration) thêm cột policies.version (F4: đánh số phiên bản)")
+        reason = _legacy_incompatible(conn)
+    finally:
         conn.close()
-    except Exception as e:
-        print(f"      (lưu ý) migration cột policies: {e}")
-    print(f"      OK - database: {DB_PATH}")
+    if not reason:
+        return False
+    backup = db_path.with_name(f"{db_path.stem}.legacy-{datetime.now():%Y%m%d-%H%M%S}.db")
+    _engine().dispose()
+    # WAL: gộp nhật ký vào file chính trước khi chuyển (sao lưu đầy đủ)
+    try:
+        c = sqlite3.connect(str(db_path))
+        c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        c.close()
+    except sqlite3.Error:
+        pass
+    shutil.move(str(db_path), str(backup))
+    for suffix in ("-wal", "-shm"):
+        side = Path(str(db_path) + suffix)
+        if side.exists():
+            side.unlink()
+    print(f"      (migration) DB cũ không tương thích: {reason}")
+    print(f"      (migration) đã sao lưu sang {backup.name} và tạo DB mới — cần ghép đôi lại agent")
+    return True
+
+
+def add_missing_columns() -> None:
+    engine = _engine()
+    conn = sqlite3.connect(str(_db_path()))
+    try:
+        for table in Base.metadata.tables.values():
+            existing = {r[1] for r in conn.execute(f"PRAGMA table_info({table.name})").fetchall()}
+            if not existing:
+                continue
+            for col in table.columns:
+                if col.name in existing:
+                    continue
+                coltype = col.type.compile(dialect=engine.dialect)
+                default = ""
+                if not col.nullable:
+                    d = col.default.arg if col.default is not None and not callable(col.default.arg) else None
+                    if d is None:
+                        d = 0 if "INT" in coltype.upper() or "BOOL" in coltype.upper() else "''"
+                    default = f" NOT NULL DEFAULT {int(d) if isinstance(d, bool) else d}"
+                conn.execute(f"ALTER TABLE {table.name} ADD COLUMN {col.name} {coltype}{default}")
+                print(f"      (migration) thêm cột {table.name}.{col.name}")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def ensure_schema() -> bool:
+    """Đảm bảo lược đồ DB khớp phiên bản mã (gọi cả khi server khởi động).
+
+    DB cũ không tương thích → sao lưu (*.legacy-*.db) rồi tạo mới; DB tương
+    thích → thêm cột còn thiếu (create_all không thêm cột). True = đã tạo mới."""
+    _db_path().parent.mkdir(parents=True, exist_ok=True)
+    reset = migrate_or_reset()
+    Base.metadata.create_all(bind=_engine())
+    add_missing_columns()
+    return reset
+
+
+def create_all_tables() -> None:
+    print("[1/3] Tạo bảng...")
+    ensure_schema()
+    print(f"      OK - database: {_db_path()}")
 
 
 def create_default_admin() -> None:
-    """Tạo user admin mặc định nếu chưa có user nào."""
     print("[2/3] Tạo user admin...")
     db = SessionLocal()
     try:
-        existing = db.query(User).filter(User.username == DEFAULT_ADMIN_USERNAME).first()
-        if existing:
+        if db.query(User).filter(User.username == DEFAULT_ADMIN_USERNAME).first():
             print(f"      Bỏ qua - user '{DEFAULT_ADMIN_USERNAME}' đã tồn tại")
             return
-
-        # Hash mật khẩu bằng bcrypt
-        password_hash = bcrypt.hashpw(
-            DEFAULT_ADMIN_PASSWORD.encode("utf-8"),
-            bcrypt.gensalt(rounds=BCRYPT_ROUNDS),
-        ).decode("utf-8")
-
-        admin = User(
-            username=DEFAULT_ADMIN_USERNAME,
-            password_hash=password_hash,
-            full_name=DEFAULT_ADMIN_FULLNAME,
-            role="admin",
-            is_active=True,
-        )
-        db.add(admin)
+        password = DEFAULT_ADMIN_PASSWORD or _random_password()
+        db.add(User(username=DEFAULT_ADMIN_USERNAME, password_hash=hash_password(password),
+                    full_name=DEFAULT_ADMIN_FULLNAME, role="admin", is_active=True))
         db.commit()
-        print(f"      OK - user: {DEFAULT_ADMIN_USERNAME} / {DEFAULT_ADMIN_PASSWORD}")
+        shown = password if not DEFAULT_ADMIN_PASSWORD else "(lấy từ OGK_ADMIN_PASSWORD)"
+        print(f"      OK - admin: {DEFAULT_ADMIN_USERNAME} / {shown}")
+        if not DEFAULT_ADMIN_PASSWORD:
+            print("      ⚠️  Ghi lại mật khẩu này — sẽ không hiển thị lại.")
     finally:
         db.close()
 
 
 def create_demo_data() -> None:
-    """Tạo dữ liệu mẫu để demo (1 child + 1 device + 1 policy)."""
-    print("[3/3] Tạo dữ liệu mẫu...")
+    """Phụ huynh demo + 1 trẻ 6–11 tuổi + 1 mã ghép đôi (hạn 10 phút).
+
+    KHÔNG tạo thiết bị giả: thiết bị chỉ có được qua ghép đôi thật
+    (python -m agent.enroll --code <MÃ>), đúng luồng đồng ý §2.3.
+    """
+    print("[3/3] Tạo dữ liệu demo...")
     db = SessionLocal()
     try:
-        # Chỉ tạo nếu chưa có child nào
-        if db.query(Child).count() > 0:
-            print("      Bỏ qua - đã có dữ liệu")
+        if db.query(User).filter(User.username == "phuhuynh").first():
+            print("      Bỏ qua - đã có phụ huynh demo")
             return
-
-        admin = db.query(User).filter(User.role == "admin").first()
-        if not admin:
-            print("      Bỏ qua - chưa có admin")
-            return
-
-        # Tạo 1 child mẫu
-        child = Child(
-            parent_id=admin.id,
-            name="Nguyễn Văn An (demo)",
-            birth_year=2012,
-            notes="Học sinh lớp 7 - dữ liệu mẫu để test"
-        )
+        import os
+        pw = os.environ.get("OGK_DEMO_PASSWORD") or _random_password()
+        parent = User(username="phuhuynh", password_hash=hash_password(pw),
+                      full_name="Phụ huynh demo", role="parent", is_active=True)
+        db.add(parent)
+        db.commit()
+        db.refresh(parent)
+        child = Child(parent_id=parent.id, name="An (demo)",
+                      birth_year=datetime.utcnow().year - 9)
         db.add(child)
         db.commit()
         db.refresh(child)
-
-        # Tạo 1 device mẫu
-        device = Device(
-            child_id=child.id,
-            hostname="LAPTOP-DEMO",
-            os_version="Windows 11 Pro 23H2",
-            mac_address="AA:BB:CC:DD:EE:FF",
-            # Token demo - trong thực tế sẽ sinh ngẫu nhiên khi enroll
-            token_hash=bcrypt.hashpw(
-                b"demo-device-token-12345",
-                bcrypt.gensalt(rounds=BCRYPT_ROUNDS),
-            ).decode("utf-8"),
-            is_active=True,
-        )
-        db.add(device)
-        db.commit()
-        db.refresh(device)
-
-        # Tạo policy mặc định
-        policy = Policy(
-            device_id=device.id,
-            max_minutes_per_day=120,  # 2 tiếng/ngày
-            blocked_apps=["steam", "discord", "riotclient"],
-            blocked_domains=["facebook.com", "tiktok.com"],
-            allowed_domains=[],
-            schedule={
-                "mon": [{"start": "19:00", "end": "21:00"}],
-                "tue": [{"start": "19:00", "end": "21:00"}],
-                "wed": [{"start": "19:00", "end": "21:00"}],
-                "thu": [{"start": "19:00", "end": "21:00"}],
-                "fri": [{"start": "19:00", "end": "22:00"}],
-                "sat": [{"start": "14:00", "end": "22:00"}],
-                "sun": [{"start": "14:00", "end": "22:00"}],
-            },
-            bedtime_start="22:00",
-            bedtime_end="06:00",
-        )
-        db.add(policy)
-        db.commit()
-
-        # Tạo 1 mã enroll demo (spec §2.3: mã 8 ký tự, hạn 10 phút)
-        from datetime import datetime, timedelta
-        import secrets as _secrets
-        _alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
-        demo_enroll_code = "".join(_secrets.choice(_alphabet) for _ in range(8))
         now = datetime.utcnow()
-        enroll_row = EnrollCode(
-            code=demo_enroll_code,
-            parent_id=admin.id,
-            child_id=child.id,
-            created_at=now,
-            expires_at=now + timedelta(minutes=10),
-        )
-        db.add(enroll_row)
+        code = "".join(secrets.choice(_ALPHABET) for _ in range(8))
+        db.add(EnrollCode(code=code, parent_id=parent.id, child_id=child.id,
+                          created_at=now, expires_at=now + timedelta(minutes=10)))
         db.commit()
-
-        print(f"      OK - child: {child.name}")
-        print(f"      OK - device: {device.hostname}")
-        print(f"      OK - enroll code demo: {demo_enroll_code} (hạn 10 phút)")
-        print(f"      OK - device token demo: demo-device-token-12345")
+        print(f"      OK - phụ huynh demo: phuhuynh / {pw if not os.environ.get('OGK_DEMO_PASSWORD') else '(OGK_DEMO_PASSWORD)'}")
+        print(f"      OK - trẻ: {child.name} (9 tuổi)")
+        print(f"      OK - mã ghép đôi: {code} (hạn 10 phút; tạo mã mới trên dashboard)")
     finally:
         db.close()
 
 
 def main() -> None:
-    """Hàm main: chạy tất cả bước khởi tạo."""
     print()
     print_config()
     print()
-
-    # Tạo thư mục chứa database nếu chưa có
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-
     create_all_tables()
     create_default_admin()
-    create_demo_data()
-
+    if "--no-demo" not in sys.argv:
+        create_demo_data()
     print()
     print("=" * 60)
-    print("Khởi tạo database HOÀN TẤT!")
+    print("Khởi tạo database HOÀN TẤT!  Chạy server: python -m server.main")
     print("=" * 60)
-    print(f"  Đăng nhập:  username = '{DEFAULT_ADMIN_USERNAME}'")
-    print(f"              password = '{DEFAULT_ADMIN_PASSWORD}'")
-    print(f"  Database:   {DB_PATH}")
-    print("  Chạy server: uvicorn server.main:app --reload")
-    print("=" * 60)
-    print()
 
 
 if __name__ == "__main__":

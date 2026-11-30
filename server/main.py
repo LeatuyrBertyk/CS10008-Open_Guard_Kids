@@ -14,6 +14,7 @@ Tính năng đã tích hợp (theo yêu cầu 2.2):
 
 import sys
 import ssl
+import threading
 from pathlib import Path
 
 # Đảm bảo project root nằm trong sys.path
@@ -32,11 +33,12 @@ from server.config import (
     PROJECT_ROOT, print_config, is_production,
 )
 from server.routers import auth, devices, policies, events, reports, requests as requests_router
+from server.routers import children as children_router
 from server.routers.devices import get_device_by_token
 from server.routers import audit as audit_router
 from server.rate_limiter import setup_rate_limiting
 from server.services.ws_manager import ws_manager
-from server.auth import decode_access_token
+from server.auth import resolve_user
 from server.db.session import get_db
 from server.db.models import User
 
@@ -52,14 +54,30 @@ app = FastAPI(
     redoc_url=None if is_production() else "/redoc",
 )
 
-# CORS - cho phép Agent và Dashboard gọi API
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # TODO: giới hạn trong production
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# CORS: dashboard phục vụ cùng origin nên KHÔNG cần CORS. Chỉ bật khi
+# cấu hình rõ danh sách origin (không bao giờ "*" kèm cookie phiên).
+import os as _os
+_cors = [o.strip() for o in _os.environ.get("OGK_CORS_ORIGINS", "").split(",") if o.strip()]
+if _cors:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Content-Type", "X-CSRF-Token"],
+    )
+
+
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    """Header bảo mật cơ bản cho dashboard."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    if USE_HTTPS:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    return response
 
 # ==========================================
 # Rate Limiting (yêu cầu 2.2: giới hạn tần suất)
@@ -85,10 +103,77 @@ app.include_router(devices.router)
 app.include_router(policies.router)
 app.include_router(events.agent_router)
 app.include_router(events.parent_router)
+app.include_router(children_router.router)  # F4: 1:n:m + F3 delete-data
 app.include_router(reports.router)
 app.include_router(requests_router.agent_router)
 app.include_router(requests_router.parent_router)
 app.include_router(audit_router.router)  # NT5: con xem audit log
+
+
+# ==========================================
+# F3: Tác vụ purge dữ liệu hết hạn (chạy nền, 1 worker)
+# - Chạy NGAY LẬP TỨC khi server khởi động
+# - Sau đó lặp mỗi RETENTION_PURGE_INTERVAL_SECONDS (mặc định 1 ngày)
+# Session riêng cho mỗi lần chạy (không giữ session qua các lần lặp)
+# ==========================================
+def _retention_purge_loop():
+    """Vòng lặp purge định kỳ (chạy trong daemon thread)."""
+    import logging
+    from shared.constants import RETENTION_PURGE_INTERVAL_SECONDS
+    from server.services import retention_service
+    from server.db.session import SessionLocal
+
+    log = logging.getLogger("ogk.server.retention")
+    while True:
+        try:
+            db = SessionLocal()
+            try:
+                retention_service.purge_expired_data(db)  # tự commit
+            finally:
+                db.close()
+        except Exception as e:
+            # Không được phép crash thread vì purge lỗi (DB khóa, ...)
+            log.warning(f"Purge retention thất bại (thử lại chu kỳ sau): {e}")
+        import time
+        time.sleep(RETENTION_PURGE_INTERVAL_SECONDS)
+
+
+def _start_retention_purge():
+    """Khởi tạo tác vụ purge: chạy 1 lần ngay + thread nền định kỳ."""
+    from server.services import retention_service
+    from server.db.session import SessionLocal
+
+    db = SessionLocal()
+    try:
+        retention_service.purge_expired_data(db)  # purge ngay khi boot
+    except Exception:
+        import logging
+        logging.getLogger("ogk.server.retention").warning(
+            "Purge khi khởi động thất bại (tác vụ nền sẽ thử lại)", exc_info=True
+        )
+    finally:
+        db.close()
+
+    threading.Thread(
+        target=_retention_purge_loop,
+        name="retention-purge",
+        daemon=True,
+    ).start()
+
+
+@app.on_event("startup")
+def _on_app_startup():
+    # Lược đồ DB phải khớp phiên bản mã (DB cũ: sao lưu + tạo mới, hoặc thêm cột)
+    import logging
+    from server.db.init_db import ensure_schema
+    try:
+        if ensure_schema():
+            logging.getLogger("ogk.server").warning(
+                "DB cũ không tương thích đã được sao lưu (*.legacy-*.db) và tạo mới — "
+                "cần tạo tài khoản và ghép đôi lại agent")
+    except Exception:
+        logging.getLogger("ogk.server").exception("Không kiểm tra được lược đồ DB")
+    _start_retention_purge()
 
 
 # ==========================================
@@ -104,10 +189,12 @@ async def websocket_agent_endpoint(websocket: WebSocket, device_id: int):
     - {"action": "policy_update", "policy": {...}} - đổi policy ngay
     - {"action": "reboot_required"} - yêu cầu restart
 
-    Xác thực (audit #15, spec F5): agent phải kèm device token hợp lệ
-    (?token=...) khớp với device_id trong path. Không khớp → close 1008.
+    Xác thực (audit #15, spec F5): agent phải kèm access token thiết bị hợp
+    lệ khớp với device_id trong path — ưu tiên header Authorization: Bearer
+    (không lộ vào access log); ?token= chỉ để tương thích. Sai → close 1008.
     """
-    token = websocket.query_params.get("token", "")
+    auth = websocket.headers.get("authorization", "")
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else websocket.query_params.get("token", "")
     db = next(get_db())
     try:
         device = get_device_by_token(db, token)
@@ -157,87 +244,92 @@ def health():
 
 
 # ==========================================
-# Trang web (HTML)
+# Trang web (HTML) — xác thực bằng cookie phiên phía server (spec F5)
 # ==========================================
 def _current_user_from_request(request: Request) -> User | None:
-    """Lấy user hiện tại từ token trong query string (trang web render bằng cookie/localStorage).
-
-    Các trang HTML được mở trực tiếp bằng trình duyệt, token JWT do JS lưu trong
-    localStorage nên không gửi kèm header. Vì vậy các trang đọc token từ
-    query string (?token=...) hoặc từ header Authorization (nếu có).
-
-    Trả về None nếu không có token hợp lệ -> template không render navbar.
-    """
-    token = request.query_params.get("token")
-
-    if not token:
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header.lower().startswith("bearer "):
-            token = auth_header[7:].strip()
-
-    if not token:
-        return None
-
-    payload = decode_access_token(token)
-    if not payload:
-        return None
-
-    username = payload.get("sub")
-    if not username:
-        return None
-
     db = next(get_db())
     try:
-        user = db.query(User).filter(User.username == username).first()
-        return user if user and user.is_active else None
+        res = resolve_user(db, request)
+        if not res:
+            return None
+        user = res[0]
+        db.expunge(user)
+        return user
     finally:
         db.close()
+
+
+def _page(request: Request, template: str, need_login: bool = True,
+          roles: tuple = (), **ctx):
+    user = _current_user_from_request(request)
+    if need_login and user is None:
+        return RedirectResponse(url="/login", status_code=302)
+    if user is not None and roles and user.role not in roles:
+        # child-view chỉ được vào trang báo cáo của chính mình
+        if user.role == "child_view" and user.child_id:
+            return RedirectResponse(url=f"/me", status_code=302)
+        return RedirectResponse(url="/dashboard", status_code=302)
+    return templates.TemplateResponse(request, template, {"current_user": user, **ctx})
+
+
+_WRITERS = ("parent", "admin")
 
 
 @app.get("/", response_class=HTMLResponse)
 def root(request: Request):
     """Trang chủ: chuyển hướng đến login hoặc dashboard."""
-    return RedirectResponse(url="/login", status_code=302)
+    user = _current_user_from_request(request)
+    if user is None:
+        return RedirectResponse(url="/login", status_code=302)
+    return RedirectResponse(url="/me" if user.role == "child_view" else "/dashboard", status_code=302)
 
 
 @app.get("/login", response_class=HTMLResponse)
 def login_page(request: Request):
-    """Trang đăng nhập."""
-    return templates.TemplateResponse(request, "login.html", {})
+    return templates.TemplateResponse(request, "login.html", {"current_user": None})
+
+
+@app.get("/register", response_class=HTMLResponse)
+def register_page(request: Request):
+    return templates.TemplateResponse(request, "register.html", {"current_user": None})
 
 
 @app.get("/dashboard", response_class=HTMLResponse)
 def dashboard_page(request: Request):
-    """Trang dashboard chính."""
-    return templates.TemplateResponse(request, "dashboard.html", {
-        "current_user": _current_user_from_request(request),
-    })
+    return _page(request, "dashboard.html", roles=_WRITERS)
 
 
 @app.get("/child/{child_id}", response_class=HTMLResponse)
 def child_detail_page(request: Request, child_id: int):
-    """Trang chi tiết 1 trẻ."""
-    return templates.TemplateResponse(request, "child_detail.html", {
-        "child_id": child_id,
-        "current_user": _current_user_from_request(request),
-    })
+    return _page(request, "child_detail.html", roles=_WRITERS, child_id=child_id)
 
 
 @app.get("/child/{child_id}/policy", response_class=HTMLResponse)
-def policy_edit_page(request: Request, child_id: int):
-    """Trang chỉnh sửa policy."""
-    return templates.TemplateResponse(request, "policy_edit.html", {
-        "child_id": child_id,
-        "current_user": _current_user_from_request(request),
-    })
+def policy_edit_page(request: Request, child_id: int, device_id: int | None = None):
+    return _page(request, "policy_edit.html", roles=_WRITERS, child_id=child_id,
+                 device_id=device_id or 0)
 
 
 @app.get("/requests", response_class=HTMLResponse)
 def requests_page(request: Request):
-    """Trang xem các yêu cầu từ con."""
-    return templates.TemplateResponse(request, "requests.html", {
-        "current_user": _current_user_from_request(request),
-    })
+    return _page(request, "requests.html", roles=_WRITERS)
+
+
+@app.get("/audit", response_class=HTMLResponse)
+def audit_page(request: Request):
+    return _page(request, "audit.html")
+
+
+@app.get("/me", response_class=HTMLResponse)
+def child_view_page(request: Request):
+    """Trang 'Hôm nay em đã dùng gì' cho tài khoản child-view (NT5)."""
+    user = _current_user_from_request(request)
+    if user is None:
+        return RedirectResponse(url="/login", status_code=302)
+    if user.role != "child_view":
+        return RedirectResponse(url="/dashboard", status_code=302)
+    return templates.TemplateResponse(request, "child_view.html",
+                                      {"current_user": user, "child_id": user.child_id})
 
 
 # ==========================================

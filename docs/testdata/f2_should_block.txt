@@ -1,0 +1,56 @@
+# Bộ kiểm thử F2: 50 tên miền PHẢI bị chặn với chính sách mặc định 6–11 tuổi
+# (chặn nhóm 'Mạng xã hội' + 'Không phù hợp lứa tuổi').
+# Nhóm 'không phù hợp' CHỈ dùng tên miền MÔ PHỎNG trung tính dưới TLD .example
+# (RFC 2606, không bao giờ phân giải được) — KHÔNG có tên miền người lớn thật.
+# Cố ý có 2 mạng xã hội KHÔNG nằm trong bảng phân loại (mastodon.social, kik.com)
+# để đo tỉ lệ thực tế thay vì tự khớp 100%.
+www.facebook.com
+m.facebook.com
+fb.com
+static.xx.fbcdn.net
+www.messenger.com
+www.instagram.com
+www.tiktok.com
+m.tiktok.com
+twitter.com
+x.com
+www.snapchat.com
+www.reddit.com
+old.reddit.com
+www.pinterest.com
+www.tumblr.com
+www.threads.net
+discord.com
+discord.gg
+web.telegram.org
+t.me
+chat.zalo.me
+www.linkedin.com
+www.quora.com
+mastodon.social
+www.kik.com
+khongphuhop-sim-01.example
+khongphuhop-sim-02.example
+khongphuhop-sim-03.example
+khongphuhop-sim-04.example
+khongphuhop-sim-05.example
+khongphuhop-sim-06.example
+khongphuhop-sim-07.example
+khongphuhop-sim-08.example
+khongphuhop-sim-09.example
+khongphuhop-sim-10.example
+khongphuhop-sim-11.example
+khongphuhop-sim-12.example
+khongphuhop-sim-13.example
+khongphuhop-sim-14.example
+khongphuhop-sim-15.example
+khongphuhop-sim-16.example
+khongphuhop-sim-17.example
+khongphuhop-sim-18.example
+khongphuhop-sim-19.example
+khongphuhop-sim-20.example
+www.bao-luc-mo-phong.example
+co-bac-mo-phong.example
+cdn.ruou-bia-mo-phong.example
+thuoc-la-mo-phong.example
+m.noi-dung-18-mo-phong.example

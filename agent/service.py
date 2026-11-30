@@ -1,123 +1,134 @@
-"""Windows Service cho OGK Agent.
+"""Lõi Agent (AgentCore) + Windows Service.
 
-Đăng ký service:
-    python -m agent.service install
-    python -m agent.service start
+Service chạy LocalSystem (python -m agent.service install). Tray UI là tiến
+trình RIÊNG trong phiên của trẻ (python -m agent.main --tray), nói chuyện
+với service qua LocalServer (127.0.0.1 + token).
 
-Service chạy nền với quyền LocalSystem, chịu trách nhiệm:
-- Heartbeat mỗi 60s + WebSocket realtime
-- Chặn ứng dụng
-- DNS proxy
-- Screen time counter
-- Lưu event vào local cache
-- NT1: thông báo khi khởi động
-
-Tray UI là process RIÊNG, chạy dưới quyền user.
-Hai bên giao tiếp qua LocalServer (HTTP 127.0.0.1 có token).
+Chống lạm dụng (spec F5): sản phẩm KHÔNG có chế độ ẩn. Nếu biểu tượng khay
+không hiển thị được (Tray báo lỗi, hoặc không có Tray nào báo về trong
+TRAY_GRACE_SECONDS khi có người dùng đăng nhập), agent gửi cảnh báo
+tray_unavailable cho phụ huynh rồi TỰ DỪNG.
 """
 
-import sys
-import time
-import threading
 import logging
+import sys
+import threading
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-# Đảm bảo project root trong sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from shared.constants import (  # noqa: E402
+    ALERT_LOCAL_DATA_DELETED, ALERT_OFFLINE_FAIL_CLOSED, ALERT_POLICY_TAMPERED,
+    ALERT_TRAY_UNAVAILABLE, OFFLINE_FAIL_CLOSED_DAYS,
+)
+from agent import lock_state  # noqa: E402
 
-# ==========================================
-# Class quản lý Agent (dùng chung cho service & dev mode)
-# ==========================================
+TRAY_GRACE_SECONDS = 180
+TRAY_CHECK_SECONDS = 30
+
+EMERGENCY_CONTACTS = [
+    {"number": "111", "label": "Tổng đài quốc gia bảo vệ trẻ em (miễn phí, 24/7)"},
+    {"number": "113", "label": "Công an"},
+    {"number": "114", "label": "Cứu hỏa, cứu nạn"},
+    {"number": "115", "label": "Cấp cứu y tế"},
+]
+
+
 class AgentCore:
-    """Lõi của Agent - quản lý tất cả module con."""
 
-    def __init__(self):
-        from agent.config import load_config
+    def __init__(self, require_tray: bool = False):
+        from agent import config as agent_config
+        from agent.activity import ActivityProbe
+        from agent.app_controller import AppController
         from agent.client import ServerClient
-        from agent.local_cache import LocalCache
         from agent.events import EventQueue
         from agent.heartbeat import HeartbeatThread
-        from agent.screentime import ScreenTimeCounter
-        from agent.app_controller import AppController
+        from agent.local_cache import LocalCache
         from agent.local_server import LocalServer
+        from agent.screentime import ScreenTimeCounter
 
         self.logger = logging.getLogger("ogk.agent.core")
+        self.agent_config = agent_config
+        self.config = agent_config.load_config()
+        self.require_tray = require_tray
+        self.stopped = threading.Event()
+        self._started_at = time.time()
+        self._policy: dict = {}
 
-        # Load config
-        self.config = load_config()
-
-        # Khởi tạo các thành phần
         self.client = ServerClient()
         self.cache = LocalCache()
         self.events = EventQueue(self.cache, self.client)
-        self.heartbeat = HeartbeatThread(
-            self.client,
-            self.cache,
-            on_policy_update=self._on_policy_update,
-            on_force_lock=self._on_force_lock,
-            on_offline_fail_closed=self._on_offline_fail_closed,
-        )
+        self.probe = ActivityProbe()
         self.screentime = ScreenTimeCounter(
-            self.cache,
-            on_limit_exceeded=self._on_lock_exceeded,
-            on_quota_warning=self._on_quota_warning,
-            on_clock_tamper=self._on_clock_tamper,
-            event_queue=self.events,
+            self.cache, event_queue=self.events, probe=self.probe,
+            on_quota_warning=lambda rem, th: self._on_warning("quota", rem),
+            on_schedule_warning=lambda rem, th: self._on_warning("schedule", rem),
+            on_lock_change=self._sync_lock,
         )
-        self.app_controller = AppController(
-            self.events,
-            on_block_attempt=self._on_app_blocked,
-        )
-
-        # DNS proxy - optional
+        self.app_controller = AppController(self.events, probe=self.probe, cache=self.cache,
+                                            is_user_active=self.screentime.is_user_active)
         self.dns_proxy = None
         try:
             from agent.dns_proxy import DNSProxy
-            self.dns_proxy = DNSProxy(
-                self.events,
-                on_block=self._on_web_blocked,
-            )
+            self.dns_proxy = DNSProxy(self.events)
         except ImportError:
             self.logger.warning("DNS proxy không khả dụng (thiếu dnslib)")
 
-        # WebSocket client (yêu cầu 2.1: nhận lệnh realtime)
+        self.heartbeat = HeartbeatThread(
+            self.client, self.cache,
+            on_policy_update=self._apply_policy,
+            on_command=self.handle_command,
+            on_offline_fail_closed=self._on_offline_fail_closed,
+            on_online=self._on_online,
+            on_revoked=self._on_revoked,
+            current_policy=lambda: self._policy,
+        )
+
         self.ws_client = None
-        self._ws_thread = None
         self._ws_stop = threading.Event()
         try:
             from agent.ws_client import AgentWebSocketClient
             self.ws_client = AgentWebSocketClient(
-                on_lock_now=self._on_force_lock,
-                on_unlock=self._on_unlock,
-                on_policy_update=self._on_policy_update,
+                on_command=self.handle_command,
+                on_policy_update=self._apply_policy,
                 on_notify=self._on_notify_received,
+                on_delete_local_data=self._on_delete_local_data,
+                token_provider=self.client.access_token,
             )
         except Exception as e:
             self.logger.warning(f"WebSocket client không khả dụng: {e}")
 
-        # Local server (cho Tray UI)
         self.local_server = LocalServer(
-            self.cache,
-            get_status_func=self._get_status,
+            self.cache, get_status_func=self._get_status,
             on_request_extra_time=self._handle_extra_time_request,
             on_report_false_block=self._handle_false_block_report,
+            on_activity=self.probe.report_from_tray,
+            on_tray_status=self._on_tray_status,
         )
 
-        # Apply policy đã lưu trong cache (nếu có)
-        saved_policy = self.cache.get_state("current_policy", {})
-        if saved_policy:
-            self._apply_policy(saved_policy)
+        self._restore_state()
 
     # ==========================================
-    # Lifecycle
+    # Khởi động / dừng
     # ==========================================
+    def _restore_state(self):
+        saved = self.cache.get_state("current_policy", {}) or {}
+        if saved:
+            if not self._apply_policy(saved, persist=False, source="cache"):
+                # Luật lưu trên máy bị sửa → không tin được, khóa tới khi có luật hợp lệ
+                lock_state.add(self.cache, lock_state.FAIL_CLOSED,
+                               "Luật lưu trên máy không hợp lệ — đang chờ luật mới từ bố mẹ")
+                self.cache.set_state("fail_closed_cause", "tamper")
+        self._sync_lock()
+
     def start(self):
-        """Khởi động tất cả module."""
-        self.logger.info("Agent starting...")
+        self.logger.info("Agent đang khởi động...")
+        self._notify_startup()
         self.events.start()
         self.heartbeat.start()
         self.screentime.start()
@@ -128,327 +139,378 @@ class AgentCore:
             except Exception as e:
                 self.logger.warning(f"DNS proxy không khởi động được: {e}")
         self.local_server.start()
-
-        # Khởi động WebSocket client (realtime push từ server)
         if self.ws_client:
-            self._start_ws_loop()
+            threading.Thread(target=self._ws_thread, daemon=True, name="ws-client").start()
+        if self.require_tray:
+            threading.Thread(target=self._tray_watchdog, daemon=True, name="tray-watchdog").start()
+        self.logger.info("Agent đã chạy (biểu tượng khay hiển thị cho trẻ — NT1)")
 
-        # NT1: Thông báo cho con biết agent đang chạy
-        self._notify_startup()
-
-        self.logger.info("Agent started")
+    def _notify_startup(self):
+        """NT1: ghi mốc khởi động; Tray UI hiện thông báo 'phần mềm đang chạy'."""
+        self.cache.set_state("startup_notified_at", datetime.now().isoformat(timespec="seconds"))
+        self._notify("OGK đang chạy", "Phần mềm quản lý của bố mẹ đã khởi động trên máy này.")
 
     def stop(self):
-        """Dừng tất cả module."""
-        self.logger.info("Agent stopping...")
+        if self.stopped.is_set():
+            return
+        self.logger.info("Agent đang dừng...")
         self._ws_stop.set()
+        for part in (self.app_controller, self.screentime, self.heartbeat):
+            try:
+                part.stop()
+            except Exception:
+                pass
         try:
             self.events.flush_now()
         except Exception:
             pass
         self.events.stop()
-        self.heartbeat.stop()
-        self.screentime.stop()
-        self.app_controller.stop()
         if self.dns_proxy:
             self.dns_proxy.stop()
         self.local_server.stop()
-        self.logger.info("Agent stopped")
+        if getattr(self, "_purge_on_stop", False):
+            self._purge_after_revoke()
+        self.stopped.set()
+        self.logger.info("Agent đã dừng")
 
-    # ==========================================
-    # WebSocket loop
-    # ==========================================
-    def _start_ws_loop(self):
-        """Chạy WebSocket client trong thread riêng, tự kết nối lại khi mất."""
-        def loop():
-            import asyncio
-            asyncio.run(self._ws_main())
-
-        self._ws_thread = threading.Thread(target=loop, daemon=True, name="ws-client")
-        self._ws_thread.start()
-
-    async def _ws_main(self):
-        """Vòng lặp chính: kết nối lại liên tục nếu rớt."""
+    def _ws_thread(self):
         import asyncio
         while not self._ws_stop.is_set():
-            try:
-                device_id = self.cache.get_state("device_id")
-                if device_id:
-                    await self.ws_client.connect_and_listen(device_id)
-            except Exception as e:
-                self.logger.warning(f"WS client lỗi: {e}. Thử lại sau 30s")
-            # Chờ rồi thử lại
-            for _ in range(30):
-                if self._ws_stop.is_set():
-                    return
-                await asyncio.sleep(1)
+            device_id = self.agent_config.get("device_id")
+            if device_id:
+                try:
+                    asyncio.run(self.ws_client.connect_and_listen(device_id))
+                except Exception as e:
+                    self.logger.debug(f"WS: {e}")
+            self._ws_stop.wait(10)
 
     # ==========================================
-    # NT1: Thông báo khi khởi động
+    # Chống lạm dụng: không có chế độ ẩn (F5)
     # ==========================================
-    def _notify_startup(self):
-        """NT1: thông báo cho con biết agent đang chạy.
+    def _on_tray_status(self, body: dict):
+        if body.get("available") is False:
+            self._stop_no_tray(str(body.get("error") or "Tray UI báo không hiển thị được biểu tượng"))
 
-        Cách làm: ghi 1 message vào local_server, Tray UI sẽ poll/đọc và
-        hiển thị balloon notification khi user mở máy.
-        """
+    def _tray_watchdog(self):
+        time.sleep(TRAY_GRACE_SECONDS)
+        while not self.stopped.is_set():
+            if not self.probe.tray_alive() and self._user_logged_on():
+                self._stop_no_tray(f"Không có biểu tượng khay nào hoạt động trong {TRAY_GRACE_SECONDS}s")
+                return
+            self.stopped.wait(TRAY_CHECK_SECONDS)
+
+    @staticmethod
+    def _user_logged_on() -> bool:
         try:
-            from datetime import datetime
-            self.cache.set_state("startup_notified_at", datetime.utcnow().isoformat())
-            self.logger.info("NT1: Đã ghi nhận thời điểm khởi động. "
-                             "Tray UI sẽ hiển thị thông báo khi user mở máy.")
-        except Exception as e:
-            self.logger.warning(f"Không ghi được startup notification: {e}")
-
-    # ==========================================
-    # Callback
-    # ==========================================
-    def _on_policy_update(self, policy: dict):
-        """Khi nhận policy mới từ server (qua heartbeat HOẶC WebSocket)."""
-        self._apply_policy(policy)
-
-    def _on_force_lock(self):
-        """Server yêu cầu khóa máy ngay."""
-        self.logger.warning("Server yêu cầu khóa máy")
-        self.cache.set_state("is_locked", True)
-        self.app_controller.set_locked(True)
-        if self.dns_proxy:
-            self.dns_proxy.set_locked(True)
-        # Ghi event để dashboard thấy
-        try:
-            self.events.record(
-                event_type="force_locked",
-                app_name="",
-                duration_seconds=0,
-            )
+            import psutil
+            return any((p.info["name"] or "").lower() == "explorer.exe"
+                       for p in psutil.process_iter(["name"]))
         except Exception:
-            pass
+            return True
 
-    def _on_offline_fail_closed(self):
-        """Offline >= N ngày (spec §2.3 - quyết định fail-closed của nhóm):
-
-        Giữ chính sách ĐÃ CẤU (cache) + tự động khóa máy, KHÔNG mở tự do.
-        Agent tiếp tục đếm giờ và đệm sự kiện trong khi offline; khi server
-        trở lại, fail-closed được reset sau 1 heartbeat thành công.
-        """
-        self.logger.warning(
-            "Fail-closed: giữ chính sách cache + khóa máy vì offline quá lâu"
-        )
-        # Áp lại policy cache (nếu có) để chặn app/domain vẫn hoạt động
-        cached_policy = self.cache.get_state("current_policy", {})
-        if cached_policy:
-            self._apply_policy(cached_policy)
-        self.cache.set_state("is_locked", True)
-        self.app_controller.set_locked(True)
-        if self.dns_proxy:
-            self.dns_proxy.set_locked(True)
-        try:
-            self.events.record(
-                event_type="offline_fail_closed",
-                app_name="",
-                duration_seconds=0,
-            )
-        except Exception:
-            pass
-
-    def _on_unlock(self):
-        """Server mở khóa máy."""
-        self.logger.info("Server mở khóa máy")
-        self.cache.set_state("is_locked", False)
+    def _stop_no_tray(self, why: str):
+        self.logger.error(f"KHÔNG hiển thị được biểu tượng khay → agent tự dừng (F5). {why}")
+        self.events.alert(ALERT_TRAY_UNAVAILABLE, {"reason": why[:200]})
+        self.events.flush_now()
+        # Không để máy kẹt trong trạng thái khóa khi agent dừng
         self.app_controller.set_locked(False)
         if self.dns_proxy:
             self.dns_proxy.set_locked(False)
+        self.stop()
+
+    # ==========================================
+    # Policy (F4: kiểm tra chữ ký HMAC bằng khóa riêng của thiết bị)
+    # ==========================================
+    def _apply_policy(self, policy: dict, persist: bool = True, source: str = "server") -> bool:
+        if not policy:
+            return False
+        from shared.policy_integrity import verify_policy
+        key = self.agent_config.get_policy_key()
+        ok, reason = verify_policy(policy, key=key) if key else (False, "thiếu khóa ký của thiết bị")
+        if ok and self.agent_config.get("device_id") and policy.get("device_id") not in (
+                None, self.agent_config.get("device_id")):
+            ok, reason = False, "policy dành cho thiết bị khác"
+        if not ok:
+            self.logger.warning(f"TỪ CHỐI policy ({source}): {reason}")
+            sig = policy.get("policy_signature")
+            if self.cache.get_state("last_rejected_sig") != sig:
+                self.cache.set_state("last_rejected_sig", sig)
+                self.cache.set_state("policy_rejected", {"reason": reason, "source": source,
+                                                         "timestamp": datetime.now().isoformat()})
+                self.events.alert(ALERT_POLICY_TAMPERED, {"reason": reason, "source": source,
+                                                          "policy_version": policy.get("policy_version")})
+            return False
+
+        self._policy = dict(policy)
+        if persist:
+            self.cache.set_state("current_policy", self._policy)
+        self.screentime.set_policy(self._policy)
+        self.app_controller.update_policy(
+            policy.get("blocked_apps", []), blocked_app_hashes=policy.get("blocked_app_hashes"),
+            blocked_categories=policy.get("blocked_categories"),
+            updated_by=policy.get("updated_by"), updated_at=policy.get("updated_at"))
+        if self.dns_proxy:
+            self.dns_proxy.update_policy(
+                policy.get("blocked_domains", []), policy.get("allowed_domains", []),
+                blocked_categories=policy.get("blocked_categories"),
+                safesearch=bool(policy.get("safesearch_enabled")),
+                updated_by=policy.get("updated_by"), updated_at=policy.get("updated_at"))
+        if self.cache.get_state("fail_closed_cause") == "tamper":
+            lock_state.remove(self.cache, lock_state.FAIL_CLOSED)
+            self.cache.set_state("fail_closed_cause", None)
+        self.logger.info(f"Áp policy v{policy.get('policy_version')} ({source})")
+        try:
+            self.screentime.check_quota()  # đánh giá lại ngay (lịch/hạn mức mới)
+        except Exception:
+            pass
+        self._sync_lock()
+        return True
+
+    # ==========================================
+    # Khóa máy
+    # ==========================================
+    def _sync_lock(self):
+        locked = lock_state.is_locked(self.cache)
+        text = lock_state.describe(self.cache)
+        self.app_controller.set_locked(locked, text)
+        if self.dns_proxy:
+            self.dns_proxy.set_locked(locked, text)
+
+    def handle_command(self, cmd: dict):
+        """Lệnh từ phụ huynh (qua WS hoặc hàng lệnh chờ trong heartbeat)."""
+        cid = cmd.get("command_id") or cmd.get("id")
+        if cid is not None:
+            done = self.cache.get_state("done_commands", []) or []
+            if cid in done:
+                return
+            self.cache.set_state("done_commands", (done + [cid])[-100:])
+        action = cmd.get("action")
+        by = cmd.get("by") or "bố mẹ"
+        if action == "lock_now":
+            if lock_state.add(self.cache, lock_state.REMOTE, f"Phụ huynh '{by}' đã khóa máy từ xa"):
+                self.events.locked("remote")
+            self._notify("Máy đã bị khóa", f"Phụ huynh '{by}' vừa khóa máy. Con có thể xin mở khóa.")
+        elif action == "unlock":
+            active = lock_state.reasons(self.cache)
+            lock_state.remove(self.cache, lock_state.REMOTE, lock_state.QUOTA, lock_state.SCHEDULE)
+            # Chỉ miễn hạn mức/lịch cho hết ngày khi phụ huynh thật sự gỡ một khóa
+            # TỰ ĐỘNG (quota/schedule). Mở một lần "Khóa ngay" thì luật ngày vẫn giữ
+            # nguyên — nếu không, khóa 5 phút rồi mở lại sẽ vô tình bỏ hạn mức và
+            # giờ đi ngủ của cả ngày.
+            if lock_state.QUOTA in active or lock_state.SCHEDULE in active:
+                lock_state.set_override_today(self.cache)
+                self.cache.set_state("grace_started_at", None)
+                self._notify("Máy đã được mở khóa",
+                             f"Phụ huynh '{by}' đã mở khóa cho con tới hết hôm nay.")
+            else:
+                self._notify("Máy đã được mở khóa", f"Phụ huynh '{by}' đã mở khóa máy.")
+        elif action == "add_time":
+            minutes = int(cmd.get("minutes") or 0)
+            self._notify("Được cộng thêm giờ", f"Phụ huynh '{by}' cộng thêm {minutes} phút cho hôm nay.")
+            self.heartbeat.trigger_now()  # lấy policy hiệu lực mới (granted_minutes_today)
+        elif action == "policy_update" and cmd.get("policy"):
+            self._apply_policy(cmd["policy"])
+        self._sync_lock()
+
+    def _on_offline_fail_closed(self):
+        if lock_state.add(self.cache, lock_state.FAIL_CLOSED,
+                          f"Máy không liên lạc được với bố mẹ quá {OFFLINE_FAIL_CLOSED_DAYS} ngày"):
+            self.cache.set_state("fail_closed_cause", "offline")
+            self.events.alert(ALERT_OFFLINE_FAIL_CLOSED, {"days": OFFLINE_FAIL_CLOSED_DAYS})
+            self.logger.warning("Fail-closed: giữ luật đã lưu + khóa máy")
+        self._sync_lock()
+
+    def _on_online(self):
+        if self.cache.get_state("fail_closed_cause") == "offline":
+            lock_state.remove(self.cache, lock_state.FAIL_CLOSED)
+            self.cache.set_state("fail_closed_cause", None)
+            self._sync_lock()
+
+    def _on_revoked(self):
+        """Phụ huynh gỡ thiết bị: xóa thông tin xác thực, mở khóa, dừng agent."""
+        self._notify("Đã gỡ khỏi tài khoản phụ huynh", "Phần mềm sẽ dừng trên máy này.")
+        lock_state.remove(self.cache, lock_state.REMOTE, lock_state.QUOTA,
+                          lock_state.SCHEDULE, lock_state.FAIL_CLOSED)
+        self._sync_lock()
+        self.agent_config.clear_credentials()
+        # Thiết bị đã bị gỡ: sự kiện chưa gửi không còn ai nhận (và không gửi
+        # được nữa) — giữ lại chỉ là dữ liệu thừa về trẻ (NT2). Xóa khi dừng.
+        self._purge_on_stop = True
+        threading.Thread(target=self.stop, daemon=True).start()
+
+    def _purge_after_revoke(self):
+        from agent import notifications
+        try:
+            deleted = self.cache.purge_all()
+            notifications.clear()
+            self.logger.info(f"Đã xóa {deleted} sự kiện chưa gửi + dữ liệu hoạt động cục bộ")
+        except Exception as e:
+            self.logger.error(f"Không xóa được dữ liệu cục bộ sau khi gỡ: {e}")
+
+    def _on_delete_local_data(self, reason: str = ""):
+        """Spec F3: xóa đồng thời trên server VÀ bộ đệm của agent.
+
+        Chỉ giữ lại trạng thái cần để TIẾP TỤC CƯỠNG CHẾ (luật hiện tại, lý
+        do khóa, bộ đếm phút hôm nay — nếu xóa thì trẻ được "reset" hạn mức).
+        """
+        from agent import notifications
+        keep = {k: self.cache.get_state(k) for k in (
+            "current_policy", "lock_reasons", "lock_details", "is_locked", "usage_today",
+            "override_date", "last_heartbeat_success_at", "fail_closed_cause", "done_commands")}
+        deleted = self.cache.purge_all()
+        notifications.clear()
+        for k, v in keep.items():
+            if v is not None:
+                self.cache.set_state(k, v)
+        self.logger.warning(f"Đã xóa {deleted} sự kiện + dữ liệu hoạt động cục bộ ({reason})")
+        self.events.alert(ALERT_LOCAL_DATA_DELETED, {"events_deleted": deleted})
+
+    # ==========================================
+    # Thông báo cho trẻ
+    # ==========================================
+    def _notify(self, title: str, message: str):
+        self.cache.set_state("last_notification", {
+            "id": int(time.time() * 1000), "title": title, "message": message,
+            "timestamp": datetime.now().isoformat(timespec="seconds"), "read": False})
 
     def _on_notify_received(self, title: str, message: str):
-        """NT1: Nhận notification từ server (qua WS), lưu để Tray UI hiển thị."""
-        from datetime import datetime
-        self.cache.set_state("last_notification", {
-            "title": title,
-            "message": message,
-            "timestamp": datetime.utcnow().isoformat(),
-            "read": False,
-        })
-        self.logger.info(f"NT1: Nhận notification: {title}")
+        self._notify(title, message)
 
-    def _on_lock_exceeded(self):
-        """Vượt giới hạn thời gian (đã qua ân hạn) → tự khóa máy."""
-        self.logger.warning("Vượt giới hạn thời gian - tự khóa máy")
-        self.cache.set_state("is_locked", True)
-        self.app_controller.set_locked(True)
-        if self.dns_proxy:
-            self.dns_proxy.set_locked(True)
-
-    def _on_quota_warning(self, remaining: int, threshold: int):
-        """Cảnh báo quota (spec F1: 10/5/1 phút) - hiển thị cho con qua Tray UI."""
-        self.logger.info(f"Cảnh báo quota: còn {remaining} phút (ngưỡng {threshold})")
+    def _on_warning(self, kind: str, remaining: int):
+        if kind == "quota":
+            msg = f"Còn {remaining} phút nữa là hết giờ dùng máy hôm nay. Con lưu bài lại nhé!"
+        else:
+            msg = f"Còn {remaining} phút nữa là đến giờ nghỉ theo lịch. Con lưu bài lại nhé!"
         self.cache.set_state("quota_warning", {
-            "remaining_minutes": remaining,
-            "threshold": threshold,
-            "grace_seconds": 60,
-            "message": f"Còn {remaining} phút trước khi máy bị khóa. Hãy lưu bài nhé!",
-            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        })
+            "id": int(time.time() * 1000), "kind": kind, "remaining_minutes": remaining,
+            "message": msg, "timestamp": datetime.now().isoformat(timespec="seconds")})
 
-    def _on_clock_tamper(self, rollback_seconds: int):
-        """Phát hiện lùi đồng hồ (spec F1): quota không tăng, ghi nhận sự kiện."""
-        self.logger.warning(f"Đồng hồ bị lùi {rollback_seconds}s - quota không thay đổi")
-        self.cache.set_state("clock_tamper_detected", {
-            "rollback_seconds": rollback_seconds,
-            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        })
-
-    def _on_app_blocked(self, app_name: str):
-        """App bị chặn (NT4: đã ghi event)."""
-        self.logger.info(f"App blocked: {app_name}")
-
-    def _on_web_blocked(self, domain: str):
-        """Web bị chặn (NT4: đã ghi event)."""
-        self.logger.info(f"Web blocked: {domain}")
-
-    def _apply_policy(self, policy: dict):
-        """Áp dụng policy vào các module (kiểm tra toàn vẹn F4 trước)."""
-        if not policy:
-            return
-
-        # F4: kiểm tra chữ ký HMAC (spec F4: "agent từ chối chính sách
-        # bị sửa đổi"). Policy KỊP có chữ ký mà SAI -> từ chối, giữ policy
-        # cũ (fail-safe), ghi sự kiện + thông báo cho con (NT4).
-        from shared.policy_integrity import verify_policy
-        ok, reason = verify_policy(policy)
-        if not ok:
-            self.logger.warning(f"Từ chối policy: {reason}")
-            self.cache.set_state("policy_rejected", {
-                "reason": reason,
-                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            })
-            try:
-                self.events.record(event_type="policy_tampered", app_name="", domain="")
-            except Exception:
-                pass
-            return
-
-        self.logger.info(f"Applying policy v{policy.get('policy_version', '?')}: "
-                         f"max={policy.get('max_minutes_per_day')}min")
-        if "max_minutes_per_day" in policy:
-            self.screentime.set_limit(policy["max_minutes_per_day"])
-        if "blocked_apps" in policy:
-            self.app_controller.update_policy(
-                policy.get("blocked_apps", []),
-                blocked_app_hashes=policy.get("blocked_app_hashes"),
-            )
-        if self.dns_proxy and "blocked_domains" in policy:
-            self.dns_proxy.update_policy(
-                policy.get("blocked_domains", []),
-                policy.get("allowed_domains", []),
-            )
-
+    # ==========================================
+    # Trạng thái cho Tray UI
+    # ==========================================
     def _get_status(self) -> dict:
-        """Trả về trạng thái hiện tại cho Tray UI."""
-        policy = self.cache.get_state("current_policy", {})
+        from shared.schedule import is_time_allowed, minutes_until_blocked
+        now = datetime.now()
+        policy = self._policy or {}
+        limit = self.screentime.limit_for(now)
+        used = self.cache.get_usage_today()
+        allowed, sched_reason = is_time_allowed(policy, now) if policy else (True, "")
+        last_ok = self.cache.get_state("last_heartbeat_success_at")
         return {
+            "child_name": self.agent_config.get("child_name"),
             "current_policy": policy,
-            "max_minutes_per_day": policy.get("max_minutes_per_day", 0),
-            "is_locked": self.cache.get_state("is_locked", False),
+            "max_minutes_per_day": limit,
+            "limit_today": limit,
+            "usage_minutes_today": used,
+            "remaining_minutes": max(0, limit - used),
+            "is_weekend": now.weekday() >= 5,
+            "schedule_allowed_now": allowed,
+            "schedule_reason": sched_reason,
+            "minutes_until_schedule_block": minutes_until_blocked(policy, now) if policy else None,
+            "is_locked": lock_state.is_locked(self.cache),
+            "lock_reasons": lock_state.reasons(self.cache),
+            "lock_text": lock_state.describe(self.cache),
+            "rule_owner": policy.get("updated_by"),
+            "rule_updated_at": policy.get("updated_at"),
             "startup_notified_at": self.cache.get_state("startup_notified_at"),
             "last_notification": self.cache.get_state("last_notification"),
+            "quota_warning": self.cache.get_state("quota_warning"),
+            "policy_rejected": self.cache.get_state("policy_rejected"),
+            "last_server_contact": last_ok,
+            "user_active": self.screentime.is_user_active(self.screentime.last_activity or {}),
+            "emergency_contacts": EMERGENCY_CONTACTS,
         }
 
-    def _handle_extra_time_request(self, body: dict):
-        """Con gửi yêu cầu xin thêm giờ."""
+    # ==========================================
+    # Yêu cầu của trẻ (NT3)
+    # ==========================================
+    def _handle_extra_time_request(self, body: dict) -> dict:
         try:
-            result = self.client.create_request(
-                request_type="extra_time",
-                reason=body.get("reason", "Con xin thêm giờ"),
-                extra_minutes=body.get("extra_minutes", 15),
-            )
-            self.logger.info(f"Yêu cầu xin thêm giờ đã gửi: id={result.get('id')}")
+            minutes = max(5, min(120, int(body.get("extra_minutes", 15) or 15)))
+        except (TypeError, ValueError):
+            minutes = 15
+        try:
+            res = self.client.create_request("extra_time", (body.get("reason") or "Con xin thêm giờ")[:500],
+                                             extra_minutes=minutes)
+            return {"ok": True, "id": res.get("id"),
+                    "message": "Đã gửi yêu cầu tới bố mẹ. Con chờ phản hồi nhé."}
         except Exception as e:
             self.logger.error(f"Không gửi được yêu cầu: {e}")
+            return {"ok": False, "error": "Chưa gửi được (máy chưa kết nối tới bố mẹ). Con thử lại sau nhé."}
 
-    def _handle_false_block_report(self, body: dict):
-        """Con báo chặn nhầm."""
+    def _handle_false_block_report(self, body: dict) -> dict:
+        subject = (body.get("subject") or "").strip()[:255]
+        context = {"reason": (body.get("block_reason") or "")[:255]}
+        if body.get("kind") == "app_blocked":
+            context["app"] = subject
+        elif subject:
+            context["domain"] = subject
         try:
-            self.client.create_request(
-                request_type="report_false_block",
-                reason=body.get("reason", "Bị chặn nhầm"),
-                context=body,
-            )
-            self.logger.info("Báo cáo chặn nhầm đã gửi")
+            self.client.create_request("report_false_block",
+                                       (body.get("reason") or "Con nghĩ bị chặn nhầm")[:500],
+                                       extra_minutes=0, context=context)
+            return {"ok": True, "message": "Đã gửi tới bố mẹ. Bố mẹ sẽ xem lại và trả lời con."}
         except Exception as e:
             self.logger.error(f"Không gửi được báo cáo: {e}")
+            return {"ok": False, "error": "Chưa gửi được (máy chưa kết nối tới bố mẹ). Con thử lại sau nhé."}
 
 
 # ==========================================
-# Windows Service wrapper (pywin32)
+# Windows Service (pywin32)
 # ==========================================
-def run_as_service():
-    """Chạy Agent như một Windows Service chạy LocalSystem."""
-    try:
-        import win32serviceutil
-        import win32service
-        import win32event
-        import servicemanager
-    except ImportError:
-        print("pywin32 chưa cài. Chạy: pip install pywin32")
-        sys.exit(1)
+try:  # pywin32 chỉ cần cho chế độ service; dev/tray/test không cần
+    import servicemanager
+    import win32event
+    import win32service
+    import win32serviceutil
+    _HAS_PYWIN32 = True
+except ImportError:
+    _HAS_PYWIN32 = False
 
+
+if _HAS_PYWIN32:
+    # Lớp service PHẢI ở cấp module: pythonservice.exe import "<module>.OGKAgentService"
     class OGKAgentService(win32serviceutil.ServiceFramework):
-        """Windows Service thực sự.
-
-        Chạy với quyền LocalSystem (yêu cầu 2.2: 'Chạy dưới LocalSystem').
-        pywin32 mặc định chạy với LocalSystem khi không chỉ định account.
-        Service Recovery được set qua scripts/install_service.bat.
-        """
-
         _svc_name_ = "OGKAgent"
         _svc_display_name_ = "OGK Parental Control Agent"
-        _svc_description_ = "Giám sát và hỗ trợ việc sử dụng máy tính của trẻ em - chạy LocalSystem"
-        # pywin32 mặc định dùng LocalSystem nếu không set _svc_account_name_
+        _svc_description_ = ("Hỗ trợ phụ huynh quản lý thời gian dùng máy của trẻ. Luôn hiển thị "
+                             "biểu tượng ở khay hệ thống; tự dừng nếu không hiển thị được.")
 
         def __init__(self, args):
             win32serviceutil.ServiceFramework.__init__(self, args)
-            self.stop_event = win32event.CreateEvent(None, 0, 0, 0)
+            self.stop_event = win32event.CreateEvent(None, 0, 0, None)
             self.core: Optional[AgentCore] = None
 
         def SvcStop(self):
-            """Được gọi khi service được yêu cầu dừng."""
             self.ReportServiceStatus(win32service.SERVICE_STOP_PENDING)
             win32event.SetEvent(self.stop_event)
             if self.core:
                 self.core.stop()
 
         def SvcDoRun(self):
-            """Được gọi khi service bắt đầu chạy."""
-            servicemanager.LogMsg(
-                servicemanager.EVENTLOG_INFORMATION_TYPE,
-                servicemanager.PYS_SERVICE_STARTED,
-                (self._svc_name_, ""),
-            )
-            servicemanager.LogInfoMsg(
-                "OGK Agent đang khởi động... Bố mẹ đang hỗ trợ bạn dùng máy an toàn."
-            )
+            servicemanager.LogInfoMsg("OGK Agent khởi động — biểu tượng khay sẽ hiện cho trẻ (NT1).")
             try:
-                self.core = AgentCore()
+                self.core = AgentCore(require_tray=True)
                 self.core.start()
-                # Chờ tín hiệu dừng
-                win32event.WaitForSingleObject(self.stop_event, win32event.INFINITE)
+                while not self.core.stopped.is_set():
+                    if win32event.WaitForSingleObject(self.stop_event, 2000) == win32event.WAIT_OBJECT_0:
+                        break
             except Exception as e:
                 servicemanager.LogErrorMsg(str(e))
             finally:
                 if self.core:
                     self.core.stop()
 
+
+def run_as_service():
+    if not _HAS_PYWIN32:
+        print("pywin32 chưa cài. Chạy: pip install pywin32  (hoặc dùng: python -m agent.main --dev)")
+        sys.exit(1)
     if len(sys.argv) == 1:
-        # Chạy từ Service Control Manager
-        try:
-            servicemanager.Initialize()
-            servicemanager.PrepareToHostSingle(OGKAgentService)
-            servicemanager.StartServiceCtrlDispatcher()
-        except Exception as e:
-            print(f"Lỗi service: {e}")
-            sys.exit(1)
+        servicemanager.Initialize()
+        servicemanager.PrepareToHostSingle(OGKAgentService)
+        servicemanager.StartServiceCtrlDispatcher()
     else:
-        # Chạy từ command line: install, start, stop, remove
         win32serviceutil.HandleCommandLine(OGKAgentService)
 
 

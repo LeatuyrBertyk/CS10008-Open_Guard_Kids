@@ -34,9 +34,6 @@ def _setup(engine):
         device = Device(
             child_id=child.id,
             hostname="KID",
-            token_hash=bcrypt.hashpw(
-                b"devtok", bcrypt.gensalt(rounds=BCRYPT_ROUNDS)
-            ).decode("utf-8"),
         )
         db.add(device)
         db.commit()
@@ -53,7 +50,8 @@ def _setup(engine):
         db.add(policy)
         db.commit()
         return {"admin_id": admin.id, "child_id": child.id,
-                "device_id": device.id}
+                "device_id": device.id,
+                "token": __import__("server.auth", fromlist=["x"]).create_device_access_token(device)}
     finally:
         db.close()
 
@@ -111,7 +109,7 @@ def test_heartbeat_delivers_hashes_to_agent(client, temp_db):
     resp = client.post(
         "/api/devices/heartbeat",
         json={"usage_minutes_today": 10, "is_locked": False},
-        headers={"Authorization": "Bearer devtok"},
+        headers={"Authorization": f"Bearer {info['token']}"},
     )
     assert resp.status_code == 200
     np = resp.json()["new_policy"]

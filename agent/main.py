@@ -1,20 +1,19 @@
-"""Entry point chính của Agent.
+"""Điểm vào của Agent.
 
-Các chế độ chạy:
-    python -m agent.main --dev          # chế độ development (foreground)
-    python -m agent.main --tray         # chỉ chạy Tray UI
-    python -m agent.main                # chế độ service (cần cài service trước)
+    python -m agent.main --dev     # chạy đầy đủ trong 1 tiến trình (dev/demo):
+                                   # lõi agent + biểu tượng khay
+    python -m agent.main --tray    # chỉ Tray UI (khi service đã chạy riêng)
+    python -m agent.main           # chế độ Windows Service (pywin32)
 
-Trong chế độ --dev: tất cả thread chạy trong 1 process, log ra console.
-Trong chế độ --tray: chỉ chạy Tray UI, service phải chạy riêng.
-Trong chế độ service: do Windows Service Manager quản lý.
+KHÔNG có chế độ chạy ẩn (spec F5): ở mọi chế độ, nếu biểu tượng khay không
+hiển thị được thì agent tự dừng và báo phụ huynh.
 """
 
-import sys
-import signal
-import time
 import argparse
 import logging
+import signal
+import sys
+import threading
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -23,124 +22,81 @@ if str(PROJECT_ROOT) not in sys.path:
 
 
 def setup_logging():
-    """Cấu hình logging ra console."""
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        datefmt="%H:%M:%S",
-    )
-    # Tắt log quá ồn từ thư viện
-    logging.getLogger("urllib3").setLevel(logging.WARNING)
-    logging.getLogger("requests").setLevel(logging.WARNING)
-
-
-def run_dev_mode():
-    """Chạy tất cả trong 1 process (foreground) - dùng để test."""
-    from agent.service import AgentCore
-
-    print("=" * 60)
-    print("OGK Agent - DEV MODE")
-    print("=" * 60)
-    print("Nhấn Ctrl+C để dừng.")
-    print()
-
-    core = AgentCore()
-    core.start()
-
-    # Xử lý Ctrl+C
-    def signal_handler(sig, frame):
-        print("\nĐang dừng Agent...")
-        core.stop()
-        print("Đã dừng. Tạm biệt!")
-        sys.exit(0)
-
-    signal.signal(signal.SIGINT, signal_handler)
-
+    from agent.config import data_dir
+    handlers = [logging.StreamHandler()]
     try:
-        # Vòng lặp vô hạn
-        while True:
-            time.sleep(1)
-    except KeyboardInterrupt:
-        signal_handler(None, None)
+        handlers.append(logging.FileHandler(data_dir() / "agent.log", encoding="utf-8"))
+    except OSError:
+        pass
+    logging.basicConfig(level=logging.INFO, handlers=handlers,
+                        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s", datefmt="%H:%M:%S")
+    for noisy in ("urllib3", "requests", "websockets", "PIL"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
-def run_tray_only():
-    """Chỉ chạy Tray UI (giả định service đã chạy riêng)."""
-    from agent.tray_ui import TrayApp, HAS_TK, HAS_PYSTRAY
-    from agent.client import ServerClient
-    from agent.config import is_enrolled
+def run_dev_mode() -> int:
+    from agent.service import AgentCore
+    from agent.tray_ui import TrayClient, TrayUI
 
     print("=" * 60)
-    print("OGK Agent - TRAY UI ONLY")
+    print("OGK Agent — DEV MODE (lõi + biểu tượng khay trong 1 tiến trình)")
+    print("Nhấn Ctrl+C trong cửa sổ này để dừng.")
     print("=" * 60)
 
-    if not is_enrolled():
-        print("⚠️  Chưa enroll! Chạy: python -m agent.enroll --code <MÃ_TỪ_DASHBOARD>")
-        return
+    core = AgentCore(require_tray=False)
+    core.start()
+    ui = TrayUI(TrayClient(token=core.local_server.token))
 
-    client = ServerClient()
+    def shutdown(*_):
+        print("\nĐang dừng Agent...")
+        ui.stop()
 
-    def on_extra_time(body):
-        client.create_request(
-            request_type="extra_time",
-            reason=body.get("reason", ""),
-            extra_minutes=body.get("extra_minutes", 15),
-        )
+    signal.signal(signal.SIGINT, shutdown)
+    # Agent tự dừng (vd thiết bị bị gỡ) → đóng UI
+    threading.Thread(target=lambda: (core.stopped.wait(), ui.stop()), daemon=True).start()
 
-    def on_false_block(body):
-        client.create_request(
-            request_type="report_false_block",
-            reason=body.get("reason", ""),
-            context=body,
-        )
+    code = ui.run()
+    if code != 0:
+        # Không hiển thị được biểu tượng → không được chạy ẩn: báo phụ huynh rồi dừng
+        core._stop_no_tray("Tray UI không khởi động được trong chế độ dev")
+    core.stop()
+    return code
 
-    app = TrayApp(on_extra_time, on_false_block)
 
-    if HAS_TK:
-        # Mở cửa sổ thông tin
-        app.info_window.show()
-    elif HAS_PYSTRAY:
-        # Chỉ chạy tray icon
-        app.start()
-        try:
-            while True:
-                time.sleep(1)
-        except KeyboardInterrupt:
-            app.stop()
-    else:
-        print("Không có pystray/tkinter, không thể hiển thị UI.")
-        print("Vui lòng cài: pip install pystray pillow")
+def run_tray_only() -> int:
+    """Tray chạy dưới quyền người dùng (trẻ) — KHÔNG đọc credentials.bin
+    (chỉ SYSTEM/Administrators đọc được); chỉ cần token cục bộ do service tạo."""
+    from agent.local_server import token_path
+    from agent.tray_ui import TrayUI
+    try:
+        ok = token_path().read_text().strip() != ""
+    except OSError:
+        ok = False
+    if not ok:
+        print("Không thấy token cục bộ — service OGKAgent chưa chạy hoặc máy chưa được ghép đôi.\n"
+              "Ghép đôi: python -m agent.enroll --code <MÃ>; rồi: sc start OGKAgent")
+        return 1
+    return TrayUI().run()
 
 
 def main():
-    parser = argparse.ArgumentParser(description="OGK Agent - chạy trên máy con")
-    parser.add_argument(
-        "--dev",
-        action="store_true",
-        help="Chạy ở chế độ dev (foreground, tất cả trong 1 process)",
-    )
-    parser.add_argument(
-        "--tray",
-        action="store_true",
-        help="Chỉ chạy Tray UI",
-    )
+    parser = argparse.ArgumentParser(description="OGK Agent - chạy trên máy của trẻ")
+    parser.add_argument("--dev", action="store_true", help="Chạy lõi + biểu tượng khay trong 1 tiến trình")
+    parser.add_argument("--tray", action="store_true", help="Chỉ chạy Tray UI (service chạy riêng)")
     args = parser.parse_args()
 
     setup_logging()
-
-    # Kiểm tra enroll
     from agent.config import is_enrolled
     if not is_enrolled() and not args.tray:
-        print("⚠️  Máy chưa được đăng ký với server.")
-        print("Chạy: python -m agent.enroll --code <MÃ_TỪ_DASHBOARD>")
-        return
+        print("Máy chưa được ghép đôi với tài khoản phụ huynh.")
+        print("Chạy: python -m agent.enroll --code <MÃ_8_KÝ_TỰ_TỪ_DASHBOARD>")
+        sys.exit(1)
 
     if args.tray:
-        run_tray_only()
+        sys.exit(run_tray_only())
     elif args.dev:
-        run_dev_mode()
+        sys.exit(run_dev_mode())
     else:
-        # Mặc định = service mode
         from agent.service import run_as_service
         run_as_service()
 

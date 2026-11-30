@@ -63,11 +63,12 @@ EVENT_FLUSH_INTERVAL_SECONDS = 30
 # ==========================================
 # Screen time
 # ==========================================
-# Khoảng thời gian kiểm tra session active (giây)
-SCREENTIME_CHECK_INTERVAL = 30
+# Chu kỳ kiểm tra (giây): đếm giờ + cưỡng chế lịch. Spec F1: khóa theo
+# lịch trong <= 5 giây kể từ thời điểm hết khung được dùng.
+SCREENTIME_CHECK_INTERVAL = 5
 
-# Ngưỡng idle (giây) - nếu không có thao tác trong khoảng này thì tính là idle
-IDLE_THRESHOLD_SECONDS = 120
+# Spec F1: không thao tác > 5 phút (hoặc khóa phiên) thì KHÔNG tính giờ dùng
+IDLE_THRESHOLD_SECONDS = 300
 
 # Cảnh báo trước khi hết hạn mức (spec F1): cảnh báo tại 10, 5, 1 phút
 QUOTA_WARNING_THRESHOLDS = [10, 5, 1]
@@ -125,21 +126,49 @@ TRAY_STATE_FILE = "agent/tray_state.json"
 # ==========================================
 ROLE_PARENT = "parent"
 ROLE_ADMIN = "admin"
+ROLE_CHILD_VIEW = "child_view"   # spec F5: vai trò child-view (chỉ đọc)
+ROLES = (ROLE_PARENT, ROLE_ADMIN, ROLE_CHILD_VIEW)
 
 # ==========================================
-# Loại sự kiện
+# Loại sự kiện (spec F3 - TẬP ĐÓNG, BẮT BUỘC)
+# Lược đồ sự kiện chỉ gồm: ts, device_id, child_id, type, subject,
+# duration_sec, policy_id. `type` thuộc đúng tập dưới đây.
 # ==========================================
 EVENT_APP_START = "app_start"
-EVENT_APP_END = "app_end"
-EVENT_APP_BLOCKED = "app_blocked"
-EVENT_WEB_VISIT = "web_visit"
-EVENT_WEB_BLOCKED = "web_blocked"
-EVENT_LOCK_SCREEN = "lock_screen"
-EVENT_UNLOCK = "unlock"
-EVENT_REQUEST_EXTRA_TIME = "request_extra_time"
-EVENT_REPORT_FALSE_BLOCK = "report_false_block"
-EVENT_OFFLINE_FAIL_CLOSED = "offline_fail_closed"
-EVENT_POLICY_TAMPERED = "policy_tampered"
+EVENT_APP_STOP = "app_stop"
+EVENT_DOMAIN_QUERY = "domain_query"
+EVENT_BLOCKED_APP = "blocked_app"
+EVENT_BLOCKED_DOMAIN = "blocked_domain"
+EVENT_QUOTA_WARNING = "quota_warning"
+EVENT_LOCKED = "locked"
+EVENT_UNLOCK_REQUEST = "unlock_request"
+EVENT_OVERRIDE_GRANTED = "override_granted"
+
+EVENT_TYPES = frozenset({
+    EVENT_APP_START, EVENT_APP_STOP, EVENT_DOMAIN_QUERY, EVENT_BLOCKED_APP,
+    EVENT_BLOCKED_DOMAIN, EVENT_QUOTA_WARNING, EVENT_LOCKED,
+    EVENT_UNLOCK_REQUEST, EVENT_OVERRIDE_GRANTED,
+})
+EVENT_BLOCKED_TYPES = (EVENT_BLOCKED_APP, EVENT_BLOCKED_DOMAIN)
+
+# Khử trùng domain_query: cùng 1 tên miền chỉ ghi 1 lần mỗi N giây
+# (trình duyệt hỏi DNS rất nhiều lần cho cùng 1 trang)
+DOMAIN_QUERY_DEDUP_SECONDS = 600
+
+# ==========================================
+# Cảnh báo hệ thống của agent (KHÔNG thuộc lược đồ sự kiện F3)
+# Ghi vào nhật ký kiểm toán (AuditLog, target device:N) để phụ huynh
+# và trẻ cùng thấy (NT5) - vd lùi đồng hồ phải "bị ghi nhận" (F1).
+# ==========================================
+ALERT_CLOCK_TAMPER = "clock_tamper"
+ALERT_POLICY_TAMPERED = "policy_tampered"
+ALERT_OFFLINE_FAIL_CLOSED = "offline_fail_closed"
+ALERT_LOCAL_DATA_DELETED = "local_data_deleted"
+ALERT_TRAY_UNAVAILABLE = "tray_unavailable"
+ALERT_TYPES = frozenset({
+    ALERT_CLOCK_TAMPER, ALERT_POLICY_TAMPERED, ALERT_OFFLINE_FAIL_CLOSED,
+    ALERT_LOCAL_DATA_DELETED, ALERT_TRAY_UNAVAILABLE,
+})
 
 # ==========================================
 # Trạng thái yêu cầu
@@ -156,3 +185,11 @@ REQUEST_REJECTED = "rejected"
 # Lý do (dùng khi vấn đáp): đúng tinh thần NT6 "an toàn có ưu tiên tuyệt đối" -
 # nếu fail-open, chỉ cần rút mạng N ngày là vô hiệu hóa toàn bộ kiểm soát.
 OFFLINE_FAIL_CLOSED_DAYS = 7
+
+# ==========================================
+# Thời hạn lưu trữ dữ liệu (spec F3: 90 ngày, có tác vụ tự động xóa)
+# ==========================================
+DATA_RETENTION_DAYS = 90
+
+# Chu kỳ chạy tác vụ purge định kỳ (giây) - mặc định 1 lần/ngày
+RETENTION_PURGE_INTERVAL_SECONDS = 24 * 60 * 60

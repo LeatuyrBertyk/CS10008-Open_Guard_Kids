@@ -4,7 +4,7 @@ import pytest
 from datetime import datetime
 
 
-def _create_device(TestingSession, child_name="C", token="test-token"):
+def _create_device(TestingSession, child_name="C"):
     """Tạo user + child + device, trả về token."""
     import bcrypt
     from server.config import BCRYPT_ROUNDS
@@ -24,13 +24,12 @@ def _create_device(TestingSession, child_name="C", token="test-token"):
         device = Device(
             child_id=child.id,
             hostname="H",
-            token_hash=bcrypt.hashpw(
-                token.encode("utf-8"), bcrypt.gensalt(rounds=BCRYPT_ROUNDS)
-            ).decode("utf-8"),
         )
         db.add(device)
         db.commit()
-        return token
+        db.refresh(device)
+        from server.auth import create_device_access_token
+        return create_device_access_token(device)
     finally:
         db.close()
 
@@ -38,7 +37,7 @@ def _create_device(TestingSession, child_name="C", token="test-token"):
 def test_push_events(client, temp_db):
     """Agent đẩy danh sách events."""
     TestingSession, _ = temp_db
-    _create_device(TestingSession)
+    token = _create_device(TestingSession)
 
     resp = client.post(
         "/api/events",
@@ -53,7 +52,7 @@ def test_push_events(client, temp_db):
                 },
             ]
         },
-        headers={"Authorization": "Bearer test-token"},
+        headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 200
     data = resp.json()
@@ -63,7 +62,7 @@ def test_push_events(client, temp_db):
 def test_push_events_dedup(client, temp_db):
     """Events trùng client_event_id bị bỏ qua."""
     TestingSession, _ = temp_db
-    _create_device(TestingSession)
+    token = _create_device(TestingSession)
 
     payload = {
         "events": [
@@ -76,17 +75,18 @@ def test_push_events_dedup(client, temp_db):
             }
         ]
     }
-    r1 = client.post("/api/events", json=payload, headers={"Authorization": "Bearer test-token"})
-    r2 = client.post("/api/events", json=payload, headers={"Authorization": "Bearer test-token"})
+    r1 = client.post("/api/events", json=payload, headers={"Authorization": f"Bearer {token}"})
+    r2 = client.post("/api/events", json=payload, headers={"Authorization": f"Bearer {token}"})
     assert r1.json()["accepted"] == 1
     assert r2.json()["accepted"] == 0
-    assert r2.json()["rejected"] == 1
+    assert r2.json()["duplicates"] == 1
+    assert r2.json()["rejected"] == 0
 
 
 def test_push_events_multiple(client, temp_db):
     """Đẩy nhiều events cùng lúc."""
     TestingSession, _ = temp_db
-    _create_device(TestingSession)
+    token = _create_device(TestingSession)
 
     events = [
         {
@@ -101,7 +101,7 @@ def test_push_events_multiple(client, temp_db):
     resp = client.post(
         "/api/events",
         json={"events": events},
-        headers={"Authorization": "Bearer test-token"},
+        headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 200
     assert resp.json()["accepted"] == 5
@@ -110,7 +110,7 @@ def test_push_events_multiple(client, temp_db):
 def test_push_events_too_many(client, temp_db):
     """Đẩy quá 500 events → 400."""
     TestingSession, _ = temp_db
-    _create_device(TestingSession)
+    token = _create_device(TestingSession)
 
     events = [
         {
@@ -125,7 +125,7 @@ def test_push_events_too_many(client, temp_db):
     resp = client.post(
         "/api/events",
         json={"events": events},
-        headers={"Authorization": "Bearer test-token"},
+        headers={"Authorization": f"Bearer {token}"},
     )
     assert resp.status_code == 400
 

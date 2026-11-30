@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block title %}Báo cáo của em - OGK{% endblock %}
+
+{% block content %}
+<div class="detail-page" data-child-id="{{ child_id or 0 }}">
+    <h1 id="hello">Xin chào!</h1>
+    <p class="subtitle">Đây là đúng những gì bố mẹ thấy về em. Em chỉ xem được, không sửa được.
+        Nếu thấy luật chưa hợp lý, hãy bấm biểu tượng 🛡️ ở góc màn hình để xin thêm giờ hoặc báo bị chặn nhầm.</p>
+
+    <div class="stat-row" id="stats"></div>
+
+    <div class="card"><h3>Em đã dùng máy bao lâu mỗi ngày (7 ngày qua)</h3><div id="chart-daily"></div></div>
+    <div class="grid-2">
+        <div class="card"><h3>Ứng dụng em dùng nhiều nhất (phút)</h3><div id="chart-apps"></div></div>
+        <div class="card"><h3>Trang web em vào nhiều nhất (lượt)</h3><div id="chart-domains"></div>
+            <p class="muted">Phần mềm chỉ ghi tên trang (vd: wikipedia.org), không ghi em đọc gì hay gõ gì.</p></div>
+    </div>
+
+    <div class="card"><h3>Luật hiện tại</h3><div id="rules"></div></div>
+
+    <div class="card"><h3>Yêu cầu em đã gửi</h3><div id="requests"></div></div>
+
+    <div class="card">
+        <h3>Phần mềm này làm gì?</h3>
+        <ul>
+            <li>Đếm thời gian em dùng máy (chỉ khi em đang dùng thật, không tính lúc để máy đó).</li>
+            <li>Chặn những ứng dụng/trang web mà bố mẹ chọn, và luôn cho em biết <b>vì sao</b> bị chặn, <b>ai</b> đặt luật.</li>
+            <li><b>Không</b> đọc tin nhắn, email, bài làm; <b>không</b> chụp màn hình; <b>không</b> ghi phím em gõ.</li>
+            <li>Biểu tượng 🛡️ luôn hiện ở khay hệ thống — phần mềm không bao giờ chạy lén.</li>
+            <li>Mọi thay đổi của bố mẹ đều có trong <a href="/audit">“Bố mẹ đã thay đổi gì”</a>.</li>
+            <li>Khi cần giúp đỡ khẩn cấp: <b>111</b> (bảo vệ trẻ em), <b>113</b> (công an), <b>114</b> (cứu hỏa), <b>115</b> (cấp cứu) — luôn gọi được, kể cả khi máy bị khóa.</li>
+        </ul>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const CHILD_ID = Number(document.querySelector(".detail-page").dataset.childId);
+const esc = OGK.escapeHtml;
+const DAY_VI = { mon: "Thứ 2", tue: "Thứ 3", wed: "Thứ 4", thu: "Thứ 5", fri: "Thứ 6", sat: "Thứ 7", sun: "Chủ nhật" };
+const ST_VI = { pending: "Bố mẹ chưa trả lời", approved: "Đồng ý", rejected: "Chưa đồng ý" };
+
+function stat(label, value) {
+    return `<div class="stat"><div class="k">${esc(label)}</div><div class="v">${esc(value)}</div></div>`;
+}
+
+function rulesHtml(d) {
+    const p = d.policy;
+    if (!p) return `<p class="muted">${esc(d.hostname)}: chưa có luật.</p>`;
+    const items = [];
+    items.push(`Ngày thường được dùng <b>${p.weekday_max_minutes} phút</b>` +
+        (p.weekend_max_minutes != null ? `, cuối tuần <b>${p.weekend_max_minutes} phút</b>` : "") +
+        (p.granted_minutes_today ? ` (hôm nay được cộng thêm ${p.granted_minutes_today} phút)` : ""));
+    if (p.bedtime_start && p.bedtime_end) items.push(`Giờ đi ngủ: <b>${esc(p.bedtime_start)} → ${esc(p.bedtime_end)}</b> (máy nghỉ)`);
+    const sch = Object.entries(p.schedule || {}).map(([k, b]) => [k, OGK.blockedRanges(b)]).filter(([, r]) => r);
+    if (sch.length) items.push("Giờ không dùng máy: " + sch.map(([k, r]) => `${DAY_VI[k]} ${r}`).join("; "));
+    if ((p.blocked_categories || []).length) items.push("Nhóm bị chặn: " + p.blocked_categories.map(c => OGK.CAT_VI[c] || c).join(", "));
+    if ((p.blocked_apps || []).length) items.push("Ứng dụng bị chặn: " + p.blocked_apps.map(esc).join(", "));
+    if ((p.blocked_domains || []).length) items.push("Trang web bị chặn thêm: " + p.blocked_domains.map(esc).join(", "));
+    if ((p.allowed_domains || []).length) items.push("Trang luôn được vào: " + p.allowed_domains.map(esc).join(", "));
+    if (p.safesearch_enabled) items.push("Tìm kiếm an toàn (SafeSearch) đang bật");
+    return `<h4>💻 ${esc(d.hostname)}</h4><ul>${items.map(i => `<li>${i}</li>`).join("")}</ul>
+        <p class="muted">Luật do ${esc(p.updated_by || "bố mẹ")} đặt, cập nhật ${OGK.formatDate(p.updated_at)}.</p>`;
+}
+
+async function load() {
+    if (!CHILD_ID) { document.getElementById("hello").textContent = "Tài khoản chưa gắn với hồ sơ trẻ nào"; return; }
+    try {
+        const r = await OGK.json(`/api/children/${CHILD_ID}?days=7&tz_offset_minutes=${OGK.tzOffset()}`);
+        document.getElementById("hello").textContent = `Xin chào ${r.child_name}!`;
+        const p = r.current_policy;
+        const used = r.today ? r.today.minutes : 0;
+        document.getElementById("stats").innerHTML =
+            stat("Hôm nay em đã dùng", OGK.minutes(used)) +
+            (p ? stat("Hạn mức hôm nay", OGK.minutes(p.max_minutes_per_day)) : "") +
+            stat("Lần bị chặn (7 ngày)", String(r.blocked_count || 0));
+        OGK.barChart(document.getElementById("chart-daily"),
+            r.daily.map(d => ({ label: d.date, short: d.date.slice(8) + "/" + d.date.slice(5, 7), value: d.minutes })),
+            { fmt: OGK.minutes, title: "Thời gian dùng máy mỗi ngày", labelHeader: "Ngày", valueHeader: "Thời gian" });
+        OGK.barChart(document.getElementById("chart-apps"), r.top_apps.map(a => ({ label: a.name, value: a.minutes })),
+            { horizontal: true, fmt: v => Math.round(v) + " phút", title: "Ứng dụng", labelHeader: "Ứng dụng", valueHeader: "Phút" });
+        OGK.barChart(document.getElementById("chart-domains"), r.top_domains.map(d => ({ label: d.name, value: d.visits })),
+            { horizontal: true, fmt: v => v + " lượt", title: "Trang web", labelHeader: "Trang", valueHeader: "Lượt" });
+        document.getElementById("rules").innerHTML = (r.devices || []).map(rulesHtml).join("") || `<p class="muted">Chưa có máy nào.</p>`;
+        const reqs = r.requests || [];
+        document.getElementById("requests").innerHTML = reqs.length ? "<ul>" + reqs.map(q =>
+            `<li>${OGK.formatDate(q.created_at)} — ${q.request_type === "extra_time" ? `xin thêm ${q.extra_minutes} phút` : "báo bị chặn nhầm"}:
+             “${esc(q.reason)}” → <b>${esc(ST_VI[q.status] || q.status)}</b>${q.parent_response ? ` — bố mẹ nhắn: “${esc(q.parent_response)}”` : ""}</li>`).join("") + "</ul>"
+            : `<p class="muted">Em chưa gửi yêu cầu nào.</p>`;
+    } catch (e) {
+        document.getElementById("hello").textContent = "Không tải được: " + e.message;
+    }
+}
+load();
+setInterval(load, 60000);
+</script>
+{% endblock %}

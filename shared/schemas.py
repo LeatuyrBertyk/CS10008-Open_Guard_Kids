@@ -76,7 +76,7 @@ class PageResponse(_Base, Generic[T]):
 class LoginRequest(_Base):
     """Schema cho POST /api/auth/login."""
     username: str = Field(..., min_length=1, max_length=64, examples=["admin"])
-    password: str = Field(..., min_length=1, max_length=128, examples=["admin123"])
+    password: str = Field(..., min_length=1, max_length=128, examples=["mat-khau-cua-ban"])
 
 
 class TokenResponse(_Base):
@@ -190,19 +190,18 @@ class PolicySchema(_Base):
 # Events
 # ==========================================
 class EventSchema(_Base):
-    """Schema cho 1 sự kiện gửi từ Agent lên Server.
+    """1 sự kiện agent gửi lên (lược đồ ĐÓNG của spec F3).
 
-    Siêu dữ liệu tối thiểu (theo nguyên tắc NT2):
-    chỉ ghi tên app, tên miền, thời lượng, thời gian.
-    KHÔNG ghi URL đầy đủ, nội dung, tiêu đề.
+    Server bổ sung device_id, child_id, policy_id. Chỉ siêu dữ liệu tối
+    thiểu (NT2): subject là TÊN ỨNG DỤNG hoặc TÊN MIỀN ĐĂNG KÝ (eTLD+1) —
+    KHÔNG URL đầy đủ, tiêu đề cửa sổ, nội dung gõ phím, ảnh màn hình.
     """
-    event_type: str = Field(..., max_length=32)
-    app_name: Optional[str] = Field(None, max_length=128)
-    domain: Optional[str] = Field(None, max_length=256)
-    duration_seconds: int = Field(0, ge=0)
-    timestamp: datetime
+    type: str = Field(..., max_length=32, description="Một trong shared.constants.EVENT_TYPES")
+    subject: Optional[str] = Field(None, max_length=255)
+    duration_sec: int = Field(0, ge=0)
+    ts: datetime
     client_event_id: Optional[str] = Field(None, max_length=64,
-                                          description="ID phía Agent để chống trùng lặp")
+                                          description="Khóa chống trùng phía agent")
 
 
 class EventBatchRequest(_Base):
@@ -213,6 +212,7 @@ class EventBatchRequest(_Base):
 class EventBatchResponse(_Base):
     """Server trả về số sự kiện đã nhận."""
     accepted: int
+    duplicates: int = 0
     rejected: int = 0
 
 

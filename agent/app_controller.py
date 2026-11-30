@@ -1,185 +1,265 @@
-"""Module App Controller - chặn ứng dụng bị cấm.
+"""Theo dõi + chặn ứng dụng (spec F2, F3).
 
-Cách hoạt động:
-- Mỗi APP_SCAN_INTERVAL giây, quét danh sách process đang chạy
-- Lấy tên process (chrome.exe, steam.exe, ...)
-- So sánh với policy.blocked_apps
-- Nếu match → kiểm tra allowlist (cho phép gọi khẩn cấp)
-- Nếu không có trong allowlist → kết thúc process
-- Ghi event app_blocked
+Theo dõi (NT2 — chỉ TÊN tiến trình + thời lượng):
+- app_start: lần đầu một tiến trình của người dùng lên tiền cảnh
+- app_stop : khi tiến trình thoát / agent dừng / sang ngày mới, kèm
+             duration_sec = số giây ở TIỀN CẢNH khi người dùng có thao tác
 
-Tuân thủ nguyên tắc NT4 (giải thích) và NT6 (an toàn):
-- KHÔNG chặn process trong allowlist (vd svchost, msmpeng)
-- Trước khi kill, hiển thị thông báo cho con biết lý do
+Chặn (theo thứ tự): danh sách tên, SHA-256 tệp thực thi (đổi tên vẫn bị
+nhận diện), nhóm nội dung (vd "Trò chơi"). Khi máy bị khóa: dừng mọi ứng
+dụng của người dùng TRỪ danh sách miễn chặn (NT6).
+
+An toàn (NT6) — KHÔNG BAO GIỜ dừng:
+- tiến trình hệ thống / dịch vụ (SYSTEM, LOCAL/NETWORK SERVICE) và allowlist
+- chính agent, tiến trình cha (cửa sổ console khi chạy dev) và tiến trình con
+NT4: trước khi dừng, ghi thông báo kèm LÝ DO + AI đặt luật cho Tray UI.
 """
 
+import logging
+import os
 import threading
 import time
-import logging
-from typing import Optional, Callable, List, Dict
+from typing import Callable, Dict, List, Optional, Set
 
 try:
     import psutil
-except ImportError:
+except ImportError:  # pragma: no cover
     psutil = None
 
-from shared.constants import APP_SCAN_INTERVAL, APP_KILL_GRACE_PERIOD
 from shared.allowlist import is_process_allowed
-from agent.events import EventQueue
+from shared.classification import CATEGORY_LABELS_VI, classify_app
+from shared.constants import APP_KILL_GRACE_PERIOD, APP_SCAN_INTERVAL
 from agent.app_hashes import ExecutableHashCache, process_executable_path
+from agent import notifications
 
 logger = logging.getLogger("ogk.agent.app_controller")
 
+_SERVICE_ACCOUNTS = ("SYSTEM", "LOCAL SERVICE", "NETWORK SERVICE")
+_SERVICE_PREFIXES = ("NT AUTHORITY\\", "WINDOW MANAGER\\", "FONT DRIVER HOST\\", "NT SERVICE\\")
+
+
+def _norm(name: str) -> str:
+    name = (name or "").lower().strip()
+    return name[:-4] if name.endswith(".exe") else name
+
 
 class AppController:
-    """Chặn ứng dụng theo policy (tên tiến trình HOẶC SHA-256 tệp thực thi)."""
 
-    def __init__(
-        self,
-        event_queue: EventQueue,
-        on_block_attempt: Optional[Callable[[str], None]] = None,
-    ):
-        """
-        Args:
-            event_queue: EventQueue để ghi sự kiện
-            on_block_attempt: callback khi phát hiện app bị chặn,
-                              dùng để hiển thị thông báo trên Tray UI
-        """
+    def __init__(self, event_queue, on_block_attempt: Optional[Callable[[str, str], None]] = None,
+                 probe=None, cache=None, is_user_active: Optional[Callable[[dict], bool]] = None):
         self.event_queue = event_queue
         self.on_block_attempt = on_block_attempt
+        self.probe = probe
+        self.cache = cache if cache is not None else getattr(event_queue, "cache", None)
+        self.is_user_active = is_user_active or (lambda s: True)
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
-        self._blocked_apps: List[str] = []  # danh sách từ policy
-        self._blocked_hashes: Dict[str, str] = {}  # name -> sha256 (spec F2)
+        self._blocked_apps: List[str] = []
+        self._blocked_hashes: Dict[str, str] = {}
+        self._blocked_categories: Set[str] = set()
+        self._rule_owner: Optional[str] = None
+        self._rule_updated_at: Optional[str] = None
         self._hash_cache = ExecutableHashCache()
-        self._is_locked = False  # khi True, chặn tất cả app không thiết yếu
+        self._is_locked = False
+        self._lock_reason = ""
+        self._protected: Set[int] = set()
+        self._tracked: Dict[int, dict] = {}  # pid -> {name, fg_seconds}
+        self._last_scan_mono: Optional[float] = None
+        self._day = time.strftime("%Y-%m-%d")
 
-    def update_policy(self, blocked_apps: List[str], blocked_app_hashes: Optional[Dict[str, str]] = None):
-        """Cập nhật danh sách app bị chặn từ policy.
+    # ==========================================
+    # Policy
+    # ==========================================
+    def update_policy(self, blocked_apps: List[str], blocked_app_hashes: Optional[Dict[str, str]] = None,
+                      blocked_categories: Optional[List[str]] = None, updated_by: Optional[str] = None,
+                      updated_at: Optional[str] = None):
+        self._blocked_apps = [n for n in (_norm(a) for a in (blocked_apps or [])) if n]
+        self._blocked_hashes = {str(k).lower(): str(v).lower()
+                                for k, v in (blocked_app_hashes or {}).items() if v}
+        self._blocked_categories = set(blocked_categories or [])
+        self._rule_owner = updated_by
+        self._rule_updated_at = updated_at
+        logger.info(f"Luật ứng dụng: {len(self._blocked_apps)} tên, {len(self._blocked_hashes)} SHA-256, "
+                    f"nhóm {sorted(self._blocked_categories)}")
 
-        blocked_app_hashes: dict {tên_app: sha256hex} (spec F2 - nhận diện
-        app dù đổi tên tệp thực thi).
-        """
-        # Normalize: lowercase, bỏ .exe
-        normalized = []
-        for app in blocked_apps:
-            app = app.lower().strip()
-            if app.endswith(".exe"):
-                app = app[:-4]
-            if app:
-                normalized.append(app)
-        self._blocked_apps = normalized
-        self._blocked_hashes = {
-            str(k).lower(): str(v).lower()
-            for k, v in (blocked_app_hashes or {}).items()
-            if v
-        }
-        logger.info(f"Blocked apps updated: {normalized} "
-                    f"({len(self._blocked_hashes)} hash băm SHA-256)")
+    def set_locked(self, locked: bool, reason: str = ""):
+        self._is_locked = bool(locked)
+        self._lock_reason = reason or ""
 
-    def set_locked(self, locked: bool):
-        """Đặt trạng thái khóa máy (chặn mọi app không thiết yếu)."""
-        self._is_locked = locked
-        logger.info(f"AppController lock state: {locked}")
-
+    # ==========================================
+    # Thread
+    # ==========================================
     def start(self):
-        """Khởi động thread quét."""
         if not psutil:
             logger.warning("psutil chưa cài, AppController không hoạt động")
             return
         if self._thread and self._thread.is_alive():
             return
+        self._protected = self._compute_protected()
         self._stop_event.clear()
-        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="app-controller")
         self._thread.start()
-        logger.info("AppController started")
 
     def stop(self):
-        """Dừng thread."""
         self._stop_event.set()
         if self._thread:
             self._thread.join(timeout=5)
-        logger.info("AppController stopped")
+        self._flush_all_tracked()
 
     def _loop(self):
-        """Vòng lặp chính: mỗi APP_SCAN_INTERVAL quét 1 lần."""
         while not self._stop_event.is_set():
             try:
                 self._scan_once()
             except Exception as e:
-                logger.error(f"Lỗi scan: {e}")
+                logger.error(f"Lỗi quét tiến trình: {e}")
             self._stop_event.wait(APP_SCAN_INTERVAL)
 
+    # ==========================================
+    # Bảo vệ tiến trình
+    # ==========================================
+    @staticmethod
+    def _compute_protected() -> Set[int]:
+        pids = {os.getpid()}
+        if not psutil:
+            return pids
+        try:
+            me = psutil.Process(os.getpid())
+            pids.update(p.pid for p in me.parents())
+            pids.update(p.pid for p in me.children(recursive=True))
+        except Exception:
+            pass
+        return pids
+
+    def _is_protected(self, proc) -> bool:
+        pid = proc.info.get("pid") if hasattr(proc, "info") else proc.pid
+        if pid in self._protected or pid in (0, 4):
+            return True
+        try:
+            if proc.ppid() == os.getpid():
+                return True
+        except Exception:
+            pass
+        # Tray UI / service của chính OGK chạy bằng python ở tiến trình riêng
+        name = _norm(proc.info.get("name") if hasattr(proc, "info") else proc.name())
+        if name in ("python", "pythonw", "py", "pyw"):
+            try:
+                cmd = " ".join(proc.cmdline()).lower()
+                if "agent.main" in cmd or "agent.service" in cmd or "agent.tray" in cmd:
+                    return True
+            except Exception:
+                return True  # không đọc được → an toàn: không đụng tới
+        return False
+
+    @staticmethod
+    def _is_user_process(proc) -> bool:
+        """Chỉ đụng tới tiến trình của tài khoản người dùng (không dịch vụ hệ thống)."""
+        try:
+            user = (proc.username() or "").upper()
+        except Exception:
+            return False
+        if not user:
+            return False
+        if user.startswith(_SERVICE_PREFIXES):
+            return False
+        return user.split("\\")[-1] not in _SERVICE_ACCOUNTS
+
+    # ==========================================
+    # Quyết định chặn (thuần, dễ test)
+    # ==========================================
+    def block_reason(self, process_name: str, pid: Optional[int] = None,
+                     exe: Optional[str] = None) -> Optional[str]:
+        """Lý do chặn (tiếng Việt, NT4) hoặc None nếu được chạy."""
+        if is_process_allowed(process_name):
+            return None
+        name = _norm(process_name)
+        if self._is_locked:
+            return self._lock_reason or "Máy đang bị khóa"
+        if name in self._blocked_apps:
+            return f"Ứng dụng '{name}' nằm trong danh sách bố mẹ chặn"
+        if self._blocked_hashes:
+            exe_path = exe or process_executable_path(name, pid)
+            digest = self._hash_cache.get_or_compute(exe_path) if exe_path else None
+            if digest and digest in self._blocked_hashes.values():
+                return f"Ứng dụng '{name}' bị chặn (nhận diện theo mã băm tệp, dù đã đổi tên)"
+        cat = classify_app(name)
+        if cat in self._blocked_categories:
+            return f"Ứng dụng thuộc nhóm '{CATEGORY_LABELS_VI.get(cat, cat)}' mà bố mẹ chặn"
+        return None
+
+    def _should_block(self, process_name: str, pid: Optional[int] = None, exe: Optional[str] = None) -> bool:
+        return self.block_reason(process_name, pid, exe) is not None
+
+    # ==========================================
+    # Quét
+    # ==========================================
     def _scan_once(self):
-        """Quét 1 lần, kill các app vi phạm (tên HOẶC hash tệp thực thi)."""
+        mono = time.monotonic()
+        elapsed = min(max(mono - (self._last_scan_mono or mono), 0.0), APP_SCAN_INTERVAL * 3)
+        self._last_scan_mono = mono
+        today = time.strftime("%Y-%m-%d")
+        if today != self._day:
+            self._flush_all_tracked()
+            self._day = today
+
+        sample = self.probe.sample() if self.probe else {}
+        fg_pid = sample.get("foreground_pid")
+        active = self.is_user_active(sample)
+        alive: Set[int] = set()
+
         for proc in psutil.process_iter(["name", "pid", "exe"]):
             try:
                 name = proc.info["name"]
-                if not name:
+                pid = proc.info["pid"]
+                if not name or self._is_protected(proc):
                     continue
-                if self._should_block(name, proc.info.get("pid"), proc.info.get("exe")):
-                    self._block_process(proc, name)
+                alive.add(pid)
+                reason = self.block_reason(name, pid, proc.info.get("exe"))
+                if reason and self._is_user_process(proc):
+                    self._block_process(proc, _norm(name), reason)
+                    alive.discard(pid)
+                    continue
+                if pid == fg_pid and not is_process_allowed(name):
+                    self._track_foreground(pid, _norm(name), elapsed if active else 0.0)
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
 
-    def _should_block(self, process_name: str, pid: Optional[int] = None,
-                      exe: Optional[str] = None) -> bool:
-        """Kiểm tra process có nên bị chặn không (tên HOẶC SHA-256)."""
-        # Luôn cho phép các process trong allowlist
-        if is_process_allowed(process_name):
-            return False
+        for pid in [p for p in self._tracked if p not in alive]:
+            self._finish(pid)
 
-        name = process_name.lower().strip()
-        if name.endswith(".exe"):
-            name = name[:-4]
-
-        # Nếu đang lock máy, chặn mọi app không thiết yếu
-        if self._is_locked:
-            # Chỉ cho phép process thiết yếu (allowlist đã xử lý ở trên)
-            return True
-
-        # Tên khớp danh sách chặn
-        if name in self._blocked_apps:
-            return True
-
-        # SHA-256 khớp (spec F2: đổi tên tệp vẫn bị nhận diện)
-        if self._blocked_hashes:
-            exe_path = exe or process_executable_path(name, pid)
-            if exe_path:
-                digest = self._hash_cache.get_or_compute(exe_path)
-                if digest and digest in self._blocked_hashes.values():
-                    return True
-
-        return False
-
-    def _block_process(self, proc, name: str):
-        """Kết thúc 1 process vi phạm (NT4: thông báo lý do trước khi kill)."""
-        try:
-            logger.info(f"Killing process: {name} (pid={proc.pid})")
-
-            # NT4: Xác định lý do chặn để giải thích cho con
-            if self._is_locked:
-                reason = "Máy đang bị khóa (hết giờ/giờ đi ngủ)"
-            else:
-                reason = f"Ứng dụng nằm trong danh sách bố mẹ cấm: {name}"
-
-            # Ghi sự kiện
-            self.event_queue.record_app_blocked(name)
-
-            # NT4: Ghi notification để Tray UI hiển thị balloon cho con
+    def _track_foreground(self, pid: int, name: str, seconds: float):
+        t = self._tracked.get(pid)
+        if t is None:
+            t = self._tracked[pid] = {"name": name, "fg_seconds": 0.0}
+            self.event_queue.app_start(name)
+        t["fg_seconds"] += seconds
+        if self.cache is not None and seconds > 0:
             try:
-                self._write_block_notification(name, reason)
-            except Exception as e:
-                logger.debug(f"Không ghi được block notification: {e}")
+                self.cache.add_app_seconds(name, seconds)
+            except Exception:
+                pass
 
-            # Thông báo cho Tray UI qua callback
+    def _finish(self, pid: int):
+        t = self._tracked.pop(pid, None)
+        if t:
+            self.event_queue.app_stop(t["name"], int(t["fg_seconds"]))
+
+    def _flush_all_tracked(self):
+        for pid in list(self._tracked):
+            self._finish(pid)
+
+    def _block_process(self, proc, name: str, reason: str):
+        try:
+            logger.info(f"Dừng ứng dụng: {name} (pid={proc.pid}) — {reason}")
+            self.event_queue.blocked_app(name)
+            notifications.add(kind="app_blocked", subject=name, reason=reason,
+                              rule_owner=self._rule_owner, rule_updated_at=self._rule_updated_at,
+                              locked=self._is_locked)
             if self.on_block_attempt:
                 try:
-                    self.on_block_attempt(name)
+                    self.on_block_attempt(name, reason)
                 except Exception:
                     pass
-
-            # Terminate (SIGTERM) - cho phép cleanup
+            self._tracked.pop(proc.pid, None)
             proc.terminate()
             try:
                 proc.wait(timeout=APP_KILL_GRACE_PERIOD)
@@ -188,41 +268,4 @@ class AppController:
         except psutil.NoSuchProcess:
             pass
         except Exception as e:
-            logger.error(f"Không thể kill {name}: {e}")
-
-    def _write_block_notification(self, app_name: str, reason: str):
-        """NT4: Ghi notification vào file cache để Tray UI đọc và hiển thị."""
-        from datetime import datetime
-        import json
-        from pathlib import Path
-
-        # File này nằm cùng thư mục với local_cache
-        try:
-            from agent.config import load_config
-            config = load_config()
-            cache_dir = Path(config.get("cache_dir", "data"))
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            notif_file = cache_dir / "block_notifications.jsonl"
-
-            entry = {
-                "type": "app_blocked",
-                "app_name": app_name,
-                "reason": reason,
-                "timestamp": datetime.utcnow().isoformat(),
-                "read": False,
-            }
-            with open(notif_file, "a", encoding="utf-8") as f:
-                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-
-            # Giữ tối đa 100 dòng
-            try:
-                lines = notif_file.read_text(encoding="utf-8").strip().split("\n")
-                if len(lines) > 100:
-                    notif_file.write_text(
-                        "\n".join(lines[-100:]) + "\n",
-                        encoding="utf-8",
-                    )
-            except Exception:
-                pass
-        except Exception as e:
-            logger.debug(f"Lỗi ghi block notification: {e}")
+            logger.error(f"Không dừng được {name}: {e}")

@@ -44,35 +44,37 @@ async def update_policy(
     """Cập nhật policy cho 1 thiết bị + đẩy policy_update qua WebSocket realtime."""
     device = _check_permission(db, device_id, current_user)
 
-    policy = policy_service.update_policy(
-        db,
-        device_id=device_id,
-        max_minutes_per_day=payload.get("max_minutes_per_day"),
-        blocked_apps=payload.get("blocked_apps"),
-        blocked_app_hashes=payload.get("blocked_app_hashes"),
-        blocked_domains=payload.get("blocked_domains"),
-        allowed_domains=payload.get("allowed_domains"),
-        schedule=payload.get("schedule"),
-        bedtime_start=payload.get("bedtime_start"),
-        bedtime_end=payload.get("bedtime_end"),
-        user_id=current_user.id,
-    )
+    fields = {k: payload.get(k) for k in policy_service.EDITABLE_FIELDS}
+    try:
+        policy, changes = policy_service.update_policy_with_diff(
+            db,
+            device_id,
+            user_id=current_user.id,
+            # Ô "cuối tuần" để trống trên form = dùng chung hạn mức ngày thường
+            clear_weekend=("weekend_max_minutes_per_day" in payload
+                           and payload.get("weekend_max_minutes_per_day") in (None, "")),
+            **fields,
+        )
+    except (ValueError, TypeError) as e:
+        raise HTTPException(status_code=400, detail=f"Dữ liệu không hợp lệ: {e}")
 
     if not policy:
         raise HTTPException(status_code=404, detail="Chưa có policy")
 
-    # Log (NT5: con xem được lịch sử thay đổi)
+    # Nhật ký kiểm toán (spec F4): ai, lúc nào, IP nào, GIÁ TRỊ CŨ VÀ MỚI.
+    # NT5: trẻ xem được nhật ký này.
     log_action(
         db,
         username=current_user.username,
         action="update_policy",
         target=f"device:{device_id}",
-        details=payload,
+        details={"policy_version": policy.version, "changes": changes},
         ip_address=get_client_ip(request),
         user_id=current_user.id,
     )
 
-    policy_dict = policy_service.policy_to_dict(policy)
+    granted = policy_service.today_granted_minutes(db, device_id)
+    policy_dict = policy_service.policy_to_dict(policy, extra_minutes=granted)
 
     # Đẩy policy mới qua WebSocket realtime (không cần đợi heartbeat 60s)
     sent = await send_policy_update(device_id, policy_dict)

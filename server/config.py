@@ -7,6 +7,22 @@
 import os
 from pathlib import Path
 
+
+def _load_dotenv(path: Path) -> None:
+    """Đọc tệp .env đơn giản (KEY=VALUE) vào os.environ nếu chưa đặt."""
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+    except FileNotFoundError:
+        pass
+
+
+_load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+
 from shared.constants import (
     DEFAULT_SERVER_HOST,
     DEFAULT_SERVER_PORT,
@@ -21,7 +37,7 @@ from shared.constants import (
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 # Đường dẫn file database
-DB_PATH = PROJECT_ROOT / SERVER_DB_FILE
+DB_PATH = Path(os.environ["OGK_DB_PATH"]) if os.environ.get("OGK_DB_PATH") else PROJECT_ROOT / SERVER_DB_FILE
 
 
 # ==========================================
@@ -35,13 +51,27 @@ DATABASE_URL = f"sqlite:///{DB_PATH.as_posix()}"
 
 
 # ==========================================
-# Cấu hình JWT (JSON Web Token)
+# Bảo mật (spec F5)
 # ==========================================
-# Khóa bí mật để ký token. Trong production phải đặt qua biến môi trường!
-# Tạo key mạnh: python -c "import secrets; print(secrets.token_urlsafe(64))"
-JWT_SECRET = os.environ.get("OGK_JWT_SECRET", "CHANGE_ME_IN_PRODUCTION_ogk_dev_secret_2024")
 JWT_ALGORITHM = "HS256"
-JWT_EXPIRES_HOURS = 24  # Token hết hạn sau 24 giờ
+
+
+def get_jwt_secret() -> str:
+    """Khóa ký token thiết bị: env OGK_JWT_SECRET hoặc kho bí mật (không hardcode)."""
+    from shared.secrets_store import get_secret_str
+    return get_secret_str("jwt", "OGK_JWT_SECRET", 48)
+
+
+# Phiên đăng nhập phụ huynh: 12 giờ (spec F5)
+SESSION_HOURS = 12
+# Mật khẩu tối thiểu 10 ký tự; khóa tạm 15 phút sau 5 lần sai (spec F5)
+PASSWORD_MIN_LENGTH = 10
+LOGIN_LOCKOUT_THRESHOLD = 5
+LOGIN_LOCKOUT_MINUTES = 15
+# Access token thiết bị: 15 phút (spec F5)
+DEVICE_ACCESS_TOKEN_MINUTES = 15
+# Chỉ tin X-Forwarded-For khi chạy sau reverse proxy tin cậy
+TRUST_PROXY = os.environ.get("OGK_TRUST_PROXY", "false").lower() == "true"
 
 
 # ==========================================
@@ -61,7 +91,7 @@ SSL_KEYFILE = os.environ.get("OGK_SSL_KEY", str(PROJECT_ROOT / "certs" / "key.pe
 # ==========================================
 # Cấu hình mật khẩu
 # ==========================================
-# Vòng lặp bcrypt - 12 là cân bằng giữa tốc độ và bảo mật
+# (Chỉ còn dùng để kiểm tra hash bcrypt cũ / dữ liệu test) — mật khẩu mới băm scrypt
 BCRYPT_ROUNDS = 12
 
 
@@ -70,7 +100,8 @@ BCRYPT_ROUNDS = 12
 # ==========================================
 # Khi init_db.py chạy lần đầu, nó sẽ tạo user này nếu chưa tồn tại
 DEFAULT_ADMIN_USERNAME = os.environ.get("OGK_ADMIN_USERNAME", "admin")
-DEFAULT_ADMIN_PASSWORD = os.environ.get("OGK_ADMIN_PASSWORD", "admin123")
+# Mật khẩu admin lần đầu: lấy từ env, nếu không có thì init_db sinh ngẫu nhiên và in ra
+DEFAULT_ADMIN_PASSWORD = os.environ.get("OGK_ADMIN_PASSWORD")
 DEFAULT_ADMIN_FULLNAME = "Quản trị viên"
 
 

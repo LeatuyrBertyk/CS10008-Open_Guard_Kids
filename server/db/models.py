@@ -17,6 +17,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 
 from server.db.session import Base
+from server.crypto_fields import EncryptedString, EncryptedJSON
 
 
 # ==========================================
@@ -33,17 +34,49 @@ class User(Base):
     username = Column(String(64), unique=True, nullable=False, index=True)
     # password_hash: lưu bcrypt hash, KHÔNG BAO GIỜ lưu plain text
     password_hash = Column(String(255), nullable=False)
-    full_name = Column(String(128), nullable=True)
-    role = Column(String(16), default="parent", nullable=False)  # 'parent' hoặc 'admin'
+    full_name = Column(EncryptedString(), nullable=True)  # AES-GCM (F5)
+    # 'parent' | 'admin' | 'child_view' (spec F5: ba vai trò)
+    role = Column(String(16), default="parent", nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
+    # child_view: tài khoản CHỈ XEM gắn với đúng 1 trẻ (NT5 - trẻ xem cùng báo cáo)
+    child_id = Column(Integer, ForeignKey("children.id", ondelete="CASCADE"), nullable=True)
+
+    # spec F5: khóa tạm 15 phút sau 5 lần sai
+    failed_login_count = Column(Integer, default=0, nullable=False)
+    locked_until = Column(DateTime, nullable=True)
+
     # Quan hệ
-    children = relationship("Child", back_populates="parent", cascade="all, delete-orphan")
-    audit_logs = relationship("AuditLog", back_populates="user", cascade="all, delete-orphan")
+    children = relationship("Child", back_populates="parent", cascade="all, delete-orphan",
+                            foreign_keys="Child.parent_id")
+    audit_logs = relationship("AuditLog", back_populates="user")
+    sessions = relationship("UserSession", back_populates="user", cascade="all, delete-orphan")
 
     def __repr__(self):
         return f"<User id={self.id} username={self.username}>"
+
+
+# ==========================================
+# Bảng UserSession - phiên đăng nhập phía máy chủ (spec F5)
+# ==========================================
+class UserSession(Base):
+    """Phiên làm việc phía server: hạn 12 giờ, đăng xuất = thu hồi.
+
+    Chỉ lưu SHA-256 của mã phiên (mã gốc nằm trong cookie HttpOnly).
+    """
+    __tablename__ = "user_sessions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash = Column(String(64), unique=True, nullable=False, index=True)
+    csrf_token = Column(String(64), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    revoked_at = Column(DateTime, nullable=True)
+    ip_address = Column(String(45), nullable=True)
+
+    user = relationship("User", back_populates="sessions")
 
 
 # ==========================================
@@ -59,14 +92,13 @@ class Child(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     parent_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    name = Column(String(64), nullable=False)
+    name = Column(EncryptedString(), nullable=False)  # AES-GCM (F5)
     birth_year = Column(Integer, nullable=True)
-    avatar = Column(String(255), nullable=True)  # đường dẫn ảnh đại diện
-    notes = Column(Text, nullable=True)
+    notes = Column(EncryptedString(), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     # Quan hệ
-    parent = relationship("User", back_populates="children")
+    parent = relationship("User", back_populates="children", foreign_keys=[parent_id])
     devices = relationship("Device", back_populates="child", cascade="all, delete-orphan")
 
     def __repr__(self):
@@ -85,13 +117,19 @@ class Device(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     child_id = Column(Integer, ForeignKey("children.id", ondelete="CASCADE"), nullable=False)
-    hostname = Column(String(128), nullable=False)  # tên máy, ví dụ "LAPTOP-CON-AN"
+    hostname = Column(EncryptedString(), nullable=False)  # tên máy (AES-GCM, F5)
     os_version = Column(String(128), nullable=True)
-    mac_address = Column(String(32), nullable=True)
+    # Dấu vân tay thiết bị (spec §2.3) = SHA-256(MachineGuid|MAC|hostname)
+    # do agent tính — chỉ lưu bản băm, không lưu MAC thô.
+    fingerprint = Column(String(64), nullable=True)
 
-    # Token để Agent xác thực. Sinh ngẫu nhiên khi enroll.
-    # Lưu hash, không lưu plain text.
-    token_hash = Column(String(255), nullable=False, unique=True, index=True)
+    # spec F5 "Định danh thiết bị": access token 15 phút (ký HMAC, gắn
+    # device_id) + refresh token dài hạn. Chỉ lưu SHA-256 của refresh token
+    # (băm bí mật thiết bị). token_version tăng khi thu hồi => mọi access
+    # token cũ mất hiệu lực (danh sách thu hồi khi gỡ thiết bị).
+    refresh_token_hash = Column(String(64), nullable=True, unique=True, index=True)
+    token_version = Column(Integer, default=1, nullable=False)
+    revoked_at = Column(DateTime, nullable=True)
 
     # Trạng thái
     is_active = Column(Boolean, default=True, nullable=False)
@@ -106,6 +144,8 @@ class Device(Base):
     policy = relationship("Policy", back_populates="device", uselist=False, cascade="all, delete-orphan")
     events = relationship("Event", back_populates="device", cascade="all, delete-orphan")
     requests = relationship("Request", back_populates="device", cascade="all, delete-orphan")
+    daily_usage = relationship("DailyUsage", back_populates="device", cascade="all, delete-orphan")
+    commands = relationship("DeviceCommand", back_populates="device", cascade="all, delete-orphan")
 
     def __repr__(self):
         return f"<Device id={self.id} hostname={self.hostname}>"
@@ -166,8 +206,11 @@ class Policy(Base):
     device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"),
                        nullable=False, unique=True)
 
-    # Giới hạn thời gian dùng máy mỗi ngày (phút)
+    # Hạn mức theo ngày (phút) - spec F1: cấu hình RIÊNG ngày thường / cuối tuần
+    # max_minutes_per_day = ngày thường (T2-T6)
     max_minutes_per_day = Column(Integer, default=120, nullable=False)
+    # Cuối tuần (T7, CN). NULL = giống ngày thường (DB cũ chưa có cột).
+    weekend_max_minutes_per_day = Column(Integer, nullable=True)
 
     # Danh sách process bị chặn (tên không có .exe)
     # Lưu dạng JSON array: ["chrome", "steam", "discord"]
@@ -186,9 +229,16 @@ class Policy(Base):
     # Domain miễn chặn (kèm allowlist mặc định)
     allowed_domains = Column(JSON, default=list, nullable=False)
 
-    # Lịch chặn theo ngày trong tuần
-    # Format: {"mon": [{"start": "19:00", "end": "21:00"}], "tue": [], ...}
+    # Lịch tuần CHO PHÉP / KHÓA, độ phân giải 30 phút (spec F1: ma trận 7×48)
+    # Format: {"mon": "111...1", ..., "sun": "..."} — mỗi ngày 48 ký tự,
+    # ký tự i ứng với khung [i*30 phút, (i+1)*30 phút): '1' = được dùng,
+    # '0' = khóa. Thiếu ngày = cả ngày được dùng. (xem shared/schedule.py)
     schedule = Column(JSON, default=dict, nullable=False)
+
+    # spec F2: nhóm nội dung bị chặn (6 nhóm, xem shared/classification.py)
+    blocked_categories = Column(JSON, nullable=True)
+    # spec F2: cưỡng chế SafeSearch qua bản ghi DNS
+    safesearch_enabled = Column(Boolean, nullable=True, default=True)
 
     # Giờ đi ngủ (khóa máy hoàn toàn, trừ khẩn cấp)
     bedtime_start = Column(String(5), nullable=True)  # "22:00"
@@ -209,41 +259,96 @@ class Policy(Base):
 
 
 # ==========================================
-# Bảng Event - Nhật ký sự kiện
+# Bảng Event - Nhật ký sự kiện (spec F3 - lược đồ đóng)
 # ==========================================
 class Event(Base):
-    """Mỗi sự kiện (mở app, vào web, bị chặn...) ghi 1 dòng.
+    """Mỗi sự kiện ghi 1 dòng. Lược đồ ĐÚNG theo spec F3:
 
-    Theo nguyên tắc NT2 - chỉ lưu siêu dữ liệu tối thiểu:
-    tên app, tên miền, thời lượng, thời gian.
+        ts, device_id, child_id, type, subject, duration_sec, policy_id
+
+    - type    ∈ shared.constants.EVENT_TYPES (tập đóng)
+    - subject = tên ứng dụng HOẶC tên miền cấp hai (KHÔNG URL, NT2)
+
+    Thêm đúng 1 cột kỹ thuật `client_event_id` = khóa chống trùng
+    (idempotency key) khi agent đồng bộ theo lô sau ngoại tuyến
+    (spec §2.3 bắt buộc) — giải thích trong docs/PRIVACY.md.
     """
     __tablename__ = "events"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    ts = Column(DateTime, nullable=False, index=True)  # thời điểm xảy ra (UTC)
     device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"),
                        nullable=False, index=True)
+    child_id = Column(Integer, ForeignKey("children.id", ondelete="CASCADE"),
+                      nullable=False, index=True)
+    type = Column(String(32), nullable=False)
+    subject = Column(String(255), nullable=True)
+    duration_sec = Column(Integer, default=0, nullable=False)
+    policy_id = Column(Integer, nullable=True)  # policy đang hiệu lực khi xảy ra
 
-    event_type = Column(String(32), nullable=False)  # app_start, web_visit, app_blocked...
-    app_name = Column(String(128), nullable=True)
-    domain = Column(String(256), nullable=True)
-    duration_seconds = Column(Integer, default=0, nullable=False)
+    # Khóa chống trùng (spec §2.3) - duy nhất theo thiết bị
+    client_event_id = Column(String(64), nullable=True)
 
-    timestamp = Column(DateTime, nullable=False, index=True)  # thời điểm xảy ra
-    received_at = Column(DateTime, default=datetime.utcnow, nullable=False)  # thời điểm server nhận
-
-    # ID duy nhất phía Agent để chống trùng khi retry
-    client_event_id = Column(String(64), nullable=True, index=True)
-
-    # Quan hệ
     device = relationship("Device", back_populates="events")
 
-    # Index phức hợp để query nhanh theo device + thời gian
     __table_args__ = (
-        Index("ix_events_device_time", "device_id", "timestamp"),
+        Index("ix_events_device_time", "device_id", "ts"),
+        Index("ix_events_child_time", "child_id", "ts"),
+        UniqueConstraint("device_id", "client_event_id", name="uq_events_device_client_id"),
     )
 
     def __repr__(self):
-        return f"<Event id={self.id} type={self.event_type} device={self.device_id}>"
+        return f"<Event id={self.id} type={self.type} device={self.device_id}>"
+
+
+# ==========================================
+# Bảng DailyUsage - tổng thời gian dùng máy theo ngày (biểu đồ F3)
+# ==========================================
+class DailyUsage(Base):
+    """Số phút sử dụng THỰC (đã trừ thời gian máy khóa / không thao tác)
+    theo ngày, do agent báo qua heartbeat. Dùng cho biểu đồ ngày/tuần
+    trên dashboard và màn hình 'Hôm nay em đã dùng gì' (spec F3).
+    """
+    __tablename__ = "daily_usage"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"),
+                       nullable=False, index=True)
+    child_id = Column(Integer, ForeignKey("children.id", ondelete="CASCADE"),
+                      nullable=False, index=True)
+    date = Column(String(10), nullable=False)  # 'YYYY-MM-DD' theo giờ máy trẻ
+    minutes = Column(Integer, default=0, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    device = relationship("Device", back_populates="daily_usage")
+
+    __table_args__ = (
+        UniqueConstraint("device_id", "date", name="uq_daily_usage_device_date"),
+    )
+
+
+# ==========================================
+# Bảng DeviceCommand - lệnh chờ gửi tới agent (spec §2.3)
+# ==========================================
+class DeviceCommand(Base):
+    """Lệnh khẩn (khóa ngay / mở khóa / cộng thêm giờ).
+
+    Đẩy ngay qua WebSocket (< 5 giây). Nếu agent không online, lệnh nằm
+    trong hàng chờ và được trả về trong phản hồi heartbeat kế tiếp
+    ("server trả policy_version mới nhất và danh sách lệnh chờ").
+    """
+    __tablename__ = "device_commands"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"),
+                       nullable=False, index=True)
+    action = Column(String(32), nullable=False)  # lock_now | unlock | add_time
+    payload = Column(JSON, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    delivered_at = Column(DateTime, nullable=True)
+
+    device = relationship("Device", back_populates="commands")
 
 
 # ==========================================
@@ -260,10 +365,10 @@ class Request(Base):
     device_id = Column(Integer, ForeignKey("devices.id", ondelete="CASCADE"),
                        nullable=False, index=True)
     request_type = Column(String(32), nullable=False)  # 'extra_time' hoặc 'report_false_block'
-    reason = Column(Text, nullable=False)  # lý do con gửi
+    reason = Column(EncryptedString(), nullable=False)  # lý do con gửi (AES-GCM)
     extra_minutes = Column(Integer, default=15, nullable=False)  # số phút xin thêm
 
-    context = Column(JSON, nullable=True)  # thông tin kèm theo (vd domain bị chặn)
+    context = Column(EncryptedJSON(), nullable=True)  # thông tin kèm theo (AES-GCM)
 
     # Trạng thái: pending / approved / rejected
     status = Column(String(16), default="pending", nullable=False, index=True)
@@ -271,7 +376,7 @@ class Request(Base):
     # Phản hồi của phụ huynh
     responded_at = Column(DateTime, nullable=True)
     responded_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
-    parent_response = Column(Text, nullable=True)
+    parent_response = Column(EncryptedString(), nullable=True)
     grant_minutes = Column(Integer, default=0, nullable=False)  # số phút thực sự cộng thêm
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)

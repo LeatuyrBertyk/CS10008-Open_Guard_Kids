@@ -1,96 +1,84 @@
-"""Service tổng hợp báo cáo cho dashboard."""
+"""Service tổng hợp báo cáo cho dashboard (mô hình 1 phụ huynh : n trẻ : m thiết bị)."""
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Optional, List
-from sqlalchemy import func
+
 from sqlalchemy.orm import Session
 
-from server.db.models import Child, Device, Event, Policy
+from server.db.models import Child, Device
+from server.services import event_service, policy_service
+
+ONLINE_THRESHOLD_SECONDS = 150  # > 2 nhịp heartbeat 60s
 
 
-def get_child_summary(
-    db: Session, child_id: int, days: int = 7
-) -> Optional[dict]:
-    """Tổng hợp báo cáo 7 ngày gần nhất cho 1 trẻ.
+def is_online(device: Device) -> bool:
+    return bool(device.last_seen) and \
+        (datetime.utcnow() - device.last_seen).total_seconds() < ONLINE_THRESHOLD_SECONDS
 
-    Returns:
-        Dict với các thông tin tổng hợp, hoặc None nếu child không tồn tại
-    """
+
+def device_to_dict(db: Session, device: Device, with_policy: bool = False) -> dict:
+    out = {
+        "id": device.id,
+        "hostname": device.hostname,
+        "os_version": device.os_version,
+        "last_seen": device.last_seen.isoformat() if device.last_seen else None,
+        "is_online": is_online(device),
+        "is_locked": bool(device.is_locked),
+        "usage_today": device.last_usage_minutes,
+        "is_active": bool(device.is_active),
+    }
+    if with_policy and device.policy:
+        granted = policy_service.today_granted_minutes(db, device.id)
+        out["policy"] = policy_service.policy_to_dict(device.policy, extra_minutes=granted)
+    return out
+
+
+def get_child_summary(db: Session, child_id: int, days: int = 7,
+                      tz_offset_minutes: int = 0) -> Optional[dict]:
+    """Báo cáo đầy đủ cho 1 trẻ: mọi thiết bị + biểu đồ + top 10 + yêu cầu."""
     child = db.query(Child).filter(Child.id == child_id).first()
     if not child:
         return None
 
-    since = datetime.utcnow() - timedelta(days=days)
-
-    # Tổng số phút dùng máy trong khoảng
-    total_seconds = (
-        db.query(func.coalesce(func.sum(Event.duration_seconds), 0))
-        .join(Device, Device.id == Event.device_id)
-        .filter(Device.child_id == child_id, Event.timestamp >= since)
-        .scalar()
-    )
-    total_minutes = round(total_seconds / 60, 1) if total_seconds else 0
-
-    # Tổng số lần bị chặn
-    blocked_count = (
-        db.query(func.count(Event.id))
-        .join(Device, Device.id == Event.device_id)
-        .filter(
-            Device.child_id == child_id,
-            Event.timestamp >= since,
-            Event.event_type.in_(["app_blocked", "web_blocked"]),
-        )
-        .scalar()
-    ) or 0
-
-    # Lấy device đầu tiên (giả sử 1 trẻ = 1 máy cho đơn giản)
-    device = db.query(Device).filter(Device.child_id == child_id).first()
-
-    top_apps = []
-    top_domains = []
-    current_policy = None
-    if device:
-        from server.services.event_service import get_top_apps, get_top_domains
-        top_apps = get_top_apps(db, device.id, days=days, limit=5)
-        top_domains = get_top_domains(db, device.id, days=days, limit=5)
-        if device.policy:
-            from server.services.policy_service import policy_to_dict
-            current_policy = policy_to_dict(device.policy)
-
+    devices = db.query(Device).filter(Device.child_id == child_id).order_by(Device.id).all()
+    device_ids = [d.id for d in devices]
+    report = event_service.build_report(db, child_id, days=days,
+                                        tz_offset_minutes=tz_offset_minutes,
+                                        device_ids=device_ids)
+    dev_dicts = [device_to_dict(db, d, with_policy=True) for d in devices]
+    first = dev_dicts[0] if dev_dicts else None
     return {
+        **report,
         "child_id": child.id,
         "child_name": child.name,
-        "period_days": days,
-        "total_minutes": total_minutes,
-        "blocked_count": blocked_count,
-        "top_apps": top_apps,
-        "top_domains": top_domains,
-        "current_policy": current_policy,
-        "device": {
-            "id": device.id,
-            "hostname": device.hostname,
-            "last_seen": device.last_seen.isoformat() if device.last_seen else None,
-            "is_online": device.last_seen and (datetime.utcnow() - device.last_seen).total_seconds() < 120,
-        } if device else None,
+        "birth_year": child.birth_year,
+        "devices": dev_dicts,
+        # Tương thích ngược: thiết bị đầu tiên + policy của nó
+        "device": first,
+        "current_policy": first.get("policy") if first else None,
+        "requests": event_service.recent_requests(db, device_ids),
     }
 
 
 def get_all_children_summary(db: Session, parent_id: int) -> List[dict]:
-    """Lấy summary ngắn gọn cho tất cả con của 1 phụ huynh."""
-    children = db.query(Child).filter(Child.parent_id == parent_id).all()
+    """Danh sách trẻ của 1 phụ huynh kèm các thiết bị (dashboard chính)."""
+    children = db.query(Child).filter(Child.parent_id == parent_id).order_by(Child.id).all()
     results = []
     for child in children:
-        device = db.query(Device).filter(Device.child_id == child.id).first()
+        devices = db.query(Device).filter(Device.child_id == child.id).order_by(Device.id).all()
+        dev_dicts = [device_to_dict(db, d) for d in devices]
+        first = dev_dicts[0] if dev_dicts else None
         results.append({
             "child_id": child.id,
             "child_name": child.name,
-            "device_id": device.id if device else None,
-            "device_hostname": device.hostname if device else "Chưa đăng ký",
-            "is_online": (
-                device.last_seen is not None
-                and (datetime.utcnow() - device.last_seen).total_seconds() < 120
-            ) if device else False,
-            "last_seen": device.last_seen.isoformat() if device and device.last_seen else None,
-            "usage_today": device.last_usage_minutes if device else 0,
+            "birth_year": child.birth_year,
+            "devices": dev_dicts,
+            "device_count": len(dev_dicts),
+            # Tương thích ngược (thiết bị đầu tiên)
+            "device_id": first["id"] if first else None,
+            "device_hostname": first["hostname"] if first else "Chưa đăng ký",
+            "is_online": any(d["is_online"] for d in dev_dicts),
+            "last_seen": first["last_seen"] if first else None,
+            "usage_today": sum(d["usage_today"] or 0 for d in dev_dicts),
         })
     return results

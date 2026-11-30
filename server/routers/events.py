@@ -1,32 +1,35 @@
-"""Router xử lý sự kiện: Agent gửi lên, phụ huynh xem.
+"""Router sự kiện (spec F3): agent đẩy lô sự kiện, phụ huynh/trẻ xem.
 
-Tích hợp:
-- Rate limiting (slowapi)
-- Phân trang (page, page_size)
+Lược đồ sự kiện đóng: ts, device_id, child_id, type, subject,
+duration_sec, policy_id. Đồng bộ theo lô có khóa chống trùng
+client_event_id (spec §2.3).
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.orm import Session
-from typing import Optional
-from datetime import datetime
 
 from server.db.session import get_db
-from server.db.models import Event, Device, Child, User
-from server.services import event_service
-from server.auth import get_current_user
+from server.db.models import Device, User
+from server.routers.devices import require_device
+from server.services import event_service, retention_service
+from server.services.audit_service import log_action
+from server.auth import get_current_user, get_client_ip
+from server.permissions import get_device_for_user
 from server.rate_limiter import limiter
 from shared.constants import (
-    RATE_LIMIT_EVENTS, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
+    RATE_LIMIT_EVENTS, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, DATA_RETENTION_DAYS,
+    ALERT_TYPES, ROLE_ADMIN,
 )
 from shared.schemas import PageInfo, PageResponse
 
-# 2 router: 1 cho Agent (push events), 1 cho phụ huynh (xem)
 agent_router = APIRouter(prefix="/api/events", tags=["events-agent"])
 parent_router = APIRouter(prefix="/api/events", tags=["events-parent"])
 
+MAX_BATCH = 500
+
 
 # ==========================================
-# Agent gửi events (cần device token)
+# Agent đẩy sự kiện (access token thiết bị)
 # ==========================================
 @agent_router.post("")
 @limiter.limit(RATE_LIMIT_EVENTS)
@@ -35,82 +38,85 @@ def push_events(
     response: Response,
     payload: dict,
     db: Session = Depends(get_db),
-    device: Device = Depends(__import__("server.routers.devices", fromlist=["require_device"]).require_device),
+    device: Device = Depends(require_device),
 ):
-    """Agent đẩy mảng sự kiện lên server.
+    """Payload: {"events": [{"type","subject","duration_sec","ts","client_event_id"}, ...]}
 
-    Payload:
-    {
-        "events": [
-            {"event_type": "app_start", "app_name": "chrome", "duration_seconds": 0,
-             "timestamp": "2024-...", "client_event_id": "uuid-1"},
-            ...
-        ]
-    }
+    Sự kiện trùng client_event_id được coi là đã nhận (idempotent).
     """
     events = payload.get("events", [])
     if not isinstance(events, list):
         raise HTTPException(status_code=400, detail="'events' phải là list")
+    if len(events) > MAX_BATCH:
+        raise HTTPException(status_code=400, detail=f"Tối đa {MAX_BATCH} sự kiện / lần gửi")
+    saved, duplicates, rejected = event_service.insert_events(db, device, events)
+    return {"accepted": saved, "duplicates": duplicates, "rejected": rejected}
 
-    if len(events) > 500:
-        raise HTTPException(status_code=400, detail="Tối đa 500 sự kiện / lần gửi")
 
-    # Chuyển string timestamp thành datetime
-    for ev in events:
-        if isinstance(ev.get("timestamp"), str):
-            try:
-                ev["timestamp"] = datetime.fromisoformat(ev["timestamp"])
-            except ValueError:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"timestamp không hợp lệ: {ev.get('timestamp')}",
-                )
+@agent_router.post("/alerts")
+@limiter.limit(RATE_LIMIT_EVENTS)
+def push_alert(
+    request: Request,
+    response: Response,
+    payload: dict,
+    db: Session = Depends(get_db),
+    device: Device = Depends(require_device),
+):
+    """Cảnh báo hệ thống của agent (lùi đồng hồ, policy bị sửa, fail-closed...).
 
-    saved = event_service.insert_events(db, device.id, events)
-    return {"accepted": saved, "rejected": len(events) - saved}
+    KHÔNG thuộc lược đồ sự kiện F3 → ghi vào nhật ký kiểm toán (target
+    device:N) để phụ huynh VÀ trẻ cùng thấy (NT5).
+    """
+    kind = payload.get("type")
+    if kind not in ALERT_TYPES:
+        raise HTTPException(status_code=400, detail="Loại cảnh báo không hợp lệ")
+    details = payload.get("details") if isinstance(payload.get("details"), dict) else {}
+    details = {k: details[k] for k in list(details)[:10]}
+    if payload.get("ts"):
+        details["agent_ts"] = str(payload["ts"])[:40]
+    log_action(db, username=f"agent:{device.id}", action=kind, target=f"device:{device.id}",
+               details=details, ip_address=get_client_ip(request))
+    return {"ok": True}
 
 
 # ==========================================
-# Phụ huynh xem events (cần JWT, có phân trang)
+# Phụ huynh / child-view xem sự kiện (phân trang)
 # ==========================================
 @parent_router.get("")
 def list_events(
     device_id: int = Query(..., description="ID thiết bị"),
-    page: int = Query(1, ge=1, description="Số trang"),
-    page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE, description="Item mỗi trang"),
-    days: int = Query(7, ge=1, le=30),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE),
+    days: int = Query(7, ge=1, le=90),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Xem các sự kiện của 1 thiết bị (có phân trang)."""
-    device = db.query(Device).filter(Device.id == device_id).first()
-    if not device:
-        raise HTTPException(status_code=404, detail="Không tìm thấy thiết bị")
-    child = db.query(Child).filter(Child.id == device.child_id).first()
-    if not child or (child.parent_id != current_user.id and current_user.role != "admin"):
-        raise HTTPException(status_code=403, detail="Không có quyền")
-
+    device = get_device_for_user(db, current_user, device_id)
     offset = (page - 1) * page_size
-    items, total = event_service.get_events_paginated(
-        db, device_id, offset=offset, limit=page_size, days=days,
-    )
+    items, total = event_service.get_events_paginated(db, device.id, offset=offset,
+                                                      limit=page_size, days=days)
     total_pages = (total + page_size - 1) // page_size if page_size > 0 else 0
-
     return PageResponse(
-        items=[{
-            "id": e.id,
-            "event_type": e.event_type,
-            "app_name": e.app_name,
-            "domain": e.domain,
-            "duration_seconds": e.duration_seconds,
-            "timestamp": e.timestamp.isoformat(),
-        } for e in items],
-        page_info=PageInfo(
-            page=page,
-            page_size=page_size,
-            total=total,
-            total_pages=total_pages,
-            has_next=page < total_pages,
-            has_prev=page > 1,
-        ),
+        items=[event_service.event_to_dict(e) for e in items],
+        page_info=PageInfo(page=page, page_size=page_size, total=total, total_pages=total_pages,
+                           has_next=page < total_pages, has_prev=page > 1),
     )
+
+
+# ==========================================
+# F3: purge thủ công (admin). Tác vụ tự động chạy trong server/main.py
+# ==========================================
+@parent_router.post("/purge")
+def purge_expired(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    if current_user.role != ROLE_ADMIN:
+        raise HTTPException(status_code=403, detail="Chỉ admin được chạy purge")
+    summary = retention_service.purge_expired_data(db, retention_days=DATA_RETENTION_DAYS, commit=False)
+    log_action(db, username=current_user.username, action="retention_purge",
+               target=f"retention:{summary['retention_days']}d", details=summary,
+               ip_address=get_client_ip(request), user_id=current_user.id)
+    return {"ok": True, **summary}

@@ -1,85 +1,95 @@
 # Kiến trúc hệ thống
 
-## Tổng quan
-
-OGK Parental Control gồm 2 phần chính:
-
 ```
-┌─────────────────────────┐         ┌─────────────────────────┐
-│   OGK-Agent             │  HTTPS  │   OGK-Server            │
-│   (máy của trẻ)         │ <-----> │   (FastAPI + SQLite)    │
-│                         │  60s    │                         │
-│  + Service (SYSTEM)     │ heartbeat│ + Dashboard web        │
-│  + Tray UI (user)       │         │ + REST API              │
-└─────────────────────────┘         └─────────────────────────┘
+ Máy của trẻ (Windows)                                   Máy phụ huynh / server
+┌──────────────────────────────────────────┐          ┌────────────────────────────────┐
+│ OGKAgent service (LocalSystem)           │  HTTPS   │ OGK Server (FastAPI + SQLite)  │
+│  ├ screentime  (đếm giờ, hạn mức, lịch)  │  REST    │  ├ /api/*  REST                │
+│  ├ app_controller (psutil, tên + SHA-256)│ ───────► │  ├ /ws/agent/{id} WebSocket    │
+│  ├ dns_proxy  127.0.0.1:53 (UDP+TCP)     │ heartbeat│  ├ dashboard (Jinja2 + JS)     │
+│  ├ heartbeat (60s) + events (lô)         │  60s     │  ├ retention purge (90 ngày)   │
+│  ├ ws_client  ◄─── lệnh khẩn < 5s ─────  │ ◄─────── │  └ audit log (cũ → mới)        │
+│  ├ local_cache.db (luật đã ký, sự kiện)  │  WSS     │                                │
+│  └ local_server 127.0.0.1:9999 (token)   │          │  Phụ huynh: trình duyệt        │
+│          ▲                               │          │  (cookie HttpOnly + CSRF)      │
+│          │ HTTP cục bộ + token           │          │  Trẻ: tài khoản child-view     │
+│ Tray UI (tài khoản của trẻ, pystray+tk)  │          │  (chỉ đọc)                     │
+│  biểu tượng 🛡️ · popup lý do chặn · 5 tab│          └────────────────────────────────┘
+│  · xin thêm giờ · báo chặn nhầm · màn khóa│
+└──────────────────────────────────────────┘
 ```
 
-## Các module trong OGK-Agent
+Chế độ dev (`python -m agent.main --dev`) chạy lõi và khay trong **một** tiến trình.
+Chế độ service tách thành hai tiến trình:
+- service chạy với quyền SYSTEM;
+- khay chạy dưới quyền người dùng và báo hoạt động (thời gian rảnh tay, màn hình khóa, PID cửa sổ đang dùng) cho service qua `POST /activity`.
 
-| Module | Chức năng | Thread |
-|---|---|---|
-| `agent.client` | HTTP client gọi server | - |
-| `agent.local_cache` | SQLite local (khi mất mạng) | - |
-| `agent.events` | Hàng đợi sự kiện + flush định kỳ | ✅ |
-| `agent.heartbeat` | Gửi tín hiệu mỗi 60s | ✅ |
-| `agent.screentime` | Đếm thời gian dùng máy | ✅ |
-| `agent.app_controller` | Chặn ứng dụng bằng psutil | ✅ |
-| `agent.dns_proxy` | DNS mini server lọc domain | ✅ |
-| `agent.local_server` | HTTP IPC cho Tray UI | ✅ |
-| `agent.tray_ui` | Biểu tượng khay + cửa sổ | ✅ |
+## Luồng chính
 
-## Các module trong OGK-Server
+1. **Ghép đôi.**
+   - Phụ huynh tạo mã 8 ký tự, dùng một lần, hạn 10 phút.
+   - Trên máy trẻ, `agent.enroll` hiển thị điều kiện để xác nhận, rồi gửi `POST /api/devices/enroll`.
+   - Agent nhận access token (15 phút), refresh token (xoay vòng) và khóa ký policy riêng của máy. Cả ba được lưu DPAPI trong `credentials.bin`.
+2. **Áp dụng luật.**
+   - Policy được ký HMAC-SHA256 bằng khóa riêng của máy.
+   - Agent kiểm tra chữ ký và `device_id` trước khi áp dụng; luật sai chữ ký bị từ chối và agent gửi cảnh báo `policy_tampered`.
+   - Luật mới tới qua WebSocket (`policy_update`), hoặc qua heartbeat khi `policy_version` / `policy_signature` lệch.
+3. **Khóa máy.** Lý do khóa được lưu trong `lock_reasons` (`agent/lock_state.py`), gồm `quota`, `schedule`, `remote`, `fail_closed`. Máy khóa khi còn ít nhất một lý do.
+   - Phụ huynh bấm "Mở khóa" thì xóa các lý do `remote`/`quota`/`schedule`. Nếu lúc đó máy đang khóa vì hạn mức hoặc lịch, agent bỏ qua hai loại khóa này tới hết ngày hôm đó. Mở một lần "Khóa ngay" đơn thuần thì hạn mức và giờ đi ngủ của ngày vẫn giữ nguyên.
+4. **Lệnh khẩn.**
+   - Server gửi lệnh `lock_now`, `unlock`, `add_time`, `policy_update`, `delete_local_data` qua WebSocket.
+   - Máy offline thì lệnh nằm trong bảng `device_commands` và được trả về ở heartbeat kế tiếp, giao đúng một lần (khử trùng bằng `command_id`).
+5. **Sự kiện.** Agent dùng lược đồ đóng gồm 5 trường (`ts`, `type`, `subject`, `duration_sec`, `client_event_id`).
+   - Sự kiện được lưu tạm trong `local_cache.db` rồi gửi theo lô.
+   - Server bỏ qua bản trùng và tổng hợp thành báo cáo theo ngày, tuần, top 10.
+6. **Fail-closed.** Có hai trường hợp:
+   - offline quá 7 ngày: khóa, vẫn cho gọi khẩn cấp và vào allowlist;
+   - luật trong cache bị sửa: khóa chờ luật hợp lệ.
+
+   Khi có kết nối lại, agent tự gỡ khóa.
+
+## Module
+
+### Agent (`agent/`)
 
 | Module | Chức năng |
 |---|---|
-| `server.main` | FastAPI app, route chính |
-| `server.auth` | JWT + bcrypt |
-| `server.db.models` | SQLAlchemy ORM |
-| `server.routers.*` | API endpoints theo nhóm |
-| `server.services.*` | Business logic |
-| `server.templates/*` | HTML cho dashboard |
+| `service.py` | `AgentCore`: nối mọi module, áp dụng luật đã ký, xử lý lệnh, watchdog khay (F5), Windows Service (pywin32) |
+| `screentime.py` | Đếm giờ **chỉ khi trẻ đang dùng** (rảnh tay < 5 phút, màn hình không khóa). Hạn mức ngày thường/cuối tuần, lịch 7×48, giờ ngủ, cảnh báo 10/5/1 phút, 60 giây ân hạn, phát hiện lùi đồng hồ |
+| `app_controller.py` | Chặn ứng dụng theo tên, SHA-256 và nhóm; đo thời gian app ở cửa sổ trước; không diệt tiến trình SYSTEM hay tiến trình của chính agent |
+| `dns_proxy.py` | Lọc DNS theo thứ tự: canary DoH → allowlist → miễn chặn của phụ huynh → điểm cuối DoH → khóa → danh sách chặn → nhóm → SafeSearch (CNAME). Upstream là DNS gốc của mạng |
+| `heartbeat.py`, `ws_client.py`, `client.py` | Liên lạc với server; chốt chứng chỉ SHA-256; làm mới token |
+| `events.py`, `local_cache.py` | Hàng đợi sự kiện, cảnh báo, thống kê "hôm nay" |
+| `activity.py`, `lock_state.py`, `notifications.py` | Đo hoạt động người dùng, mô hình lý do khóa, lịch sử thông báo chặn |
+| `local_server.py`, `tray_ui.py` | API cục bộ có token; biểu tượng khay, popup, màn khóa, 5 tab |
+
+### Server (`server/`)
+
+| Module | Chức năng |
+|---|---|
+| `main.py` | App, header bảo mật, WebSocket, trang HTML, kiểm tra lược đồ DB khi khởi động, purge định kỳ |
+| `auth.py`, `permissions.py` | scrypt, phiên phía server + CSRF, JWT thiết bị, phân quyền theo vai trò và chống IDOR |
+| `crypto_fields.py` | Kiểu cột AES-256-GCM |
+| `routers/` | `auth`, `children`, `devices`, `policies`, `events`, `requests`, `reports`, `audit` |
+| `services/` | `policy_service` (diff cũ/mới, ký), `event_service` (báo cáo), `retention_service`, `audit_service`, `ws_manager` |
+| `templates/`, `static/` | Dashboard: trang chủ, trang trẻ (biểu đồ SVG + bảng), sửa luật (lưới 7×48), yêu cầu, nhật ký, trang của con |
+
+### Dùng chung (`shared/`)
+
+`classification.py` (266 mục phân loại, luật mặc định theo tuổi) · `allowlist.py` (NT6) · `domains.py` (eTLD+1) · `schedule.py` (7×48, giờ ngủ, hạn mức theo ngày) · `policy_integrity.py` (HMAC) · `secrets_store.py` + `dpapi.py` · `schemas.py` · `constants.py`.
 
 ## Cơ sở dữ liệu
 
-Xem chi tiết trong `server/db/models.py`. Có 7 bảng:
+`users`, `user_sessions`, `children`, `devices`, `enroll_codes`, `policies`, `events`, `daily_usage`, `device_commands`, `requests`, `audit_log`. Chi tiết trường, mục đích và thời hạn lưu: [PRIVACY.md](PRIVACY.md).
 
-- `users` - tài khoản phụ huynh
-- `children` - hồ sơ trẻ
-- `devices` - máy đã đăng ký
-- `policies` - luật cho mỗi máy
-- `events` - nhật ký hoạt động
-- `requests` - yêu cầu xin thêm giờ / bị chặn nhầm
-- `audit_log` - nhật ký kiểm toán
+## Ánh xạ nguyên tắc → hiện thực
 
-## Bảo mật
-
-| Lớp | Cách xử lý |
+| NT | Hiện thực |
 |---|---|
-| Mật khẩu | Bcrypt (12 rounds) |
-| API cho user | JWT (HS256, 24h) |
-| API cho device | Token sinh ngẫu nhiên, hash lưu DB |
-| Truyền thông | HTTPS (self-signed cho demo) |
-| CORS | Cho phép `*` (giới hạn trong production) |
-
-## Đảm bảo nguyên tắc "Minh bạch với trẻ"
-
-| NT | Cách hiện thực |
-|---|---|
-| NT1: Con biết | Biểu tượng khay + thông báo khởi động (`_show_startup_notification`) |
-| NT2: Tối thiểu | Chỉ lưu metadata (event_type, app_name, domain, duration_seconds, timestamp) |
-| NT3: Con có tiếng nói | API `/api/requests` + nút "Xin thêm giờ" / "Bị chặn nhầm?" |
-| NT4: Giải thích được | `block_notifications.jsonl` ghi lý do (`shared/allowlist.py` + `app_controller.py` + `dns_proxy.py`) |
-| NT5: Minh bạch 2 chiều | Dashboard + audit_log + endpoint `/api/agent/audit-log` + tab "Báo cáo của con" + tab "Lịch sử" trong Tray UI |
-| NT6: An toàn | `shared/allowlist.py` với 111.vn, .gov.vn, .edu.vn, who.int, process whitelist |
-
-## Tính năng kỹ thuật bổ sung (theo yêu cầu 2.2)
-
-| Tính năng | Mô tả | File |
-|---|---|---|
-| **TLS 1.2+** | Bắt buộc khi HTTPS | `server/main.py:ssl_minimum_version` |
-| **WebSocket realtime** | `/ws/agent/{device_id}` đẩy lệnh `lock_now`, `policy_update`, `notify` | `server/main.py`, `server/services/ws_manager.py`, `agent/ws_client.py` |
-| **Rate Limiting** | `slowapi`: 5/min login, 2/min heartbeat, 3/h enroll, 30/min events | `server/rate_limiter.py` |
-| **Phân trang** | `PageResponse[T]` với page, page_size, total, total_pages | `shared/schemas.py` |
-| **Service Recovery** | Tự restart sau 5s/10s/30s khi crash | `scripts/install_service.bat:sc failure` |
-| **Audit log cho con** | Endpoint `/api/agent/audit-log` + `/api/agent/usage-stats` | `server/routers/audit.py` |
-| **Remote lock/unlock** | Phụ huynh khóa từ xa qua WebSocket | `server/routers/devices.py` |
+| NT1 Con biết | Khay luôn hiện, thông báo khi khởi động; **không hiện được khay thì agent tự dừng** |
+| NT2 Tối thiểu | Lược đồ sự kiện đóng 5 trường; chỉ eTLD+1; không URL, tiêu đề, phím gõ, ảnh màn hình |
+| NT3 Có tiếng nói | Nút "Xin thêm giờ" (15/30/60) và "Con nghĩ bị chặn nhầm" → `/api/requests` → phụ huynh phản hồi, con nhận realtime |
+| NT4 Giải thích được | Popup chặn ghi rõ cái gì, vì sao, ai đặt luật, lúc nào (`notifications.py`, `app_controller.block_reason`, `dns_proxy.decide`) |
+| NT5 Hai chiều | Trẻ xem cùng báo cáo và nhật ký (cũ → mới): ở 5 tab khay, hoặc trang `/me` + `/audit` với tài khoản child-view |
+| NT6 An toàn | 111, 113, 114, 115 trên màn khóa; allowlist chính phủ/giáo dục; fail-closed vẫn cho gọi khẩn cấp |
+| F5 Chống lạm dụng | Không chế độ ẩn; service công khai, gỡ được; luồng đồng ý khi đăng ký và ghép đôi ([LEGAL_USE.md](LEGAL_USE.md)) |

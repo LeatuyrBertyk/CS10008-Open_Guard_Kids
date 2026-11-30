@@ -2,6 +2,8 @@
 
 import pytest
 import sys
+
+pytestmark = pytest.mark.usefixtures("temp_db")
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent

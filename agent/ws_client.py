@@ -1,114 +1,121 @@
-"""WebSocket client cho Agent (yêu cầu 2.1: "WebSocket lệnh gap").
+"""WebSocket client — nhận lệnh khẩn realtime (< 5 giây, spec §2.3).
 
-Kết nối tới server tại ws://server/ws/agent/{device_id}, nhận lệnh realtime:
-- {"action": "lock_now", "reason": "..."} → khóa máy ngay
-- {"action": "unlock"} → mở khóa
-- {"action": "policy_update", "policy": {...}} → cập nhật policy
-- {"type": "notify", "title": "...", "message": "..."} → hiển thị thông báo
+Kết nối ws(s)://server/ws/agent/{device_id}, header Authorization: Bearer
+<access token 15 phút> (không đặt token trong URL để khỏi lộ vào access log).
+Lệnh: lock_now, unlock, add_time, policy_update, delete_local_data; thông
+báo: {"type": "notify"}. wss:// + server_cert_sha256 → chốt chứng chỉ.
+
+Lệnh nào không giao được qua WS sẽ nằm trong hàng lệnh chờ của server và
+được trả về ở heartbeat kế tiếp — không mất lệnh khi máy offline.
 """
 
 import asyncio
+import hashlib
 import json
 import logging
+import ssl
+from typing import Callable, Optional
 
 logger = logging.getLogger("ogk.agent.ws")
 
 
 class AgentWebSocketClient:
-    """Client WebSocket kết nối tới server, nhận lệnh realtime."""
 
-    def __init__(
-        self,
-        on_lock_now=None,
-        on_unlock=None,
-        on_policy_update=None,
-        on_notify=None,
-    ):
+    def __init__(self, on_lock_now=None, on_unlock=None, on_policy_update=None, on_notify=None,
+                 on_delete_local_data=None, on_add_time=None,
+                 on_command: Optional[Callable[[dict], None]] = None,
+                 token_provider: Optional[Callable[[], str]] = None):
         self.on_lock_now = on_lock_now
         self.on_unlock = on_unlock
         self.on_policy_update = on_policy_update
         self.on_notify = on_notify
-        self._ws = None
+        self.on_delete_local_data = on_delete_local_data
+        self.on_add_time = on_add_time
+        self.on_command = on_command
+        self.token_provider = token_provider
         self._connected = False
 
+    def _ssl_context(self, cert_pin: Optional[str], ca_file: Optional[str]):
+        if cert_pin:
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE  # xác minh bằng dấu vân tay ngay sau bắt tay
+            return ctx
+        if ca_file:
+            return ssl.create_default_context(cafile=ca_file)
+        return ssl.create_default_context()
+
     async def connect_and_listen(self, device_id: int):
-        """Kết nối tới server và lắng nghe lệnh. Tự thoát khi mất kết nối."""
         try:
             import websockets
         except ImportError:
-            logger.error("websockets chưa cài. Chạy: pip install websockets")
+            logger.error("websockets chưa cài: pip install websockets")
             return
-
         from agent.config import load_config
-        config = load_config()
-        server_url = config.get("server_url", "http://localhost:8000")
-        # Đổi http → ws, https → wss
+        from agent.client import normalize_fingerprint
+        cfg = load_config()
+        server_url = cfg.get("server_url", "http://127.0.0.1:8000").rstrip("/")
         ws_url = server_url.replace("https://", "wss://").replace("http://", "ws://")
+        token = self.token_provider() if self.token_provider else ""
+        url = f"{ws_url}/ws/agent/{device_id}"
+        pin = normalize_fingerprint(cfg.get("server_cert_sha256"))
+        kwargs = {"additional_headers": {"Authorization": f"Bearer {token}"}}
+        if ws_url.startswith("wss://"):
+            kwargs["ssl"] = self._ssl_context(pin, cfg.get("server_ca_file"))
 
-        # Xác thực (audit #15, spec F5): server yêu cầu device token
-        # (?token=...) khớp device_id. Không có token → server close 1008.
-        device_token = config.get("device_token", "")
-        token_qs = f"?token={device_token}" if device_token else ""
-        url = f"{ws_url}/ws/agent/{device_id}{token_qs}"
-
-        logger.info(f"WS client kết nối tới {ws_url}/ws/agent/{device_id} (token={'có' if device_token else 'thiếu'})")
         try:
-            async with websockets.connect(url) as ws:
-                self._ws = ws
+            async with websockets.connect(url, open_timeout=10, ping_interval=30, **kwargs) as ws:
+                if pin:
+                    sslobj = ws.transport.get_extra_info("ssl_object")
+                    der = sslobj.getpeercert(binary_form=True) if sslobj else b""
+                    if hashlib.sha256(der).hexdigest() != pin:
+                        logger.error("Chứng chỉ server KHÔNG khớp dấu vân tay đã chốt — ngắt kết nối")
+                        await ws.close(code=1008)
+                        return
                 self._connected = True
-                logger.info(f"WS connected (device_id={device_id})")
-                # Gửi hello
-                await ws.send(json.dumps({"action": "hello", "device_id": device_id}))
-                # Lắng nghe
+                logger.info(f"WS đã kết nối (device_id={device_id})")
                 async for message in ws:
                     try:
                         data = json.loads(message)
-                        await self._handle_message(data)
-                    except json.JSONDecodeError:
-                        logger.warning(f"WS nhận message không phải JSON: {message}")
+                    except (json.JSONDecodeError, TypeError):
+                        continue
+                    await self._handle_message(data)
         except Exception as e:
             logger.warning(f"WS lỗi: {e}")
         finally:
             self._connected = False
-            self._ws = None
+
+    @staticmethod
+    def _call(cb, *args):
+        if not cb:
+            return
+        try:
+            cb(*args)
+        except Exception as e:
+            logger.warning(f"Lỗi callback WS: {e}")
 
     async def _handle_message(self, data: dict):
-        """Xử lý message nhận được từ server."""
         msg_type = data.get("type", "command")
         action = data.get("action")
-
-        logger.info(f"WS nhận: type={msg_type} action={action} data={data}")
-
+        if msg_type == "hello":
+            return
         if msg_type == "notify":
-            title = data.get("title", "Thông báo")
-            message = data.get("message", "")
-            if self.on_notify:
-                try:
-                    self.on_notify(title, message)
-                except Exception as e:
-                    logger.warning(f"Lỗi callback on_notify: {e}")
-
-        elif action == "lock_now":
-            if self.on_lock_now:
-                try:
-                    self.on_lock_now()
-                except Exception as e:
-                    logger.warning(f"Lỗi callback on_lock_now: {e}")
-
+            self._call(self.on_notify, data.get("title", "Thông báo"), data.get("message", ""))
+            return
+        if action in ("lock_now", "unlock", "add_time") and self.on_command:
+            self._call(self.on_command, data)
+            return
+        if action == "lock_now":
+            self._call(self.on_lock_now)
         elif action == "unlock":
-            if self.on_unlock:
-                try:
-                    self.on_unlock()
-                except Exception as e:
-                    logger.warning(f"Lỗi callback on_unlock: {e}")
-
+            self._call(self.on_unlock)
+        elif action == "add_time":
+            self._call(self.on_add_time, int(data.get("minutes") or 0))
         elif action == "policy_update":
-            policy = data.get("policy", {})
-            if self.on_policy_update and policy:
-                try:
-                    self.on_policy_update(policy)
-                except Exception as e:
-                    logger.warning(f"Lỗi callback on_policy_update: {e}")
+            if data.get("policy"):
+                self._call(self.on_policy_update, data["policy"])
+        elif action == "delete_local_data":
+            self._call(self.on_delete_local_data, data.get("reason", ""))
 
     def is_connected(self) -> bool:
         return self._connected

@@ -1,68 +1,164 @@
-"""Service xử lý logic về Event (sự kiện từ Agent)."""
+"""Service xử lý sự kiện (spec F3) + tổng hợp báo cáo.
 
-from datetime import datetime, timedelta
-from typing import List, Optional
-from collections import Counter
+Lược đồ sự kiện (đóng): ts, device_id, child_id, type, subject,
+duration_sec, policy_id (+ client_event_id: khóa chống trùng §2.3).
+"""
+
+from datetime import datetime, timedelta, date
+from typing import List, Optional, Tuple
+
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from server.db.models import Event, Device
+from server.db.models import Event, Device, DailyUsage, Request as RequestModel, Policy
+from shared.constants import (
+    EVENT_TYPES, EVENT_BLOCKED_TYPES, EVENT_APP_STOP, EVENT_DOMAIN_QUERY,
+    EVENT_BLOCKED_DOMAIN, EVENT_LOCKED, EVENT_APP_START, EVENT_BLOCKED_APP,
+)
+from shared.domains import registrable_domain
+
+# Tên loại sự kiện cũ (trước khi chuẩn hóa theo spec) -> tên chuẩn.
+# Giữ để agent cũ / sự kiện còn đệm offline vẫn đồng bộ được.
+_LEGACY_TYPES = {
+    "app_end": EVENT_APP_STOP,
+    "web_visit": EVENT_DOMAIN_QUERY,
+    "app_blocked": EVENT_BLOCKED_APP,
+    "web_blocked": EVENT_BLOCKED_DOMAIN,
+    "lock_screen": EVENT_LOCKED,
+    "force_locked": EVENT_LOCKED,
+}
+_DOMAIN_TYPES = (EVENT_DOMAIN_QUERY, EVENT_BLOCKED_DOMAIN)
 
 
-def insert_events(db: Session, device_id: int, events: List[dict]) -> int:
-    """Chèn nhiều sự kiện cùng lúc, trả về số sự kiện đã lưu.
+def _parse_ts(v) -> Optional[datetime]:
+    if isinstance(v, datetime):
+        return v.replace(tzinfo=None) if v.tzinfo is None else \
+            (v - v.utcoffset()).replace(tzinfo=None)
+    if isinstance(v, str) and v:
+        try:
+            dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if dt.tzinfo is not None:
+            dt = (dt - dt.utcoffset()).replace(tzinfo=None)  # về UTC naive
+        return dt
+    return None
 
-    Có chống trùng lặp qua client_event_id.
 
-    Args:
-        db: session
-        device_id: id của thiết bị gửi
-        events: list dict, mỗi dict có các key: event_type, app_name, domain,
-                duration_seconds, timestamp, client_event_id
+def normalize_event(ev: dict) -> Optional[dict]:
+    """Chuẩn hóa 1 sự kiện từ agent về lược đồ spec. None = loại bỏ."""
+    if not isinstance(ev, dict):
+        return None
+    etype = ev.get("type") or ev.get("event_type") or ""
+    etype = _LEGACY_TYPES.get(etype, etype)
+    if etype not in EVENT_TYPES:
+        return None
+    ts = _parse_ts(ev.get("ts") or ev.get("timestamp"))
+    if ts is None:
+        return None
+    subject = ev.get("subject")
+    if subject is None:
+        subject = ev.get("domain") if etype in _DOMAIN_TYPES else (ev.get("app_name") or ev.get("domain"))
+    subject = (str(subject).strip() if subject else None) or None
+    if subject and etype in _DOMAIN_TYPES:
+        # NT2 / F3: chỉ tên miền cấp hai, không URL / không tên miền con
+        subject = registrable_domain(subject) or None
+    if subject:
+        subject = subject[:255]
+    try:
+        duration = max(0, int(ev.get("duration_sec", ev.get("duration_seconds", 0)) or 0))
+    except (TypeError, ValueError):
+        duration = 0
+    cid = ev.get("client_event_id")
+    return {
+        "type": etype,
+        "ts": ts,
+        "subject": subject,
+        "duration_sec": duration,
+        "client_event_id": str(cid)[:64] if cid else None,
+    }
+
+
+def insert_events(db: Session, device: Device, events: List[dict]) -> Tuple[int, int, int]:
+    """Chèn lô sự kiện, chống trùng qua client_event_id (spec §2.3).
+
+    Returns:
+        (saved, duplicates, rejected) — rejected là sự kiện sai lược đồ;
+        duplicates là sự kiện đã nhận trước đó (idempotent): agent coi
+        cả 3 nhóm là "đã xử lý" và xóa khỏi hàng đợi.
     """
+    policy = db.query(Policy.id).filter(Policy.device_id == device.id).first()
+    policy_id = policy[0] if policy else None
+
     saved = 0
-    for ev in events:
-        client_id = ev.get("client_event_id")
-        # Chống trùng: nếu đã có event với cùng client_event_id thì bỏ qua
-        if client_id:
-            exists = db.query(Event).filter(
-                Event.device_id == device_id,
-                Event.client_event_id == client_id,
+    duplicates = 0
+    rejected = 0
+    seen_in_batch = set()
+    for raw in events:
+        ev = normalize_event(raw)
+        if ev is None:
+            rejected += 1
+            continue
+        cid = ev["client_event_id"]
+        if cid:
+            if cid in seen_in_batch:
+                duplicates += 1
+                continue
+            seen_in_batch.add(cid)
+            exists = db.query(Event.id).filter(
+                Event.device_id == device.id,
+                Event.client_event_id == cid,
             ).first()
             if exists:
+                duplicates += 1
                 continue
-
-        event_obj = Event(
-            device_id=device_id,
-            event_type=ev["event_type"],
-            app_name=ev.get("app_name"),
-            domain=ev.get("domain"),
-            duration_seconds=ev.get("duration_seconds", 0),
-            timestamp=ev["timestamp"],
-            client_event_id=client_id,
-        )
-        db.add(event_obj)
+        db.add(Event(
+            ts=ev["ts"],
+            device_id=device.id,
+            child_id=device.child_id,
+            type=ev["type"],
+            subject=ev["subject"],
+            duration_sec=ev["duration_sec"],
+            policy_id=policy_id,
+            client_event_id=cid,
+        ))
         saved += 1
 
     db.commit()
-    return saved
+    return saved, duplicates, rejected
 
 
-def get_events_for_device(
-    db: Session,
-    device_id: int,
-    limit: int = 100,
-    days: int = 7,
-) -> List[Event]:
-    """Lấy các sự kiện gần đây của 1 thiết bị (giới hạn limit, không phân trang)."""
-    since = datetime.utcnow() - timedelta(days=days)
-    return (
-        db.query(Event)
-        .filter(Event.device_id == device_id, Event.timestamp >= since)
-        .order_by(Event.timestamp.desc())
-        .limit(limit)
-        .all()
+def record_server_event(db: Session, device: Device, etype: str, subject: Optional[str] = None,
+                        duration_sec: int = 0, commit: bool = True) -> Event:
+    """Server tự ghi sự kiện (vd unlock_request khi trẻ gửi yêu cầu,
+    override_granted khi phụ huynh duyệt / cộng giờ)."""
+    assert etype in EVENT_TYPES
+    policy = db.query(Policy.id).filter(Policy.device_id == device.id).first()
+    ev = Event(
+        ts=datetime.utcnow(), device_id=device.id, child_id=device.child_id,
+        type=etype, subject=(subject or None) and str(subject)[:255],
+        duration_sec=int(duration_sec or 0), policy_id=policy[0] if policy else None,
     )
+    db.add(ev)
+    if commit:
+        db.commit()
+    return ev
+
+
+def upsert_daily_usage(db: Session, device: Device, day: str, minutes: int) -> None:
+    """Lưu số phút dùng thực theo ngày (agent báo qua heartbeat)."""
+    try:
+        date.fromisoformat(day)
+    except (TypeError, ValueError):
+        return
+    minutes = max(0, int(minutes or 0))
+    row = db.query(DailyUsage).filter(
+        DailyUsage.device_id == device.id, DailyUsage.date == day
+    ).first()
+    if row is None:
+        db.add(DailyUsage(device_id=device.id, child_id=device.child_id, date=day, minutes=minutes))
+    elif minutes != row.minutes:
+        row.minutes = minutes
 
 
 def get_events_paginated(
@@ -72,180 +168,177 @@ def get_events_paginated(
     limit: int = 20,
     days: int = 7,
 ) -> tuple[List[Event], int]:
-    """Lấy events có phân trang (yêu cầu 2.2: phân trang).
-
-    Returns:
-        (list_events, total_count)
-    """
+    """Lấy events có phân trang."""
     since = datetime.utcnow() - timedelta(days=days)
-    query = db.query(Event).filter(
-        Event.device_id == device_id, Event.timestamp >= since,
-    )
+    query = db.query(Event).filter(Event.device_id == device_id, Event.ts >= since)
     total = query.count()
-    items = (
-        query
-        .order_by(Event.timestamp.desc())
-        .offset(offset)
-        .limit(limit)
-        .all()
-    )
+    items = query.order_by(Event.ts.desc()).offset(offset).limit(limit).all()
     return items, total
 
 
-def get_usage_stats_for_child(
-    db: Session,
-    child_id: int,
-    days: int = 7,
-) -> dict:
-    """NT5: Con xem được thống kê sử dụng của mình.
-
-    Returns:
-        Dict với:
-        - top_apps: top 5 app dùng nhiều nhất
-        - top_domains: top 5 domain truy cập nhiều nhất
-        - blocked_count: số lần bị chặn
-        - total_minutes: tổng phút dùng máy
-    """
-    # Lấy tất cả device của trẻ
-    device_ids = [
-        d.id for d in db.query(Device.id).filter(Device.child_id == child_id).all()
-    ]
-    if not device_ids:
-        return {
-            "top_apps": [],
-            "top_domains": [],
-            "blocked_count": 0,
-            "total_minutes": 0,
-        }
-
-    since = datetime.utcnow() - timedelta(days=days)
-
-    # Top apps
-    top_apps = (
-        db.query(
-            Event.app_name,
-            func.sum(Event.duration_seconds).label("total_seconds"),
-        )
-        .filter(
-            Event.device_id.in_(device_ids),
-            Event.timestamp >= since,
-            Event.app_name.isnot(None),
-        )
-        .group_by(Event.app_name)
-        .order_by(func.sum(Event.duration_seconds).desc())
-        .limit(5)
-        .all()
-    )
-
-    # Top domains
-    top_domains = (
-        db.query(
-            Event.domain,
-            func.count(Event.id).label("count"),
-        )
-        .filter(
-            Event.device_id.in_(device_ids),
-            Event.timestamp >= since,
-            Event.domain.isnot(None),
-        )
-        .group_by(Event.domain)
-        .order_by(func.count(Event.id).desc())
-        .limit(5)
-        .all()
-    )
-
-    # Blocked count
-    blocked = (
-        db.query(Event)
-        .filter(
-            Event.device_id.in_(device_ids),
-            Event.timestamp >= since,
-            Event.event_type.in_(["app_blocked", "web_blocked"]),
-        )
-        .count()
-    )
-
-    # Total minutes
-    total_seconds = (
-        db.query(func.sum(Event.duration_seconds))
-        .filter(
-            Event.device_id.in_(device_ids),
-            Event.timestamp >= since,
-            Event.event_type == "session_end",
-        )
-        .scalar() or 0
-    )
-
+def event_to_dict(e: Event) -> dict:
     return {
-        "top_apps": [
-            {"name": r.app_name, "minutes": round(r.total_seconds / 60, 1)}
-            for r in top_apps
-        ],
-        "top_domains": [{"name": r.domain, "visits": r.count} for r in top_domains],
-        "blocked_count": blocked,
-        "total_minutes": round(total_seconds / 60, 1),
+        "id": e.id,
+        "ts": e.ts.isoformat(),
+        "device_id": e.device_id,
+        "child_id": e.child_id,
+        "type": e.type,
+        "subject": e.subject,
+        "duration_sec": e.duration_sec,
+        "policy_id": e.policy_id,
     }
 
 
-def get_top_apps(db: Session, device_id: int, days: int = 7, limit: int = 10) -> List[dict]:
-    """Thống kê top ứng dụng được dùng nhiều nhất."""
+# ==========================================
+# Báo cáo (spec F3) — DÙNG CHUNG cho phụ huynh và trẻ (NT5)
+# ==========================================
+def _local_today(tz_offset_minutes: int) -> date:
+    return (datetime.utcnow() + timedelta(minutes=tz_offset_minutes)).date()
+
+
+def build_report(db: Session, child_id: int, days: int = 7, tz_offset_minutes: int = 0,
+                 device_ids: Optional[List[int]] = None) -> dict:
+    """Báo cáo sử dụng của 1 trẻ (tất cả thiết bị của trẻ, mô hình 1:n:m).
+
+    Gồm: biểu đồ thời lượng theo ngày (`days` ngày) và theo tuần (8 tuần),
+    top 10 ứng dụng, top 10 tên miền, số lần bị chặn, hôm nay.
+    """
+    if device_ids is None:
+        device_ids = [d.id for d in db.query(Device.id).filter(Device.child_id == child_id).all()]
+
+    today = _local_today(tz_offset_minutes)
     since = datetime.utcnow() - timedelta(days=days)
 
-    results = (
-        db.query(
-            Event.app_name,
-            func.sum(Event.duration_seconds).label("total_seconds"),
-            func.count(Event.id).label("count"),
+    # ---- Thời lượng theo ngày / tuần (DailyUsage, ngày theo giờ máy trẻ)
+    first_day = today - timedelta(days=days - 1)
+    week_start_today = today - timedelta(days=today.weekday())
+    first_week = week_start_today - timedelta(weeks=7)
+    lo = min(first_day, first_week).isoformat()
+    per_day = {}
+    if device_ids:
+        rows = (
+            db.query(DailyUsage.date, func.sum(DailyUsage.minutes))
+            .filter(DailyUsage.device_id.in_(device_ids), DailyUsage.date >= lo)
+            .group_by(DailyUsage.date)
+            .all()
         )
-        .filter(
-            Event.device_id == device_id,
-            Event.timestamp >= since,
-            Event.app_name.isnot(None),
-        )
-        .group_by(Event.app_name)
-        .order_by(func.sum(Event.duration_seconds).desc())
-        .limit(limit)
+        per_day = {r[0]: int(r[1] or 0) for r in rows}
+
+    daily = []
+    for i in range(days):
+        d = first_day + timedelta(days=i)
+        daily.append({"date": d.isoformat(), "minutes": per_day.get(d.isoformat(), 0)})
+
+    weekly = []
+    for w in range(8):
+        ws = first_week + timedelta(weeks=w)
+        total = sum(per_day.get((ws + timedelta(days=k)).isoformat(), 0) for k in range(7))
+        weekly.append({"week_start": ws.isoformat(), "minutes": total})
+
+    def _q():
+        return db.query(Event).filter(Event.device_id.in_(device_ids or [-1]), Event.ts >= since)
+
+    # ---- Top 10 ứng dụng (tổng thời lượng app_stop; kèm số lần mở)
+    app_rows = (
+        db.query(Event.subject,
+                 func.sum(Event.duration_sec).label("secs"),
+                 func.count(Event.id).label("cnt"))
+        .filter(Event.device_id.in_(device_ids or [-1]), Event.ts >= since,
+                Event.type == EVENT_APP_STOP, Event.subject.isnot(None))
+        .group_by(Event.subject)
+        .order_by(func.sum(Event.duration_sec).desc())
+        .limit(10)
         .all()
     )
+    top_apps = [{"name": r.subject, "minutes": round((r.secs or 0) / 60, 1), "count": int(r.cnt)}
+                for r in app_rows]
 
-    return [
-        {"name": r.app_name, "minutes": round(r.total_seconds / 60, 1), "count": r.count}
-        for r in results
-    ]
-
-
-def get_top_domains(db: Session, device_id: int, days: int = 7, limit: int = 10) -> List[dict]:
-    """Thống kê top domain được truy cập nhiều nhất."""
-    since = datetime.utcnow() - timedelta(days=days)
-
-    results = (
-        db.query(
-            Event.domain,
-            func.count(Event.id).label("count"),
-        )
-        .filter(
-            Event.device_id == device_id,
-            Event.timestamp >= since,
-            Event.domain.isnot(None),
-        )
-        .group_by(Event.domain)
+    # ---- Top 10 tên miền (số lượt truy vấn)
+    dom_rows = (
+        db.query(Event.subject, func.count(Event.id).label("cnt"))
+        .filter(Event.device_id.in_(device_ids or [-1]), Event.ts >= since,
+                Event.type == EVENT_DOMAIN_QUERY, Event.subject.isnot(None))
+        .group_by(Event.subject)
         .order_by(func.count(Event.id).desc())
-        .limit(limit)
+        .limit(10)
         .all()
     )
+    top_domains = [{"name": r.subject, "visits": int(r.cnt)} for r in dom_rows]
 
-    return [{"name": r.domain, "visits": r.count} for r in results]
+    # ---- Bị chặn
+    blocked_count = _q().filter(Event.type.in_(EVENT_BLOCKED_TYPES)).count()
+    blocked_rows = (
+        db.query(Event.type, Event.subject, func.count(Event.id).label("cnt"))
+        .filter(Event.device_id.in_(device_ids or [-1]), Event.ts >= since,
+                Event.type.in_(EVENT_BLOCKED_TYPES))
+        .group_by(Event.type, Event.subject)
+        .order_by(func.count(Event.id).desc())
+        .limit(10)
+        .all()
+    )
+    top_blocked = [{"type": r.type, "name": r.subject, "count": int(r.cnt)} for r in blocked_rows]
 
-
-def count_blocked_events(db: Session, device_id: int, days: int = 7) -> int:
-    """Đếm số lần bị chặn trong khoảng thời gian."""
-    since = datetime.utcnow() - timedelta(days=days)
-    return (
+    # ---- Hôm nay (cho màn hình 'Hôm nay em đã dùng gì')
+    local_midnight_utc = (datetime.combine(today, datetime.min.time())
+                          - timedelta(minutes=tz_offset_minutes))
+    today_apps_rows = (
+        db.query(Event.subject, func.sum(Event.duration_sec).label("secs"))
+        .filter(Event.device_id.in_(device_ids or [-1]), Event.ts >= local_midnight_utc,
+                Event.type == EVENT_APP_STOP, Event.subject.isnot(None))
+        .group_by(Event.subject)
+        .order_by(func.sum(Event.duration_sec).desc())
+        .limit(5)
+        .all()
+    )
+    today_blocked = (
         db.query(Event)
-        .filter(
-            Event.device_id == device_id,
-            Event.timestamp >= since,
-            Event.event_type.in_(["app_blocked", "web_blocked"]),
-        )
+        .filter(Event.device_id.in_(device_ids or [-1]), Event.ts >= local_midnight_utc,
+                Event.type.in_(EVENT_BLOCKED_TYPES))
         .count()
     )
+
+    total_minutes = sum(x["minutes"] for x in daily)
+    return {
+        "child_id": child_id,
+        "period_days": days,
+        "total_minutes": total_minutes,
+        "daily": daily,
+        "weekly": weekly,
+        "top_apps": top_apps,
+        "top_domains": top_domains,
+        "blocked_count": blocked_count,
+        "top_blocked": top_blocked,
+        "today": {
+            "date": today.isoformat(),
+            "minutes": per_day.get(today.isoformat(), 0),
+            "top_apps": [{"name": r.subject, "minutes": round((r.secs or 0) / 60, 1)}
+                         for r in today_apps_rows],
+            "blocked_count": today_blocked,
+        },
+    }
+
+
+def recent_requests(db: Session, device_ids: List[int], limit: int = 10) -> List[dict]:
+    if not device_ids:
+        return []
+    rows = (
+        db.query(RequestModel)
+        .filter(RequestModel.device_id.in_(device_ids))
+        .order_by(RequestModel.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    return [{
+        "id": r.id, "request_type": r.request_type, "reason": r.reason,
+        "status": r.status, "extra_minutes": r.extra_minutes,
+        "grant_minutes": r.grant_minutes, "parent_response": r.parent_response,
+        "created_at": r.created_at.isoformat(),
+        "responded_at": r.responded_at.isoformat() if r.responded_at else None,
+    } for r in rows]
+
+
+# Giữ tên cũ cho mã/test gọi trước đây
+def get_usage_stats_for_child(db: Session, child_id: int, days: int = 7,
+                              tz_offset_minutes: int = 0) -> dict:
+    """NT5: trẻ xem CÙNG bộ báo cáo với phụ huynh."""
+    return build_report(db, child_id, days=days, tz_offset_minutes=tz_offset_minutes)

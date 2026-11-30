@@ -26,7 +26,8 @@
             <input type="hidden" id="modal-request-id">
             <label><input type="radio" name="decision" value="approve" checked> ✅ Duyệt</label>
             <label><input type="radio" name="decision" value="reject"> ❌ Từ chối</label>
-            <label>Cộng thêm (phút): <input type="number" id="grant-minutes" min="0" max="120" value="15"></label>
+            <label id="grant-row">Cộng thêm (phút, chỉ hôm nay): <input type="number" id="grant-minutes" min="0" max="240" value="15"></label>
+            <p id="fb-note" class="muted" style="display:none">Duyệt "báo chặn nhầm" sẽ thêm tên miền vào danh sách <b>luôn cho phép</b> của máy đó (có ghi nhật ký).</p>
             <label>Lời nhắn cho con: <textarea id="response-msg" required></textarea></label>
             <div class="modal-actions">
                 <button type="button" id="modal-cancel" class="btn-secondary">Hủy</button>
@@ -39,71 +40,63 @@
 
 {% block scripts %}
 <script>
-const token = localStorage.getItem("ogk_token");
-if (!token) window.location.href = "/login";
-
+const esc = OGK.escapeHtml;
 let currentStatus = "pending";
+const CTX_VI = { domain: "Tên miền", app: "Ứng dụng", reason: "Lý do chặn", blocked_at: "Lúc bị chặn" };
+
+function ctxHtml(c) {
+    if (!c || typeof c !== "object") return "";
+    const rows = Object.entries(c).filter(([k]) => CTX_VI[k])
+        .map(([k, v]) => `<li>${CTX_VI[k]}: <b>${esc(k === "blocked_at" ? OGK.formatDate(v) : v)}</b></li>`);
+    return rows.length ? `<ul class="muted">${rows.join("")}</ul>` : "";
+}
 
 async function loadRequests() {
-    const resp = await fetch(`/api/requests?status=${currentStatus}&page=1&page_size=20`, {
-        headers: {"Authorization": "Bearer " + token},
-    });
-    if (resp.status === 401) { localStorage.removeItem("ogk_token"); window.location.href = "/login"; return; }
-    const data = await resp.json();
-
-    document.getElementById("loading").style.display = "none";
     const list = document.getElementById("requests-list");
+    let data;
+    try { data = await OGK.json(`/api/requests?status=${currentStatus}&page=1&page_size=50`); }
+    catch (e) { list.innerHTML = `<p class="error-msg" style="display:block">${esc(e.message)}</p>`; return; }
+    finally { document.getElementById("loading").style.display = "none"; }
     const items = data.items || [];
-    if (items.length === 0) {
-        list.innerHTML = "<p class='empty-state'>Không có yêu cầu nào.</p>";
-        return;
-    }
-
+    if (!items.length) { list.innerHTML = "<p class='empty-state'>Không có yêu cầu nào.</p>"; return; }
     list.innerHTML = items.map(r => {
         const typeLabel = r.request_type === "extra_time" ? "⏰ Xin thêm giờ" : "🚫 Báo chặn nhầm";
-        const statusBadge = {
-            'pending': '<span class="badge badge-pending">⏳ Chờ</span>',
-            'approved': '<span class="badge badge-approved">✅ Duyệt</span>',
-            'rejected': '<span class="badge badge-rejected">❌ Từ chối</span>',
-        }[r.status] || '';
-
+        const badge = { pending: '<span class="status-badge badge-pending">Đang chờ</span>',
+                        approved: '<span class="status-badge badge-approved">Đã duyệt</span>',
+                        rejected: '<span class="status-badge badge-rejected">Từ chối</span>' }[r.status] || "";
         return `
         <div class="request-card">
             <div class="request-header">
-                <strong>${typeLabel}</strong> - ${statusBadge}
-                <span class="request-time">${new Date(r.created_at).toLocaleString('vi-VN')}</span>
+                <strong>${typeLabel}</strong> ${badge}
+                <span class="request-time">${OGK.formatDate(r.created_at)}</span>
             </div>
             <div class="request-body">
-                <p><strong>👶 ${escapeHtml(r.child_name)}</strong> trên <em>${escapeHtml(r.device_hostname)}</em></p>
-                <p class="request-reason">"${escapeHtml(r.reason)}"</p>
-                ${r.request_type === 'extra_time' ? `<p>Xin thêm: <strong>${r.extra_minutes}</strong> phút</p>` : ''}
-                ${r.context ? `<p>Context: ${escapeHtml(JSON.stringify(r.context))}</p>` : ''}
-                ${r.parent_response ? `
-                    <div class="request-response">
-                        <p><strong>Phản hồi của bạn:</strong> ${escapeHtml(r.parent_response)}</p>
-                        ${r.grant_minutes > 0 ? `<p>Cộng thêm: <strong>${r.grant_minutes}</strong> phút</p>` : ''}
-                    </div>
-                ` : ''}
+                <p><strong>${esc(r.child_name)}</strong> trên <em>${esc(r.device_hostname)}</em></p>
+                <p class="request-reason">“${esc(r.reason)}”</p>
+                ${r.request_type === "extra_time" ? `<p>Xin thêm: <strong>${r.extra_minutes}</strong> phút</p>` : ""}
+                ${ctxHtml(r.context)}
+                ${r.parent_response ? `<div class="request-response"><p><strong>Phản hồi:</strong> ${esc(r.parent_response)}</p>
+                    ${r.grant_minutes > 0 ? `<p>Cộng thêm: <strong>${r.grant_minutes}</strong> phút</p>` : ""}
+                    <p class="muted">${OGK.formatDate(r.responded_at)}</p></div>` : ""}
             </div>
-            ${r.status === 'pending' ? `
-                <button class="btn-primary respond-btn" data-id="${r.id}" data-reason="${escapeHtml(r.reason)}">💬 Phản hồi</button>
-            ` : ''}
+            ${r.status === "pending" ? `<button class="btn-primary respond-btn" data-id="${r.id}"
+                data-type="${esc(r.request_type)}" data-minutes="${r.extra_minutes || 15}"
+                data-reason="${esc(r.reason)}">💬 Phản hồi</button>` : ""}
         </div>`;
     }).join("");
-
-    document.querySelectorAll(".respond-btn").forEach(btn => {
-        btn.addEventListener("click", () => {
-            document.getElementById("modal-request-id").value = btn.dataset.id;
-            document.getElementById("modal-reason").textContent = "Lý do: " + btn.dataset.reason;
-            document.getElementById("respond-modal").style.display = "flex";
-        });
-    });
 }
 
-function escapeHtml(s) {
-    if (s == null) return "";
-    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
+document.getElementById("requests-list").addEventListener("click", e => {
+    const btn = e.target.closest(".respond-btn");
+    if (!btn) return;
+    const isTime = btn.dataset.type === "extra_time";
+    document.getElementById("modal-request-id").value = btn.dataset.id;
+    document.getElementById("modal-reason").textContent = "Lý do của con: " + btn.dataset.reason;
+    document.getElementById("grant-row").style.display = isTime ? "" : "none";
+    document.getElementById("fb-note").style.display = isTime ? "none" : "";
+    document.getElementById("grant-minutes").value = btn.dataset.minutes;
+    document.getElementById("respond-modal").style.display = "flex";
+});
 
 document.querySelectorAll(".tab-btn").forEach(btn => {
     btn.addEventListener("click", () => {
@@ -120,36 +113,23 @@ document.getElementById("modal-cancel").addEventListener("click", () => {
     document.getElementById("respond-modal").style.display = "none";
 });
 
-document.getElementById("respond-form").addEventListener("submit", async (e) => {
+document.getElementById("respond-form").addEventListener("submit", async e => {
     e.preventDefault();
     const id = document.getElementById("modal-request-id").value;
-    const decision = document.querySelector('input[name="decision"]:checked').value;
-    const msg = document.getElementById("response-msg").value;
-    const grant = parseInt(document.getElementById("grant-minutes").value || "0");
-
-    const resp = await fetch(`/api/requests/${id}/respond`, {
-        method: "POST",
-        headers: {
-            "Authorization": "Bearer " + token,
-            "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-            approved: decision === "approve",
-            response_message: msg,
-            grant_minutes: grant,
-        }),
-    });
-
-    if (resp.ok) {
+    const approved = document.querySelector('input[name="decision"]:checked').value === "approve";
+    try {
+        await OGK.json(`/api/requests/${id}/respond`, { method: "POST", body: {
+            approved,
+            response_message: document.getElementById("response-msg").value.trim(),
+            grant_minutes: parseInt(document.getElementById("grant-minutes").value || "0", 10) } });
         document.getElementById("respond-modal").style.display = "none";
         document.getElementById("response-msg").value = "";
+        OGK.toast("Đã gửi phản hồi — con nhận được ngay trên máy");
         loadRequests();
-    } else {
-        const err = await resp.json();
-        alert("Lỗi: " + (err.detail || "Không rõ"));
-    }
+    } catch (err) { OGK.toast(err.message, "err"); }
 });
 
 loadRequests();
+setInterval(loadRequests, 30000);
 </script>
 {% endblock %}

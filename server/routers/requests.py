@@ -9,7 +9,10 @@ from sqlalchemy.orm import Session
 
 from server.db.session import get_db
 from server.db.models import Device, Child, Request as RequestModel, User
-from server.services import policy_service
+from server.services import policy_service, event_service
+from server.permissions import visible_child_ids, get_device_for_user
+from server.routers.devices import require_device
+from shared.constants import EVENT_UNLOCK_REQUEST, EVENT_OVERRIDE_GRANTED
 from server.services.audit_service import log_action
 from server.services.ws_manager import send_notify, send_policy_update
 from server.auth import get_current_user, get_client_ip
@@ -34,16 +37,21 @@ async def create_request(
     response: Response,
     payload: dict,
     db: Session = Depends(get_db),
-    device: Device = Depends(__import__("server.routers.devices", fromlist=["require_device"]).require_device),
+    device: Device = Depends(require_device),
 ):
     """Con tạo yêu cầu: xin thêm giờ hoặc báo chặn nhầm."""
     request_type = payload.get("request_type", "")
     if request_type not in ("extra_time", "report_false_block"):
         raise HTTPException(status_code=400, detail="request_type không hợp lệ")
 
-    reason = (payload.get("reason") or "").strip()
+    reason = (payload.get("reason") or "").strip()[:500]
     if not reason:
         raise HTTPException(status_code=400, detail="Vui lòng nhập lý do")
+    context = payload.get("context") if isinstance(payload.get("context"), dict) else None
+    if context:
+        # NT2: chỉ giữ tên miền/ứng dụng bị chặn, không nhận dữ liệu khác
+        context = {k: str(v)[:255] for k, v in context.items()
+                   if k in ("domain", "app", "reason", "blocked_at")}
 
     extra_minutes = int(payload.get("extra_minutes", 15))
     if extra_minutes < 1 or extra_minutes > 120:
@@ -54,12 +62,18 @@ async def create_request(
         request_type=request_type,
         reason=reason,
         extra_minutes=extra_minutes,
-        context=payload.get("context"),
+        context=context,
         status="pending",
     )
     db.add(req)
     db.commit()
     db.refresh(req)
+    # spec F3: ghi sự kiện unlock_request (mọi yêu cầu của trẻ được ghi nhận - NT3)
+    event_service.record_server_event(
+        db, device, EVENT_UNLOCK_REQUEST,
+        subject=(context or {}).get("domain") or (context or {}).get("app") or request_type,
+        duration_sec=extra_minutes * 60 if request_type == "extra_time" else 0,
+    )
 
     return {
         "id": req.id,
@@ -80,8 +94,7 @@ def list_requests(
     current_user: User = Depends(get_current_user),
 ):
     """Phụ huynh xem danh sách yêu cầu (phân trang)."""
-    children = db.query(Child).filter(Child.parent_id == current_user.id).all()
-    child_ids = [c.id for c in children]
+    child_ids = visible_child_ids(db, current_user)
     devices = db.query(Device).filter(Device.child_id.in_(child_ids)).all() if child_ids else []
     device_ids = [d.id for d in devices]
 
@@ -145,17 +158,18 @@ async def respond_request(
     if not req:
         raise HTTPException(status_code=404, detail="Không tìm thấy yêu cầu")
 
-    device = db.query(Device).filter(Device.id == req.device_id).first()
-    child = db.query(Child).filter(Child.id == device.child_id).first() if device else None
-    if not child or (child.parent_id != current_user.id and current_user.role != "admin"):
-        raise HTTPException(status_code=403, detail="Không có quyền")
+    # Kiểm tra quyền sở hữu ở tầng truy vấn (chống IDOR) — child-view chỉ đọc
+    device = get_device_for_user(db, current_user, req.device_id, write=True)
 
     if req.status != "pending":
         raise HTTPException(status_code=400, detail="Yêu cầu đã được phản hồi")
 
     approved = bool(payload.get("approved", False))
     response_msg = (payload.get("response_message") or "").strip()
-    grant = int(payload.get("grant_minutes", 0))
+    try:
+        grant = max(0, min(240, int(payload.get("grant_minutes", 0) or 0)))
+    except (TypeError, ValueError):
+        grant = 0
 
     if not response_msg:
         raise HTTPException(status_code=400, detail="Vui lòng nhập phản hồi")
@@ -167,6 +181,12 @@ async def respond_request(
     req.grant_minutes = grant if approved else 0
 
     db.commit()
+
+    if approved:
+        event_service.record_server_event(
+            db, device, EVENT_OVERRIDE_GRANTED,
+            subject=req.request_type, duration_sec=req.grant_minutes * 60,
+        )
 
     # Grant 'xin thêm giờ' (quyết định của nhóm, audit #13): one-time,
     # HẾT HIỆU LỰC KHI SANG NGÀY MỚI. Không tăng vĩnh viễn
@@ -181,12 +201,32 @@ async def respond_request(
             policy_dict = policy_service.policy_to_dict(policy, extra_minutes=granted)
             await send_policy_update(device.id, policy_dict)
 
+    # 'Con nghĩ trang này bị chặn nhầm' được duyệt => thêm tên miền vào danh
+    # sách cho phép (đóng vòng phản hồi NT3), có audit giá trị cũ/mới (F4)
+    allow_domain = None
+    if approved and req.request_type == "report_false_block" and isinstance(req.context, dict):
+        allow_domain = (req.context.get("domain") or "").strip().lower() or None
+    if allow_domain:
+        policy = policy_service.get_policy_by_device(db, device.id)
+        if policy and allow_domain not in (policy.allowed_domains or []):
+            new_allowed = list(policy.allowed_domains or []) + [allow_domain]
+            policy, changes = policy_service.update_policy_with_diff(
+                db, device.id, user_id=current_user.id, allowed_domains=new_allowed)
+            log_action(db, username=current_user.username, action="update_policy",
+                       target=f"device:{device.id}",
+                       details={"policy_version": policy.version, "changes": changes,
+                                "via_request": req.id},
+                       ip_address=get_client_ip(request), user_id=current_user.id)
+            granted = policy_service.today_granted_minutes(db, device.id)
+            await send_policy_update(device.id, policy_service.policy_to_dict(policy, extra_minutes=granted))
+
     log_action(
         db,
         username=current_user.username,
         action="respond_request",
-        target=f"request:{req.id}",
-        details={"approved": approved, "grant_minutes": grant, "type": req.request_type},
+        target=f"device:{device.id}",
+        details={"request_id": req.id, "approved": approved,
+                 "grant_minutes": req.grant_minutes, "type": req.request_type},
         ip_address=get_client_ip(request),
         user_id=current_user.id,
     )

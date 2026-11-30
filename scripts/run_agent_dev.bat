@@ -1,6 +1,7 @@
 @echo off
+chcp 65001 >nul
 REM ==========================================
-REM OGK Agent - Chạy ở chế độ dev (foreground)
+REM OGK Agent - chế độ dev (lõi + biểu tượng khay trong 1 tiến trình)
 REM ==========================================
 
 echo ============================================================
@@ -17,16 +18,18 @@ if errorlevel 1 (
 
 cd /d "%~dp0.."
 
-REM Kiểm tra đã enroll chưa
-if not exist "agent\config.json" (
-    echo [INFO] Chưa enroll. Chạy: python -m agent.enroll --code <MÃ_TỪ_DASHBOARD>
-    echo.
-    set /p code="Nhập mã enroll (hoặc Enter để thoát): "
-    if "%code%"=="" exit /b 1
-    python -m agent.enroll --code %code%
+REM Đã ghép đôi = có credentials.bin (token lưu DPAPI)
+if exist "agent\credentials.bin" goto run
+echo [INFO] Máy chưa được ghép đôi. Tạo mã trên dashboard (trang của trẻ).
+set "code="
+set /p "code=Nhập mã ghép đôi (Enter để thoát): "
+if "%code%"=="" exit /b 1
+python -m agent.enroll --code %code%
+if errorlevel 1 (
+    pause
+    exit /b 1
 )
 
-REM Chạy agent
+:run
 python -m agent.main --dev
-
 pause

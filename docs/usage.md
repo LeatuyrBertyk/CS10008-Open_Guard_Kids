@@ -1,208 +1,112 @@
 # Hướng dẫn sử dụng
 
-> Dành cho phụ huynh và trẻ sử dụng hàng ngày.
-
 ## Phần 1: Dành cho phụ huynh
 
 ### Đăng nhập
 
-1. Mở trình duyệt (Chrome/Edge/Firefox)
-2. Vào: **http://127.0.0.1:8000** (hoặc địa chỉ server bạn cài)
-3. Nhập username + password
-4. Bấm "Đăng nhập"
+Mở `https://<server>:8000` để đăng nhập, hoặc **Đăng ký** nếu chưa có tài khoản.
+- Mật khẩu tối thiểu 10 ký tự.
+- Nhập sai 5 lần liên tiếp thì tài khoản tạm khóa 15 phút.
+- Phiên đăng nhập kéo dài 12 giờ. Bấm "Đăng xuất" để hủy phiên ngay.
 
-Lần đầu dùng tài khoản demo: `admin` / `admin123`. **Hãy đổi mật khẩu ngay.**
+### Trang chủ
 
-### Tổng quan Dashboard
+- **Thêm hồ sơ trẻ** bằng tên gọi và năm sinh. Năm sinh dùng để chọn luật mặc định theo tuổi:
+  - 6–11 tuổi: chặn mạng xã hội và nội dung không phù hợp, bật SafeSearch;
+  - 12–15 tuổi: chặn nội dung không phù hợp, bật SafeSearch.
+- Mỗi trẻ có một thẻ: số phút dùng hôm nay trên tất cả các máy, và từng máy với trạng thái **trực tuyến / ngoại tuyến / đang khóa**.
 
-Sau khi đăng nhập, bạn thấy:
+### Trang của trẻ ("Xem chi tiết")
 
-- **📊 Tổng quan các thiết bị** - mỗi máy của con là 1 card
-- Mỗi card hiển thị:
-  - Tên con
-  - 🟢 Online / ⚪ Offline
-  - Thời gian dùng hôm nay (phút)
-  - Lần cuối truy cập
-  - 2 nút: **📊 Chi tiết** và **⚙️ Luật**
+| Phần | Nội dung |
+|---|---|
+| Thống kê | Hôm nay, trung bình mỗi ngày, số lượt bị chặn, số máy |
+| Biểu đồ | Phút mỗi ngày (chọn 7, 14 hoặc 30 ngày), phút mỗi tuần, top 10 ứng dụng, top 10 tên miền. Rê chuột để xem số; bấm **"Xem dạng bảng"** để xem dạng bảng |
+| Bị chặn nhiều nhất | Ứng dụng và tên miền bị chặn, kèm số lần |
+| Thiết bị | **Khóa ngay** / **Mở khóa** / **+15 phút** (tới máy trong vòng 5 giây qua WebSocket; nếu máy offline thì lệnh áp dụng khi máy kết nối lại) · **Sửa luật** · **Gỡ** (thu hồi token, agent tự dừng) |
+| Ghép máy mới | Tạo mã 8 ký tự (dùng 1 lần, hạn 10 phút), rồi chạy `python -m agent.enroll --code MÃ` trên máy của trẻ |
+| Tài khoản xem của con | Tạo tài khoản **chỉ đọc** để con đăng nhập web và xem cùng báo cáo với bạn |
+| Xóa toàn bộ dữ liệu của con tôi | Gõ đúng tên trẻ để xác nhận. Dữ liệu bị xóa trên server **và** bộ đệm trên máy con. Không hoàn tác được |
 
-### Xem chi tiết 1 trẻ
+Dashboard không bao giờ hiển thị URL, tiêu đề trang hay nội dung; chỉ có tên ứng dụng và tên miền chính (xem [PRIVACY.md](PRIVACY.md)).
 
-Bấm **📊 Chi tiết** trên card con:
+### Sửa luật
 
-- **Thời gian dùng trong 7 ngày** (tổng phút)
-- **Số lần bị chặn** trong 7 ngày
-- **Top ứng dụng** - con dùng nhiều nhất
-- **Top website** - con vào nhiều nhất
-- **Lịch sử sự kiện** - mỗi lần mở app, vào web, bị chặn
+| Mục | Cách dùng |
+|---|---|
+| Hạn mức | Số phút mỗi ngày **thường** và **cuối tuần** (để trống ô cuối tuần thì dùng chung). Con được cảnh báo trước 10, 5 và 1 phút; hết giờ có 60 giây để lưu bài rồi máy khóa. Chỉ tính thời gian con thực sự dùng máy (không tính khi rảnh tay quá 5 phút hoặc màn hình đang khóa) |
+| Giờ đi ngủ | Ví dụ 21:30 → 06:30, có thể qua đêm |
+| Lịch tuần | Lưới 7 ngày × 48 ô (30 phút mỗi ô): bấm hoặc kéo chuột để đổi ô xanh (được dùng) và đỏ (bị chặn). Có nút "Chặn giờ học" và "Chép lịch T2 sang T3–T6" |
+| Nhóm nội dung | Giáo dục, Giải trí, Mạng xã hội, Trò chơi, Không phù hợp lứa tuổi, Chưa phân loại. Danh sách cụ thể ở [CLASSIFICATION.md](CLASSIFICATION.md) |
+| SafeSearch | Ép Google, Bing, DuckDuckGo và YouTube dùng chế độ an toàn |
+| Ứng dụng bị chặn | Tên tiến trình (`steam` hoặc `steam.exe`). Có thể chặn thêm theo **mã SHA-256** của file, mỗi dòng `tên=sha256`, để vẫn chặn được khi con đổi tên file. Lấy mã bằng `certutil -hashfile file.exe SHA256` |
+| Tên miền | "Chặn thêm" (áp dụng cho mọi tên miền con) và "Luôn cho phép" (ưu tiên hơn nhóm bị chặn) |
 
-### Đặt luật cho con
+- Có thể tích **"Áp dụng cho mọi máy của con"** để áp luật cho tất cả các máy cùng lúc.
+- Sau khi lưu, trang hiện danh sách vừa thay đổi (cũ → mới).
+- Con nhận thông báo "Bố mẹ đã cập nhật luật mới".
 
-Bấm **⚙️ Luật** trên card con, hoặc vào chi tiết → "Sửa luật":
+### Yêu cầu của con
 
-#### Giới hạn thời gian
-- Nhập số phút tối đa/ngày
-- Mặc định: 120 phút (2 tiếng)
-- Con sẽ bị khóa máy khi hết
+Trang **Yêu cầu của con** liệt kê các yêu cầu, lọc được theo: chờ, đã duyệt, đã từ chối, tất cả.
+- **Xin thêm giờ**: duyệt kèm số phút muốn cộng. Phút cộng chỉ có hiệu lực **hôm nay**.
+- **Báo chặn nhầm**: duyệt thì tên miền được thêm vào "Luôn cho phép" của máy đó (có ghi nhật ký).
+- Mọi phản hồi cần một lời nhắn cho con. Con nhận được ngay trên máy.
 
-#### Giờ đi ngủ
-- Đặt khoảng thời gian (vd 22:00 - 06:00)
-- Trong khoảng này, máy sẽ tự khóa
+### Nhật ký thay đổi
 
-#### Ứng dụng bị chặn
-- Mỗi tên app 1 dòng
-- Ví dụ:
-  ```
-  steam
-  discord
-  vlc
-  ```
-- Tên process không có `.exe` (vd `chrome`, không phải `chrome.exe`)
-
-#### Website bị chặn
-- Mỗi domain 1 dòng
-- Ví dụ:
-  ```
-  facebook.com
-  tiktok.com
-  ```
-- Hệ thống sẽ chặn cả subdomain
-
-#### Website được phép thêm
-- Ngoài danh sách mặc định (111.vn, gov.vn, edu.vn, Windows Update)
-- Bạn có thể thêm các trang tin cậy
-
-#### Lịch chặn theo giờ
-- Mỗi dòng: `thứ:giờ_bắt_đầu-giờ_kết_thúc`
-- Thứ: `mon` `tue` `wed` `thu` `fri` `sat` `sun`
-- Ví dụ:
-  ```
-  mon:19:00-21:00
-  wed:19:00-21:00
-  sat:14:00-22:00
-  sun:14:00-22:00
-  ```
-- Trong khoảng này, máy sẽ bị khóa
-
-Bấm **💾 Lưu thay đổi** - luật mới sẽ được Agent nhận trong vòng 60 giây.
-
-### Phản hồi yêu cầu của con
-
-Khi con bấm "Xin thêm giờ" hoặc "Bị chặn nhầm", bạn nhận được yêu cầu.
-
-1. Vào menu **📬 Yêu cầu** ở trên cùng
-2. Có 4 tab:
-   - ⏳ Chờ phản hồi
-   - ✅ Đã duyệt
-   - ❌ Đã từ chối
-   - 📋 Tất cả
-3. Bấm **💬 Phản hồi** trên yêu cầu
-4. Chọn **Duyệt** hoặc **Từ chối**
-5. Nhập số phút cộng thêm (nếu duyệt)
-6. Viết lời nhắn cho con
-7. Bấm **Gửi phản hồi**
-
-Con sẽ nhận được thông báo ngay lập tức.
+Nhật ký ghi lại mọi việc: đăng nhập, sửa luật (giá trị **cũ → mới**), khóa hoặc mở máy, trả lời yêu cầu, ghép hoặc gỡ máy, và cảnh báo từ máy (đồng hồ bị chỉnh, luật bị sửa, mất kết nối lâu, khay không hiện được).
+- Con xem được nhật ký này, nhưng **không** thấy địa chỉ IP.
+- Không ai sửa hay xóa được dòng nhật ký. Nhật ký chỉ tự xóa sau 90 ngày.
 
 ## Phần 2: Dành cho trẻ
 
-> Phần mềm này **không phải** công cụ theo dõi lén. Mọi thứ đều minh bạch.
+### Phần mềm này là gì?
 
-### Khi phần mềm đang chạy
+Biểu tượng 🛡️ ở góc phải màn hình nghĩa là phần mềm của bố mẹ đang chạy. Biểu tượng **luôn** hiện ở đó; nếu không hiện được thì phần mềm tự tắt.
 
-Bạn sẽ thấy:
-- **Biểu tượng 🛡️ OGK** ở khay hệ thống (góc phải màn hình, cạnh đồng hồ)
-- Có thể thấy cửa sổ thông tin khi bạn click vào biểu tượng
+Bấm vào 🛡️ để mở bảng thông tin:
 
-### Bạn có thể xem
+| Tab | Em thấy gì |
+|---|---|
+| Bây giờ | Thời gian còn lại hôm nay, máy có đang khóa không và vì sao, luật đang áp dụng, ai đặt luật |
+| Hôm nay em đã dùng gì | Ứng dụng và trang web em dùng hôm nay, những lần bị chặn |
+| 7 ngày qua | Biểu đồ giống hệt bố mẹ thấy |
+| Bố mẹ đã thay đổi gì | Mọi thay đổi luật, kèm giá trị cũ → mới |
+| Phần mềm này làm gì? | Phần mềm đếm gì, chặn gì, và **không** làm gì |
 
-Click chuột phải vào biểu tượng 🛡️ → **Mở bảng thông tin**:
+Nếu bố mẹ tạo tài khoản xem cho em, em có thể đăng nhập web để xem cùng những thông tin đó ở trang **"Báo cáo của em"**.
 
-- ⏱️ **Bao nhiêu phút còn lại** hôm nay
-- 📋 **Luật nào đang áp dụng** (do bố mẹ đặt)
-- 🕐 **Giờ đi ngủ** là khi nào
-- 🚫 **Ứng dụng/web nào bị chặn**
+### Khi bị chặn
 
-### Khi bạn cần thêm giờ
+Mỗi lần bị chặn, một cửa sổ nhỏ cho em biết **cái gì** bị chặn, **vì sao**, và luật đó do **ai** đặt, lúc nào. Nếu em nghĩ trang hoặc ứng dụng đó cần cho việc học, bấm **"Con nghĩ bị chặn nhầm"**, viết lý do và gửi cho bố mẹ.
 
-1. Click chuột phải vào biểu tượng 🛡️
-2. Chọn **⏰ Xin thêm giờ**
-3. Nhập lý do (vd: "Con làm bài tập")
-4. Nhập số phút muốn thêm
-5. Bấm OK
+### Khi sắp hết giờ
 
-Bố mẹ sẽ nhận được thông báo và phản hồi. Trong thời gian chờ, bạn vẫn dùng máy bình thường.
-
-### Khi bạn nghĩ bị chặn nhầm
-
-1. Click chuột phải vào biểu tượng 🛡️
-2. Chọn **🚫 Bị chặn nhầm?**
-3. Nhập tên app/trang web bị chặn
-4. Giải thích lý do
-5. Bấm OK
-
-Bố mẹ sẽ xem xét và có thể bỏ chặn nếu đúng là nhầm.
+Em được báo trước 10, 5 và 1 phút. Muốn dùng thêm thì bấm chuột phải vào 🛡️, chọn **"Xin thêm giờ"**, chọn 15, 30 hoặc 60 phút và viết lý do. Câu trả lời của bố mẹ sẽ hiện ngay trên máy.
 
 ### Khi máy bị khóa
 
-Máy bị khóa khi:
-- Hết thời gian cho phép trong ngày
-- Đến giờ đi ngủ
-- Trong giờ chặn theo lịch
+Màn hình khóa cho biết lý do khóa (hết giờ, giờ đi ngủ, lịch tuần, hay bố mẹ khóa). Các số **khẩn cấp luôn hiện**:
+- **111**: tổng đài bảo vệ trẻ em
+- **113**: công an
+- **114**: cứu hỏa
+- **115**: cấp cứu
 
-**Máy không bị khóa hoàn toàn** - bạn vẫn có thể:
-- Gọi điện khẩn cấp (111)
-- Vào web trường, web chính phủ (.gov.vn, .edu.vn)
-- Cập nhật Windows
-- Mở phần mềm OGK để xin thêm giờ
+### Phần mềm KHÔNG làm gì
 
-### Nguyên tắc sử dụng
+Phần mềm không đọc tin nhắn, email hay bài làm của em; không chụp màn hình; không ghi lại phím em gõ; không lưu địa chỉ trang cụ thể em xem. Nó chỉ biết tên trang (ví dụ `wikipedia.org`) và tên ứng dụng.
 
-Phần mềm này giúp bạn:
-- ✅ Có giờ giấc sinh hoạt lành mạnh
-- ✅ Tránh các trang web không phù hợp
-- ✅ Tập trung học bài
+## Phần 3: Câu hỏi thường gặp
 
-Phần mềm KHÔNG:
-- ❌ Đọc nội dung tin nhắn, email, tài liệu của bạn
-- ❌ Gửi dữ liệu cho bên thứ ba
-- ❌ Ẩn hoạt động (bạn luôn thấy biểu tượng 🛡️)
-- ❌ Chặn khi gọi khẩn cấp
+**Con có thể tắt phần mềm không?**
+Nếu con dùng tài khoản Windows loại Standard thì không: service chạy với quyền hệ thống và tự khởi động lại khi bị tắt. Phần mềm không ẩn mình; con luôn thấy nó trong khay hệ thống và trong `services.msc`.
 
-Nếu bạn có thắc mắc, hãy nói chuyện với bố mẹ.
+**Mất mạng thì sao?**
+Agent vẫn áp dụng luật đã ký gần nhất và đếm giờ. Sự kiện được lưu tạm rồi gửi lên khi có mạng. Nếu offline quá 7 ngày, máy khóa an toàn (vẫn gọi khẩn cấp được) cho đến khi kết nối lại.
 
-## Phần 3: Các câu hỏi thường gặp (FAQ)
+**Con chỉnh đồng hồ lùi lại có được thêm giờ không?**
+Không. Agent phát hiện đồng hồ bị lùi, không trả lại số phút đã dùng, và báo cho bố mẹ.
 
-### Phụ huynh
-
-**Hỏi: Phần mềm có theo dõi nội dung con gõ trên bàn phím không?**
-Trả lời: **KHÔNG**. Chỉ lưu tên app (vd "chrome"), tên miền (vd "facebook.com"), thời gian. Không lưu nội dung, hình ảnh, tin nhắn.
-
-**Hỏi: Nếu server down, con có thể bỏ chặn không?**
-Trả lời: Không. Agent lưu policy cuối cùng xuống local. Khi mất mạng, vẫn chặn theo policy đó. Khi có mạng lại, đồng bộ với server.
-
-**Hỏi: Con có thể gỡ phần mềm không?**
-Trả lời: Cần quyền Administrator. Bạn không nên cho con quyền này. Nếu đã cho, cài đặt dưới dạng service giúp khó gỡ hơn.
-
-**Hỏi: Tôi có thể dùng 1 tài khoản cho nhiều máy không?**
-Trả lời: Có. 1 user (phụ huynh) có thể quản lý nhiều Child, mỗi Child có thể có nhiều Device.
-
-**Hỏi: Khi con thay đổi tên máy, có bị mất liên kết không?**
-Trả lời: Không. Liên kết dựa trên device_id (số), không phải hostname.
-
-### Trẻ em
-
-**Hỏi: Bố mẹ có đọc được tin nhắn Zalo của mình không?**
-Trả lời: Không. Phần mềm chỉ biết bạn đang dùng Zalo bao nhiêu phút, không đọc nội dung.
-
-**Hỏi: Tại sao tôi phải cài phần mềm này?**
-Trả lời: Để giúp bạn có giờ giấc tốt, tránh các trang web không phù hợp, và tập trung học bài. Đây là công cụ hỗ trợ, không phải hình phạt.
-
-**Hỏi: Khi máy bị khóa, tôi có gọi được cấp cứu không?**
-Trả lời: Có. Phần mềm **luôn** cho phép gọi 111 và vào các trang chính phủ, trường học.
-
-**Hỏi: Nếu tôi nghĩ trang web bị chặn nhầm?**
-Trả lời: Click biểu tượng 🛡️ → "Bị chặn nhầm" → gửi cho bố mẹ. Bố mẹ sẽ xem xét.
-
----
-
-Nếu có thắc mắc khác, liên hệ tác giả đồ án.
+**Dữ liệu được giữ bao lâu?**
+90 ngày, sau đó tự xóa. Bố mẹ có thể xóa toàn bộ dữ liệu bất kỳ lúc nào ở trang của trẻ.

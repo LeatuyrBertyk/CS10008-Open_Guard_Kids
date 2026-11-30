@@ -77,6 +77,15 @@ class ConnectionManager:
             total += await self.send_to_device(device_id, message)
         return total
 
+    async def close_device(self, device_id: int, code: int = 1008) -> None:
+        """Đóng mọi kết nối của 1 thiết bị (vd khi bị gỡ/thu hồi token)."""
+        for ws in list(self._connections.get(device_id, ())):
+            try:
+                await ws.close(code=code)
+            except Exception:
+                pass
+            self.disconnect(ws, device_id)
+
     def is_online(self, device_id: int) -> bool:
         """Kiểm tra device có đang kết nối WS không."""
         return device_id in self._connections and len(self._connections[device_id]) > 0
@@ -97,21 +106,24 @@ ws_manager = ConnectionManager()
 # ==========================================
 # Helper: gửi lệnh phổ biến
 # ==========================================
-async def send_lock_now(device_id: int, reason: str = "Phụ huynh yêu cầu"):
-    """Lệnh: khóa máy ngay lập tức."""
+async def send_command(device_id: int, action: str, **payload) -> int:
+    """Gửi 1 lệnh khẩn (lock_now / unlock / add_time ...) tới agent."""
     return await ws_manager.send_to_device(device_id, {
         "type": "command",
-        "action": "lock_now",
-        "reason": reason,
+        "action": action,
+        **payload,
     })
 
 
-async def send_unlock(device_id: int):
+async def send_lock_now(device_id: int, reason: str = "Phụ huynh yêu cầu", by: str = "",
+                        command_id=None):
+    """Lệnh: khóa máy ngay lập tức (NT4: kèm lý do + ai ra lệnh)."""
+    return await send_command(device_id, "lock_now", reason=reason, by=by, command_id=command_id)
+
+
+async def send_unlock(device_id: int, by: str = "", command_id=None):
     """Lệnh: mở khóa máy ngay."""
-    return await ws_manager.send_to_device(device_id, {
-        "type": "command",
-        "action": "unlock",
-    })
+    return await send_command(device_id, "unlock", by=by, command_id=command_id)
 
 
 async def send_policy_update(device_id: int, policy: dict):
@@ -129,4 +141,17 @@ async def send_notify(device_id: int, title: str, message: str):
         "type": "notify",
         "title": title,
         "message": message,
+    })
+
+
+async def send_delete_local_data(device_id: int, reason: str = "Phụ huynh yêu cầu"):
+    """Lệnh: xóa toàn bộ dữ liệu cục bộ trong bộ đệm của agent (spec F3).
+
+    Agent nhận lệnh → purge cache SQLite (sự kiện chưa gửi + state),
+    giữ lại định danh thiết bị (device_id, my_key) để còn reconnect được.
+    """
+    return await ws_manager.send_to_device(device_id, {
+        "type": "command",
+        "action": "delete_local_data",
+        "reason": reason,
     })

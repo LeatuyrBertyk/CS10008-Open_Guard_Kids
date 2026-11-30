@@ -1,0 +1,255 @@
+"""Cưỡng chế phía agent: lịch 7x48 + giờ ngủ, hạn mức ngày thường/cuối
+tuần, rảnh tay 5 phút, lý do khóa, DNS (nhóm / SafeSearch / DoH), nhóm
+ứng dụng, sự kiện theo lược đồ spec, tiêu chí F2."""
+
+import sys
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+sys.path.insert(0, str(ROOT))
+
+from agent import lock_state  # noqa: E402
+from agent.local_cache import LocalCache  # noqa: E402
+from agent.screentime import ScreenTimeCounter  # noqa: E402
+
+MON = datetime(2026, 1, 5)  # thứ Hai
+SAT = datetime(2026, 1, 10)  # thứ Bảy
+
+
+def _policy(**kw):
+    p = {"weekday_max_minutes": 60, "weekend_max_minutes": 120, "granted_minutes_today": 0,
+         "bedtime_start": "21:30", "bedtime_end": "06:00", "schedule": {}}
+    p.update(kw)
+    return p
+
+
+def _st(tmp_path, **kw):
+    cache = LocalCache(db_path=tmp_path / "e.db")
+    st = ScreenTimeCounter(cache, **kw)
+    return cache, st
+
+
+# ---------------- F1 ----------------
+def test_weekday_vs_weekend_quota(tmp_path):
+    _, st = _st(tmp_path)
+    st.set_policy(_policy())
+    assert st.limit_for(MON.replace(hour=10)) == 60
+    assert st.limit_for(SAT.replace(hour=10)) == 120
+    st.set_policy(_policy(granted_minutes_today=15))
+    assert st.limit_for(MON.replace(hour=10)) == 75
+
+
+def test_bedtime_locks_and_morning_unlocks(tmp_path):
+    cache, st = _st(tmp_path)
+    st.set_policy(_policy())
+    st.check_quota(used=0, now_dt=MON.replace(hour=21, minute=35))
+    assert lock_state.SCHEDULE in lock_state.reasons(cache)
+    assert cache.get_state("is_locked") is True
+    assert "đi ngủ" in lock_state.describe(cache)
+    st.check_quota(used=0, now_dt=MON.replace(day=6, hour=7))
+    assert not lock_state.is_locked(cache)
+
+
+def test_weekly_grid_blocks_slot(tmp_path):
+    cache, st = _st(tmp_path)
+    row = "1" * 48
+    row = row[:28] + "00" + row[30:]  # chặn 14:00–15:00 thứ Hai
+    st.set_policy(_policy(schedule={"mon": row}))
+    st.check_quota(used=0, now_dt=MON.replace(hour=14, minute=10))
+    assert lock_state.SCHEDULE in lock_state.reasons(cache)
+    st.check_quota(used=0, now_dt=MON.replace(hour=15, minute=0))
+    assert lock_state.SCHEDULE not in lock_state.reasons(cache)
+
+
+def test_schedule_warnings_before_bedtime(tmp_path):
+    warned = []
+    cache, st = _st(tmp_path, on_schedule_warning=lambda rem, th: warned.append(th))
+    st.set_policy(_policy())
+    for minute in (20, 25, 29):  # 21:20 → còn 10, 21:25 → 5, 21:29 → 1
+        st.check_quota(used=0, now_dt=MON.replace(hour=21, minute=minute))
+    assert warned == [10, 5, 1]
+
+
+def test_grant_unlocks_quota_lock(tmp_path):
+    cache, st = _st(tmp_path)
+    st.set_policy(_policy())
+    t = MON.replace(hour=10)
+    st.check_quota(used=60, now_dt=t)
+    st.check_quota(used=60, now_dt=t.replace(minute=2))
+    assert lock_state.QUOTA in lock_state.reasons(cache)
+    st.set_policy(_policy(granted_minutes_today=15))  # phụ huynh duyệt +15
+    st.check_quota(used=60, now_dt=t.replace(minute=3))
+    assert not lock_state.is_locked(cache)
+
+
+def test_parent_override_suppresses_auto_lock(tmp_path):
+    cache, st = _st(tmp_path)
+    st.set_policy(_policy())
+    night = MON.replace(hour=22)
+    lock_state.set_override_today(cache, night)
+    st.check_quota(used=500, now_dt=night)
+    st.check_quota(used=500, now_dt=night.replace(minute=5))
+    assert not lock_state.is_locked(cache)
+
+
+def _unlock(cache):
+    """Gọi AgentCore.handle_command('unlock') trên một core giả tối thiểu."""
+    from types import SimpleNamespace
+    from agent.service import AgentCore
+    fake = SimpleNamespace(cache=cache, _notify=lambda *a: None, _sync_lock=lambda: None)
+    AgentCore.handle_command(fake, {"action": "unlock", "by": "me"})
+
+
+def test_unlocking_remote_lock_keeps_daily_quota(tmp_path):
+    """Mở một lần 'Khóa ngay' KHÔNG được bỏ hạn mức/giờ ngủ của cả ngày."""
+    cache, st = _st(tmp_path)
+    st.set_policy(_policy())
+    lock_state.add(cache, lock_state.REMOTE, "Phụ huynh khóa")
+    _unlock(cache)
+    assert not lock_state.is_locked(cache)
+    assert not lock_state.override_active(cache)
+    t = MON.replace(hour=10)
+    st.check_quota(used=60, now_dt=t)
+    st.check_quota(used=60, now_dt=t.replace(minute=2))
+    assert lock_state.QUOTA in lock_state.reasons(cache)
+
+
+def test_unlocking_quota_lock_overrides_rest_of_day(tmp_path):
+    cache, st = _st(tmp_path)
+    st.set_policy(_policy())
+    lock_state.add(cache, lock_state.QUOTA, "Hết giờ")
+    _unlock(cache)
+    assert lock_state.override_active(cache)
+    st.check_quota(used=500)
+    assert not lock_state.is_locked(cache)
+
+
+def test_remote_lock_survives_quota_changes(tmp_path):
+    cache, st = _st(tmp_path)
+    st.set_policy(_policy())
+    lock_state.add(cache, lock_state.REMOTE, "Phụ huynh khóa")
+    st.check_quota(used=0, now_dt=MON.replace(hour=10))
+    assert lock_state.reasons(cache) == [lock_state.REMOTE]
+
+
+def test_idle_and_session_lock_not_counted(tmp_path):
+    _, st = _st(tmp_path)
+    assert st.is_user_active({"idle_seconds": 30, "session_locked": False})
+    assert not st.is_user_active({"idle_seconds": 301, "session_locked": False})
+    assert not st.is_user_active({"idle_seconds": 1, "session_locked": True})
+
+
+def test_idle_time_does_not_accumulate(tmp_path):
+    class Probe:
+        def __init__(self):
+            self.s = {"idle_seconds": 1000, "session_locked": False}
+
+        def sample(self):
+            return self.s
+
+    cache, st = _st(tmp_path, probe=Probe())
+    st._last_check_mono = 0
+    import agent.screentime as mod
+    real = mod.time.monotonic
+    try:
+        mod.time.monotonic = lambda: 10.0
+        st._tick()
+        assert st._active_seconds == 0
+        st.probe.s = {"idle_seconds": 0, "session_locked": False}
+        mod.time.monotonic = lambda: 20.0
+        st._tick()
+        assert st._active_seconds == 10.0
+    finally:
+        mod.time.monotonic = real
+
+
+# ---------------- F2 ----------------
+def _resolver(**kw):
+    from agent.dns_proxy import FilteringResolver
+    from shared.classification import default_blocked_categories
+    r = FilteringResolver(event_queue=None)
+    r.update_policy(kw.get("blocked", []), kw.get("allowed", []),
+                    blocked_categories=kw.get("cats", default_blocked_categories(9)),
+                    safesearch=kw.get("safesearch", True))
+    return r
+
+
+def test_dns_categories_doh_canary_safesearch():
+    from agent.dns_proxy import ALLOW, BLOCK, NXDOMAIN, SAFESEARCH, safesearch_target
+    r = _resolver()
+    assert r.decide("www.facebook.com")[0] == BLOCK
+    assert "Mạng xã hội" in r.decide("www.facebook.com")[1]
+    assert r.decide("khongphuhop-sim-01.example")[0] == BLOCK
+    assert r.decide("vi.wikipedia.org")[0] == ALLOW
+    assert r.decide("use-application-dns.net")[0] == NXDOMAIN
+    assert r.decide("cloudflare-dns.com")[0] == BLOCK
+    assert r.decide("www.google.com.vn")[0] == SAFESEARCH
+    assert safesearch_target("www.google.com") == "forcesafesearch.google.com"
+    assert safesearch_target("www.youtube.com") == "restrict.youtube.com"
+    assert safesearch_target("www.bing.com") == "strict.bing.com"
+    assert safesearch_target("duckduckgo.com") == "safe.duckduckgo.com"
+    assert _resolver(safesearch=False).decide("www.google.com")[0] == ALLOW
+    # Phụ huynh cho phép riêng 1 trang trong nhóm bị chặn (vd sau "chặn nhầm")
+    assert _resolver(allowed=["discord.com"]).decide("discord.com")[0] == ALLOW
+
+
+def test_f2_acceptance_default_policy_6_11():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import eval_f2
+    res = eval_f2.evaluate()
+    assert res["block_total"] == 50 and res["edu_total"] == 20
+    assert res["block_rate"] >= 0.95, res["missed"]
+    assert res["false_positives"] == []
+
+
+def test_app_category_blocking(tmp_path):
+    from agent.app_controller import AppController
+    from agent.events import EventQueue
+    cache = LocalCache(db_path=tmp_path / "a.db")
+    ctl = AppController(EventQueue(cache), cache=cache)
+    ctl.update_policy([], {}, blocked_categories=["games"], updated_by="pa")
+    reason = ctl.block_reason("RobloxPlayerBeta.exe")
+    assert reason is None or "Trò chơi" in reason
+    assert "Trò chơi" in (ctl.block_reason("steam.exe") or "")
+    assert ctl.block_reason("notepad.exe") is None
+    assert ctl.block_reason("explorer.exe") is None  # NT6: không bao giờ chặn
+
+
+# ---------------- F3 ----------------
+def test_event_queue_spec_schema_and_dedupe(tmp_path):
+    from agent.events import EventQueue
+    cache = LocalCache(db_path=tmp_path / "q.db")
+    q = EventQueue(cache)
+    assert q.record("web_visit", "x.com") is None  # ngoài tập đóng → loại
+    q.domain_query("https://www.vnexpress.net/thoi-su?id=1")
+    q.domain_query("video.vnexpress.net")
+    q.blocked_domain("m.facebook.com")
+    q.blocked_domain("www.facebook.com")
+    rows = cache.get_pending_events()
+    assert [(r["type"], r["subject"]) for r in rows] == [
+        ("domain_query", "vnexpress.net"), ("blocked_domain", "facebook.com")]
+    assert rows[0]["ts"].endswith("+00:00")  # UTC
+    assert set(rows[0]) >= {"type", "subject", "duration_sec", "ts", "client_event_id"}
+
+
+def test_revoked_agent_purges_unsent_events_on_stop(tmp_path, monkeypatch):
+    """Bị gỡ khỏi tài khoản phụ huynh: sự kiện chưa gửi không được nằm lại trên máy."""
+    import logging
+    import threading
+    from types import SimpleNamespace
+    from agent import notifications
+    from agent.service import AgentCore
+    monkeypatch.setattr(notifications, "clear", lambda: None)
+    cache = LocalCache(db_path=tmp_path / "r.db")
+    cache.save_event("app_start", MON, subject="bai_tap")
+    assert cache.count_pending() == 1
+    stub = SimpleNamespace(stop=lambda: None, flush_now=lambda: None)
+    fake = SimpleNamespace(stopped=threading.Event(), logger=logging.getLogger("t"),
+                           _ws_stop=threading.Event(), app_controller=stub, screentime=stub,
+                           heartbeat=stub, events=stub, dns_proxy=None, local_server=stub,
+                           cache=cache, _purge_on_stop=True)
+    fake._purge_after_revoke = lambda: AgentCore._purge_after_revoke(fake)
+    AgentCore.stop(fake)
+    assert fake.stopped.is_set()
+    assert cache.count_pending() == 0
