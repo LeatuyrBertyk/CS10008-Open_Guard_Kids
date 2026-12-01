@@ -12,7 +12,7 @@ OGK đáp ứng như sau:
 
 | Yêu cầu | Cách đáp ứng |
 |---|---|
-| Đồng ý của phụ huynh | Tích xác nhận khi đăng ký; gõ `y` khi ghép đôi (`agent/enroll.py`) |
+| Đồng ý của phụ huynh | Tích xác nhận khi đăng ký; tích ô xác nhận trong cửa sổ ghép đôi (`agent/enroll_gui.py`) hoặc gõ `y` (`agent/enroll.py`) |
 | Đồng ý/được biết của trẻ | Thông báo khi khởi động, biểu tượng khay luôn hiện, trẻ xem được báo cáo và nhật ký (NT1, NT5) |
 | Tối thiểu hóa dữ liệu | Chỉ tên ứng dụng, eTLD+1, số phút; không nội dung (xem [PRIVACY.md](PRIVACY.md)) |
 | Quyền xóa | Nút "Xóa toàn bộ dữ liệu của con tôi"; tự xóa sau 90 ngày |
@@ -42,7 +42,7 @@ OGK đáp ứng như sau:
 | Thông báo khi khởi động: "Phần mềm quản lý của bố mẹ đang chạy" | `TrayUI._show_startup_notification` |
 | Service tên `OGKAgent` hiện công khai trong `services.msc` và Task Manager. Gỡ được hoàn toàn bằng `scripts\uninstall_service.bat` | `scripts/` |
 | Đăng ký tài khoản phụ huynh phải tích xác nhận là người giám hộ và sẽ cho con biết | `server/templates/register.html` |
-| Ghép đôi máy cần mã một lần (hết hạn sau 10 phút) do phụ huynh tạo. Người cài phải đọc điều kiện và gõ `y` để xác nhận ngay tại máy | `agent/enroll.py` |
+| Ghép đôi máy cần mã một lần (hết hạn sau 10 phút) do phụ huynh tạo. Người cài phải đọc điều kiện và xác nhận ngay tại máy (tích ô trong cửa sổ hoặc gõ `y`); nút Ghép đôi bị khóa cho tới khi tích | `agent/enroll_gui.py`, `agent/enroll.py` |
 | Trẻ xem được mọi thay đổi của phụ huynh (nhật ký không sửa được) | `/audit`, tab "Bố mẹ đã thay đổi gì" |
 | Số khẩn cấp 111, 113, 114, 115 và trang giáo dục, chính phủ luôn dùng được, kể cả khi máy đang khóa | `shared/allowlist.py`, màn hình khóa |
 

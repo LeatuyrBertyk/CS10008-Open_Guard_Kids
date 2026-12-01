@@ -76,13 +76,28 @@ Bí mật (khóa JWT, khóa mã hóa AES-GCM, khóa ký policy) lấy từ biế
 
 ### 4.1 Ghép đôi
 
+**Cách dễ nhất (cho phụ huynh): cửa sổ ghép đôi.** Trên máy của trẻ, nháy đúp `scripts\enroll_gui.bat` hoặc chạy:
+
+```bash
+python -m agent.enroll_gui
+```
+
+1. Nhập **địa chỉ server** (vd `https://192.168.1.10:8000`) và **mã ghép đôi** 8 ký tự (gõ chữ thường hay có gạch nối đều được).
+2. Server chạy HTTPS trên máy khác: mở **Nâng cao** và dán dấu vân tay SHA-256 của chứng chỉ (do `scripts/gen_cert.py` in ra).
+3. Đọc **điều kiện sử dụng**, tích ô "Tôi là cha/mẹ/người giám hộ hợp pháp…". Nút **Ghép đôi** chỉ bật khi đã tích và mã đủ 8 ký tự. **Kiểm tra kết nối** thử server trước, không ghép.
+4. Ghép xong, cửa sổ hiện hồ sơ trẻ, hạn mức, giờ ngủ. Nếu lúc đó đang trong giờ ngủ thì có cảnh báo, vì agent chạy lên sẽ khóa máy ngay. Nút **Chạy thử agent (dev)** mở `python -m agent.main --dev` trong một cửa sổ console mới.
+
+Máy đã cài service (dữ liệu ở `C:\ProgramData\OGK`, chỉ Administrators ghi được): chạy cửa sổ này **với quyền Administrator**, ghép xong thì khởi động lại service `OGKAgent`.
+
+**Dòng lệnh (tương đương):**
+
 ```bash
 python -m agent.enroll --code <MÃ> --server https://192.168.1.10:8000 --pin <SHA256>
 ```
 
-- Lệnh in ra những gì phần mềm sẽ làm và không làm, rồi yêu cầu gõ `y` để xác nhận.
+- Cả hai cách đều hiện những gì phần mềm sẽ làm và không làm, và chỉ ghép khi phụ huynh xác nhận (tích ô hoặc gõ `y`).
 - `--pin` chốt chứng chỉ server: nếu có kẻ giả mạo server trong LAN, agent từ chối kết nối. Khi chạy server HTTP trên cùng máy thì bỏ `--pin`.
-- Agent **từ chối** ghép đôi qua `http://` tới máy khác (không phải 127.0.0.1/localhost) vì token sẽ đi dạng rõ trong LAN. Chỉ khi thử trong lab mới thêm `--allow-http` (có cảnh báo).
+- Agent **từ chối** ghép đôi qua `http://` tới máy khác (không phải 127.0.0.1/localhost) vì token sẽ đi dạng rõ trong LAN. Chỉ khi thử trong lab mới thêm `--allow-http` (trong cửa sổ: ô "Cho phép http://" hiện ra ở mục Nâng cao).
 - Token được lưu trong `credentials.bin` (DPAPI), không nằm trong `config.json`.
 
 ### 4.2a Chạy thử (dev): lõi và khay trong một tiến trình

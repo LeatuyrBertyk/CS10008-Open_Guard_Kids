@@ -4,7 +4,10 @@ Mỗi test tự tạo data riêng trong cùng 1 SQLite file tạm.
 Đơn giản, đáng tin cậy, không cần del module.
 """
 
+import socket
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -105,3 +108,30 @@ def client(temp_db):
         yield c
 
     app.dependency_overrides.clear()
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture
+def live_server(temp_db, monkeypatch):
+    import uvicorn
+
+    from server.main import app
+    from server.rate_limiter import limiter
+
+    monkeypatch.setattr(limiter, "enabled", False)
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    th = threading.Thread(target=server.run, daemon=True)
+    th.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+    yield f"http://127.0.0.1:{port}", temp_db
+    server.should_exit = True
+    th.join(timeout=5)

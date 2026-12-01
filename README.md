@@ -22,9 +22,11 @@ conda env create -f environment.yml && conda activate computer_network
 
 python -m uvicorn server.main:app --reload     # 1. server: http://127.0.0.1:8000
 # 2. Mở trình duyệt → Đăng ký → Thêm hồ sơ trẻ → Xem chi tiết → "Tạo mã ghép đôi"
-python -m agent.enroll --code <MÃ>             # 3. ghép đôi (đọc điều kiện, gõ y)
-python -m agent.main --dev                     # 4. agent + biểu tượng khay 🛡️
+python -m agent.enroll_gui                     # 3. ghép đôi: nhập mã, tích đồng ý (hoặc scripts\enroll_gui.bat)
+python -m agent.main --dev                     # 4. agent + biểu tượng khay 🛡️ (hoặc nút "Chạy thử agent" ở bước 3)
 ```
+
+Bước 3 cũng làm được bằng dòng lệnh: `python -m agent.enroll --code <MÃ>` (đọc điều kiện, gõ `y`).
 
 > **Lưu ý khi thử buổi tối:** chính sách mặc định cho trẻ 6–11 tuổi có **giờ ngủ 21:30–06:00**. Agent vừa chạy trong khung giờ này sẽ **khóa máy ngay** và đóng các ứng dụng đang mở. Trước khi chạy agent, vào **Sửa luật** để đổi hoặc bỏ giờ ngủ (và đặt hạn mức đủ lớn). Khi demo trên một máy, server OGK và terminal chứa nó được giữ lại, nhưng các ứng dụng khác (trình duyệt, VS Code nếu không chứa server/agent...) vẫn bị đóng. Hãy lưu bài trước khi thử.
 

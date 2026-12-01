@@ -64,6 +64,7 @@ Mỗi mục trong spec có ít nhất một mã test. Cột "Cách" dùng ký hi
 | A5 | Dashboard dùng được trên điện thoại | S (viewport meta + CSS responsive) | Mọi trang có viewport |
 | A6 | Kho cục bộ đặt trong ProgramData, ACL chỉ SYSTEM/Admins ghi | S + M | Mã đặt ACL; dev mode có cảnh báo |
 | A7 | Ghép đôi: mã 8 ký tự, hạn 10 phút, dùng 1 lần, kèm fingerprint, có đồng ý | E | Mã hết hạn hoặc đã dùng → từ chối |
+| A7b | Cửa sổ ghép đôi cho phụ huynh (`agent.enroll_gui`) | U + E + M | Nút Ghép đôi khóa tới khi tích đồng ý và mã đủ 8 ký tự; http tới máy khác bị từ chối (trừ ô lab); lỗi báo bằng tiếng Việt (mã sai/đã dùng, không kết nối, không ghi được dữ liệu); ghép xong cảnh báo nếu đang trong giờ ngủ |
 | A8 | Heartbeat 60 giây; lệch phiên bản → GET /policy | S + E | Hằng số 60; agent lấy chính sách mới |
 | A9 | WebSocket: khóa ngay, mở khóa, +15 phút, độ trễ < 5 giây | E | Đo độ trễ < 5 giây |
 | A10 | Ngoại tuyến: áp cache, đếm tiếp, đệm sự kiện, đồng bộ theo lô có idempotency key | E | Không đếm trùng |
@@ -159,6 +160,8 @@ Script: `tp_server.py` (36 kiểm tra, quét tự động mọi route ghi/đọc
 | BUG-7 | NT6, F1 (chạy thử thật) | Khi khóa máy, agent đóng cả thành phần Windows và driver (ShellHost, Widgets, dịch vụ âm thanh Realtek, driver touchpad Synaptics, bộ gõ Unikey). Các tiến trình tự chạy lại nên bị đóng lặp (WebView2: 62 lần); DefenderSessionHelper không đóng được nhưng bị thử lại mỗi 2 giây | NT6 (an toàn), không được làm hỏng máy | `app_controller.block_decision` tách chặn "mềm" (khóa máy, danh sách cho phép) và "cứng" (luật đích danh). Chặn mềm chỉ đóng ứng dụng có cửa sổ hiển thị, không đụng `%SystemRoot%` (trừ công cụ như notepad, cmd, powershell); tiến trình không dừng được chỉ thử 1 lần | `tests/agent/test_lock_soft_kill.py`, `t_softkill.py` (tiến trình mồi) |
 | BUG-8 | F4 (demo 1 máy) | Khóa máy đóng luôn server OGK chạy cùng máy → phụ huynh không mở khóa được | — (demo) | Khi agent trỏ tới server 127.0.0.1, bảo vệ tiến trình `server.main` và các tiến trình cha (terminal, VS Code) | `t_softkill.py` |
 | BUG-9 | F1 (màn hình khóa) | Alt+Tab ra khỏi màn hình khóa được | — | Màn hình khóa tự giành lại focus mỗi 0,7 giây (AttachThreadInput + SetForegroundWindow, không chặn hay đọc phím). Không giành từ công cụ trợ năng, màn hình khóa Windows, UAC, hộp thoại của OGK, trình duyệt khẩn cấp | `t_focus.py` |
+| BUG-10 | F4-1 (chạy thử thật) | Ghép đôi lại cùng một laptop tạo thêm thiết bị #2; thiết bị #1 vẫn hiện trên dashboard, luật và lịch sử bị chia đôi | F4 (mô hình n trẻ : m thiết bị phải phản ánh đúng máy thật) | `POST /api/devices/enroll`: cùng dấu vân tay + cùng hồ sơ trẻ + cùng phụ huynh → dùng lại thiết bị, thu hồi token cũ, audit `device_reenroll`; bản ghi cũ của cùng máy ở hồ sơ khác bị thu hồi | `tests/server/test_reenroll_same_machine.py`, `t_reenroll.py` (10/10) |
+| BUG-11 | F1 nhiệm vụ, NT3 (chạy thử thật) | Nhiệm vụ không thấy trên khay: bảng thông tin cố định 640×600, không cuộn; nhiệm vụ nằm cuối tab "Bây giờ" nên bị khuất trên màn hình phóng to 125%, thanh nút "Xin thêm giờ" / "Con nghĩ bị chặn nhầm" cũng bị che | NT3 (nút gửi yêu cầu phải dùng được) | Tab **Nhiệm vụ** riêng (menu mở thẳng, tiêu đề đếm việc đang giao), mọi tab cuộn được, thanh nút xếp ở đáy trước khung tab; chỉ vẽ lại khi dữ liệu đổi (giữ vị trí cuộn) | `tests/agent/test_tray_tasks_tab.py` |
 
 ### Số đo nghiệm thu (E2E thật)
 
@@ -182,3 +185,20 @@ Script: `tp_server.py` (36 kiểm tra, quét tự động mọi route ghi/đọc
 - `/child/{id}` trả khung HTML (không có dữ liệu) cho người không có quyền; dữ liệu chỉ tải qua API, mà API trả 403.
 - Hạn chế còn lại: bộ đếm **ngân sách theo nhóm** (theo ứng dụng ở cửa sổ trước) vẫn tạm tính 5 phút rảnh đầu tiên (spec không đặt ngưỡng sai số cho bộ đếm này); trang chặn chỉ hiện với http.
 - Cần kiểm thủ công khi cài thật: ACL `C:\ProgramData\OGK` (đặt bằng `icacls` trong `install_service.bat`), tài khoản trẻ không thuộc Administrators, `nslookup` + trình duyệt cho SafeSearch.
+
+### Bổ sung: cửa sổ ghép đôi cho phụ huynh (A7b)
+
+`agent/enroll_gui.py` thay cho dòng lệnh khi ghép đôi; CLI `agent.enroll` vẫn giữ và dùng chung lõi `enroll_device()`.
+
+| Kiểm tra | Cách | Kết quả |
+|---|---|---|
+| Nút Ghép đôi khóa tới khi tích đồng ý và mã đủ 8 ký tự; mã tự viết hoa, nhận cả `abcd-efgh` | U + E | PASS |
+| `http://` tới máy khác bị từ chối; ô "cho phép http (lab)" chỉ hiện trong trường hợp này | U + E | PASS |
+| Mã sai, mã đã dùng → báo lỗi tiếng Việt của server, không ghép | E | PASS |
+| Ghép thành công: dữ liệu vào thư mục `OGK_AGENT_DATA_DIR`, refresh token chỉ nằm trong `credentials.bin`, policy vào bộ đệm | E | PASS (0,33 giây) |
+| Máy đã ghép → hỏi "Ghép lại?"; chọn Không thì dừng | E | PASS |
+| Đang trong giờ ngủ → cảnh báo; nút "Chạy thử agent" hỏi trước khi chạy | E | PASS |
+| Server tắt → "Kiểm tra kết nối" báo lỗi nhanh | E | PASS (2,1 giây; trước đây `ping` thử lại 3 lần ≈ 14 giây) |
+| Thư mục dữ liệu không ghi được (đã cài service, không phải Administrator) → báo chạy với quyền Administrator | U | PASS |
+
+Test: `tests/server/test_enroll_core.py`; E2E `t_gui_enroll.py` (16/16, uvicorn + DB tạm, điều khiển cửa sổ bằng mã).

@@ -89,7 +89,7 @@ Một số quy ước:
 
 | Method | Path | Mô tả |
 |---|---|---|
-| POST | `/api/devices/enroll` | `{device_code, hostname, os_version, fingerprint}` → `{device_id, access_token, refresh_token, expires_in: 900, policy_signing_key, child_name, policy}` |
+| POST | `/api/devices/enroll` | `{device_code, hostname, os_version, fingerprint}` → `{device_id, reenrolled, access_token, refresh_token, expires_in: 900, policy_signing_key, child_name, policy}`. Cùng dấu vân tay + cùng hồ sơ trẻ của cùng phụ huynh → `reenrolled: true`, dùng lại `device_id` cũ, token cũ bị thu hồi |
 | POST | `/api/devices/token/refresh` | `{device_id, refresh_token}` → cặp token mới (xoay vòng; token ngay trước vẫn dùng được 24 giờ phòng khi phản hồi bị mất). `401` kèm `detail.code`: `device_revoked` = máy đã bị gỡ (agent tự dừng), `invalid_refresh_token` = token sai/cũ (agent giữ nguyên luật, chờ ghép đôi lại) |
 | POST | `/api/devices/heartbeat` | `{usage_minutes_today, usage_date, is_locked, pending_events_count, policy_version, policy_signature}` + `ack_command_ids[]` → `{ack, server_time, tz_offset_minutes, policy_version, policy_updated, new_policy?, commands[], force_lock, tasks[]}`. Lệnh được trả lại cho đến khi có trong `ack_command_ids` |
 | GET | `/api/devices/me/policy` | Luật đã ký (HMAC-SHA256 bằng khóa riêng của máy) |

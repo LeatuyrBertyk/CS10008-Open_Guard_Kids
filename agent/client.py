@@ -291,11 +291,17 @@ class ServerClient:
         return resp.json()
 
     def ping(self) -> bool:
+        """Kiểm tra nhanh /api/health: KHÔNG thử lại (cửa sổ ghép đôi không phải chờ ~15 giây)."""
+        probe = requests.Session()
+        if self.cert_pin and self.base_url.startswith("https://"):
+            probe.mount("https://", PinnedAdapter(self.cert_pin, max_retries=0))
         try:
-            resp = self.session.get(self._url("/api/health"), timeout=3, verify=self.verify)
+            resp = probe.get(self._url("/api/health"), timeout=3, verify=self.verify)
             return resp.status_code == 200
         except Exception:
             return False
+        finally:
+            probe.close()
 
     def get_usage_stats(self, days: int = 7) -> dict:
         """NT5: báo cáo cho trẻ xem (cùng dữ liệu phụ huynh thấy)."""

@@ -245,40 +245,88 @@ def enroll_device(
 
     # Tiêu mã trước (chống dùng 1 mã cho 2 máy song song)
     enroll_code.used_at = now
-    device = Device(
-        child_id=child.id,
-        hostname=hostname,
-        os_version=os_version,
-        fingerprint=fingerprint,
-        is_active=True,
-        token_version=1,
-    )
-    db.add(device)
-    db.commit()
-    db.refresh(device)
+
+    # Ghép lại CÙNG một máy (cùng dấu vân tay) cho CÙNG hồ sơ trẻ → dùng lại
+    # bản ghi cũ: giữ luật, lịch sử, nhiệm vụ; không sinh "máy ma" trên dashboard.
+    # Các bản ghi khác của máy này (trong phạm vi phụ huynh này) là cũ → thu hồi.
+    device, stale = _same_machine_devices(db, fingerprint, child.id, enroll_code.parent_id)
+    for d in stale:
+        revoke_device_tokens(db, d)
+    reused = device is not None
+    if reused:
+        # Thu hồi token cũ (kể cả refresh "ân hạn") trước khi cấp cặp mới
+        device.token_version = int(device.token_version or 1) + 1
+        device.refresh_token_hash = None
+        device.prev_refresh_token_hash = None
+        device.revoked_at = None
+        device.is_active = True
+        device.hostname = hostname
+        device.os_version = os_version
+        db.commit()
+    else:
+        device = Device(
+            child_id=child.id,
+            hostname=hostname,
+            os_version=os_version,
+            fingerprint=fingerprint,
+            is_active=True,
+            token_version=1,
+        )
+        db.add(device)
+        db.commit()
+        db.refresh(device)
 
     access, refresh = issue_device_tokens(db, device)
-    policy = policy_service.create_default_policy(db, device.id)
+    if reused and policy_service.get_policy_by_device(db, device.id):
+        policy_dict = _effective_policy_dict(db, device)
+    else:
+        policy_dict = policy_service.policy_to_dict(policy_service.create_default_policy(db, device.id))
 
     log_action(
         db,
         username="system",
-        action="device_enroll",
+        action="device_reenroll" if reused else "device_enroll",
         target=f"device:{device.id}",
-        details={"hostname": hostname, "child_id": child.id, "enroll_code_created_by": enroll_code.parent_id},
+        details={
+            "hostname": hostname,
+            "child_id": child.id,
+            "enroll_code_created_by": enroll_code.parent_id,
+            "revoked_stale_devices": [d.id for d in stale],
+        },
         ip_address=get_client_ip(request),
     )
     return {
         "device_id": device.id,
+        "reenrolled": reused,
         "access_token": access,
         "refresh_token": refresh,
         "expires_in": DEVICE_ACCESS_TOKEN_MINUTES * 60,
         "policy_signing_key": device_key(device.id),
         "child_name": child.name,
-        "policy": policy_service.policy_to_dict(policy),
+        "policy": policy_dict,
         "server_time": datetime.utcnow().isoformat(),
         "tz_offset_minutes": _tz_offset_minutes(),
     }
+
+
+def _same_machine_devices(db: Session, fingerprint: Optional[str], child_id: int, parent_id: int):
+    """(bản ghi dùng lại, các bản ghi cũ cần thu hồi) của máy có dấu vân tay này.
+
+    Chỉ xét thiết bị thuộc các hồ sơ trẻ của CÙNG phụ huynh tạo mã — không bao
+    giờ đụng tới dữ liệu của gia đình khác. Không có dấu vân tay → máy mới.
+    """
+    if not fingerprint:
+        return None, []
+    rows = (
+        db.query(Device)
+        .join(Child, Child.id == Device.child_id)
+        .filter(Device.fingerprint == fingerprint, Child.parent_id == parent_id)
+        .order_by(Device.created_at.desc(), Device.id.desc())
+        .all()
+    )
+    keep = next((d for d in rows if d.child_id == child_id), None)
+    stale = [d for d in rows if d is not keep and (d.is_active or d.revoked_at is None)]
+    return keep, stale
 
 
 @router.post("/token/refresh")

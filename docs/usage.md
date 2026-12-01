@@ -25,8 +25,8 @@ Mở `https://<server>:8000` để đăng nhập, hoặc **Đăng ký** nếu ch
 | Biểu đồ | Phút mỗi ngày (chọn 7, 14 hoặc 30 ngày), phút mỗi tuần, top 10 ứng dụng, top 10 tên miền. Rê chuột để xem số; bấm **"Xem dạng bảng"** để xem dạng bảng |
 | Bị chặn nhiều nhất | Ứng dụng và tên miền bị chặn, kèm số lần |
 | Thiết bị | **Khóa máy (báo trước 60s)** / **Khóa tức thì** / **Mở khóa** / **+15 phút** (lệnh tới máy trong vòng 5 giây qua WebSocket; nếu máy offline thì lệnh áp dụng khi máy kết nối lại) · **Sửa luật** · **Gỡ** (thu hồi token, agent tự dừng) |
-| Nhiệm vụ thưởng giờ | Giao việc cho con kèm số phút thưởng (vd "Làm xong bài tập Toán" — 20 phút). Con bấm **"Con làm xong rồi"** trên biểu tượng khay; bạn duyệt ở **Yêu cầu của con** thì con được cộng số phút đó cho hôm nay. Có thể hủy nhiệm vụ chưa xong |
-| Ghép máy mới | Tạo mã 8 ký tự (dùng 1 lần, hạn 10 phút), rồi chạy `python -m agent.enroll --code MÃ` trên máy của trẻ |
+| Nhiệm vụ thưởng giờ | Giao việc cho con kèm số phút thưởng (vd "Làm xong bài tập Toán" — 20 phút). Con bấm **"Con làm xong rồi"** ở tab **Nhiệm vụ** của biểu tượng khay (giao trước hay sau khi ghép máy đều hiện); bạn duyệt ở **Yêu cầu của con** thì con được cộng số phút đó cho hôm nay. Có thể hủy nhiệm vụ chưa xong |
+| Ghép máy mới | Tạo mã 8 ký tự (dùng 1 lần, hạn 10 phút). Trên máy của trẻ, mở cửa sổ ghép đôi (`scripts\enroll_gui.bat` hoặc `python -m agent.enroll_gui`), nhập mã, tích đồng ý, bấm **Ghép đôi**. Dòng lệnh: `python -m agent.enroll --code MÃ`. Ghép lại **cùng máy** cho cùng hồ sơ trẻ thì dùng lại máy cũ (giữ luật, lịch sử, nhiệm vụ), không tạo thêm máy trên dashboard |
 | Tài khoản xem của con | Tạo tài khoản **chỉ đọc** để con đăng nhập web và xem cùng báo cáo với bạn |
 | Xóa toàn bộ dữ liệu của con tôi | Gõ đúng tên trẻ để xác nhận. Dữ liệu bị xóa trên server **và** bộ đệm trên máy con. Không hoàn tác được |
 
@@ -85,11 +85,12 @@ Nhật ký ghi lại mọi việc: đăng nhập, sửa luật (giá trị **cũ
 
 Biểu tượng 🛡️ ở góc phải màn hình nghĩa là phần mềm của bố mẹ đang chạy. Biểu tượng **luôn** hiện ở đó; nếu không hiện được thì phần mềm tự tắt.
 
-Bấm vào 🛡️ để mở bảng thông tin:
+Bấm vào 🛡️ để mở bảng thông tin. Nội dung dài thì cuộn được; hai nút **"Xin thêm giờ"** và **"Con nghĩ bị chặn nhầm"** luôn ở đáy cửa sổ:
 
 | Tab | Em thấy gì |
 |---|---|
-| Bây giờ | Thời gian còn lại hôm nay, máy có đang khóa không và vì sao, luật đang áp dụng, ai đặt luật |
+| Bây giờ | Thời gian còn lại hôm nay, máy có đang khóa không và vì sao, luật đang áp dụng, ai đặt luật. Có nhiệm vụ mới thì có dòng nhắc ở đầu |
+| Nhiệm vụ | Việc bố mẹ giao (đang giao / chờ duyệt / đã xong) và nút **"Con làm xong rồi"**. Tiêu đề tab ghi số việc đang giao, vd "Nhiệm vụ (2)" |
 | Hôm nay em đã dùng gì | Ứng dụng và trang web em dùng hôm nay, những lần bị chặn |
 | 7 ngày qua | Biểu đồ giống hệt bố mẹ thấy |
 | Bố mẹ đã thay đổi gì | Mọi thay đổi luật, kèm giá trị cũ → mới |

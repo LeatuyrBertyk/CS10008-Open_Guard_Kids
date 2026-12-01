@@ -110,8 +110,8 @@ function shortDate(d) { const p = d.split("-"); return `${p[2]}/${p[1]}`; }
 function renderDevices(devs) {
     const box = document.getElementById("devices");
     if (!devs.length) {
-        box.innerHTML = `<p class="muted">Chưa ghép máy nào. Bấm "Tạo mã ghép đôi", rồi trên máy của con chạy
-            <code>python -m agent.enroll --code MÃ</code>.</p>`;
+        box.innerHTML = `<p class="muted">Chưa ghép máy nào. Bấm "Tạo mã ghép đôi", rồi trên máy của con mở cửa sổ ghép đôi
+            (<code>scripts\\enroll_gui.bat</code> hoặc <code>python -m agent.enroll_gui</code>) và nhập mã.</p>`;
         return;
     }
     box.innerHTML = `<table class="data-table"><thead><tr><th>Máy</th><th>Trạng thái</th><th>Hôm nay</th>
@@ -265,7 +265,10 @@ document.getElementById("btn-enroll").addEventListener("click", async () => {
         document.getElementById("enroll-box").innerHTML = `
             <div class="notice">Mã ghép đôi cho <b>${esc(r.child_name)}</b> (dùng 1 lần, hết hạn sau ${r.ttl_minutes} phút):
             <div class="code-box">${esc(r.code)}</div>
-            Trên máy của con, chạy: <code>python -m agent.enroll --code ${esc(r.code)} --server ${esc(location.origin)}</code>
+            Trên máy của con, mở cửa sổ ghép đôi (<code>scripts\\enroll_gui.bat</code> hoặc <code>python -m agent.enroll_gui</code>),
+            nhập địa chỉ <code>${esc(location.origin)}</code> và mã trên.
+            <br><span class="muted">Dòng lệnh: <code>python -m agent.enroll --code ${esc(r.code)} --server ${esc(location.origin)}</code></span>
+            <br><span class="muted">Ghép lại máy đã có cho cùng hồ sơ trẻ thì giữ nguyên luật và lịch sử, không tạo thêm máy mới.</span>
             <br><span class="muted">Sau khi ghép, máy con sẽ hiện thông báo và biểu tượng ở khay hệ thống — hãy cho con biết.</span></div>`;
     } catch (err) { OGK.toast(err.message, "err"); }
 });

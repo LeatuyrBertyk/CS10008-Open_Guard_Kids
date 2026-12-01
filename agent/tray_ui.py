@@ -49,6 +49,17 @@ ACTIVITY_SECONDS = 15
 
 BLUE, GREEN, ORANGE, RED, GREY = "#2c7be5", "#00a36c", "#f5a623", "#e74c3c", "#6b7280"
 
+# Các tab của bảng thông tin (InfoWindow); menu khay mở thẳng theo chỉ số này
+TAB_NOW, TAB_TASKS, TAB_TODAY, TAB_WEEK, TAB_HISTORY, TAB_ABOUT = range(6)
+TAB_TITLES = (
+    "Bây giờ",
+    "Nhiệm vụ",
+    "Hôm nay em đã dùng gì",
+    "7 ngày qua",
+    "Bố mẹ đã thay đổi gì",
+    "Phần mềm này làm gì?",
+)
+
 ACTION_VI = {
     "update_policy": "thay đổi luật dùng máy",
     "respond_request": "trả lời yêu cầu của con",
@@ -56,6 +67,7 @@ ACTION_VI = {
     "unlock_device": "mở khóa máy",
     "add_time": "cộng thêm giờ",
     "device_enroll": "ghép đôi máy này",
+    "device_reenroll": "ghép lại máy này",
     "remove_device": "gỡ máy này",
     "delete_all_data": "xóa toàn bộ dữ liệu",
     "create_child_viewer": "tạo tài khoản xem cho con",
@@ -219,12 +231,12 @@ class TrayUI:
 
     def _menu(self):
         return pystray.Menu(
-            Item("Mở bảng thông tin", lambda *_: self.q.put(("info", 0)), default=True),
-            Item("Hôm nay em đã dùng gì", lambda *_: self.q.put(("info", 1))),
+            Item("Mở bảng thông tin", lambda *_: self.q.put(("info", TAB_NOW)), default=True),
+            Item("Hôm nay em đã dùng gì", lambda *_: self.q.put(("info", TAB_TODAY))),
             Item("Xin thêm giờ", lambda *_: self.q.put(("extra",))),
-            Item("Nhiệm vụ bố mẹ giao", lambda *_: self.q.put(("info", 0))),
+            Item("Nhiệm vụ bố mẹ giao", lambda *_: self.q.put(("info", TAB_TASKS))),
             Item("Con nghĩ bị chặn nhầm", lambda *_: self.q.put(("false_block", None))),
-            Item("Phần mềm này làm gì?", lambda *_: self.q.put(("info", 4))),
+            Item("Phần mềm này làm gì?", lambda *_: self.q.put(("info", TAB_ABOUT))),
         )
 
     def _show_startup_notification(self):
@@ -785,7 +797,9 @@ class LockOverlay:
         row = tk.Frame(box, bg="#111827")
         row.pack(pady=6)
         self.ask_btn = app._button(row, "Xin bố mẹ thêm giờ", self._ask, BLUE)
-        app._button(row, "Hôm nay em đã dùng gì", lambda: self._lower_then(lambda: app._open_info(1)), GREY)
+        app._button(
+            row, "Hôm nay em đã dùng gì", lambda: self._lower_then(lambda: app._open_info(TAB_TODAY)), GREY
+        )
         self._paused_until = 0.0  # đang mở hộp thoại của OGK / trình duyệt khẩn cấp
         self.update(st)
         self.win.after(self.GUARD_MS, self._guard)
@@ -919,7 +933,8 @@ class InfoWindow:
         self.app = app
         self.win = tk.Toplevel(app.root)
         self.win.title("OGK — Bố mẹ đang hỗ trợ con dùng máy")
-        self.win.geometry("640x600")
+        self.win.geometry("760x620")
+        self.win.minsize(720, 440)  # đủ rộng cho 6 tiêu đề tab
         self.win.configure(bg="white")
         head = tk.Frame(self.win, bg=BLUE)
         head.pack(fill="x")
@@ -933,24 +948,45 @@ class InfoWindow:
             pady=10,
             anchor="w",
         ).pack(fill="x")
-        self.nb = ttk.Notebook(self.win)
-        self.nb.pack(fill="both", expand=True, padx=8, pady=8)
-        self.tabs = []
-        for title in (
-            "Bây giờ",
-            "Hôm nay em đã dùng gì",
-            "7 ngày qua",
-            "Bố mẹ đã thay đổi gì",
-            "Phần mềm này làm gì?",
-        ):
-            f = tk.Frame(self.nb, bg="white", padx=14, pady=10)
-            self.nb.add(f, text=title)
-            self.tabs.append(f)
-        self.nb.bind("<<NotebookTabChanged>>", lambda e: self.render())
+        # Thanh nút đặt ở ĐÁY TRƯỚC khung tab: cửa sổ nhỏ / màn hình phóng to
+        # 125–150% thì phần bị co là khung tab (cuộn được), không phải các nút.
         btns = tk.Frame(self.win, bg="white", padx=12, pady=8)
-        btns.pack(fill="x")
+        btns.pack(side="bottom", fill="x")
+        tk.Frame(self.win, bg="#e5e7eb", height=1).pack(side="bottom", fill="x")
         app._button(btns, "Xin thêm giờ", app._ask_extra_time, BLUE)
         app._button(btns, "Con nghĩ bị chặn nhầm", lambda: app._ask_false_block(None), ORANGE)
+
+        self.nb = ttk.Notebook(self.win)
+        self.nb.pack(fill="both", expand=True, padx=8, pady=8)
+        self.tabs, self._canvases = [], []
+        for title in TAB_TITLES:
+            outer, inner, canvas = self._scroll_tab()
+            self.nb.add(outer, text=title)
+            self.tabs.append(inner)
+            self._canvases.append(canvas)
+        self._sig = None
+        self.nb.bind("<<NotebookTabChanged>>", lambda e: self.render())
+
+    def _scroll_tab(self):
+        """Khung tab cuộn được (thanh cuộn + con lăn chuột): nội dung dài không bị khuất."""
+        outer = tk.Frame(self.nb, bg="white")
+        canvas = tk.Canvas(outer, bg="white", highlightthickness=0)
+        sb = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        inner = tk.Frame(canvas, bg="white", padx=14, pady=10)
+        item = canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(item, width=e.width))
+        canvas.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+
+        def wheel(e):
+            canvas.yview_scroll(-1 * int(e.delta / 120), "units")
+
+        # Chỉ bắt con lăn khi chuột ở trên khung này (không ảnh hưởng hộp thoại khác)
+        canvas.bind("<Enter>", lambda e: canvas.bind_all("<MouseWheel>", wheel))
+        canvas.bind("<Leave>", lambda e: canvas.unbind_all("<MouseWheel>"))
+        return outer, inner, canvas
 
     def alive(self) -> bool:
         try:
@@ -958,30 +994,60 @@ class InfoWindow:
         except Exception:
             return False
 
-    def show(self, tab: int = 0):
+    def show(self, tab: int = TAB_NOW):
         self.win.deiconify()
         self.win.lift()
         self.nb.select(tab)
         self.render()
 
     def refresh_now(self, st: dict):
-        if self.alive() and self.nb.index("current") == 0:
-            self.render()
+        """Gọi mỗi 2 giây: chỉ vẽ lại khi dữ liệu đổi, giữ nguyên vị trí cuộn."""
+        if not self.alive():
+            return
+        self._update_task_tab_title(st)
+        if self.nb.index("current") not in (TAB_NOW, TAB_TASKS):
+            return
+        sig = self._signature(st)
+        if sig != self._sig:
+            self.render(keep_scroll=True)
+
+    @staticmethod
+    def _signature(st: dict) -> str:
+        import json
+
+        try:
+            return json.dumps(st or {}, sort_keys=True, default=str)
+        except Exception:
+            return repr(st)
+
+    @staticmethod
+    def open_tasks(st: dict) -> list:
+        return [t for t in (st or {}).get("tasks") or [] if t.get("status") == "open"]
+
+    def _update_task_tab_title(self, st: dict):
+        n = len(self.open_tasks(st))
+        self.nb.tab(TAB_TASKS, text=f"Nhiệm vụ ({n})" if n else TAB_TITLES[TAB_TASKS])
 
     def _clear(self, f):
         for w in f.winfo_children():
             w.destroy()
 
-    def render(self):
+    def render(self, keep_scroll: bool = False):
         if not self.alive():
             return
         i = self.nb.index("current")
-        f = self.tabs[i]
+        f, canvas = self.tabs[i], self._canvases[i]
+        top = canvas.yview()[0] if keep_scroll else 0.0
+        self._sig = self._signature(self.app.state)
+        self._update_task_tab_title(self.app.state)
         self._clear(f)
-        [self._now, self._today, self._week, self._history, self._about][i](f)
+        [self._now, self._tasks, self._today, self._week, self._history, self._about][i](f)
+        f.update_idletasks()
+        canvas.configure(scrollregion=canvas.bbox("all"))
+        canvas.yview_moveto(top)
 
     def _l(self, f, text, **kw):
-        return TrayUI._label(f, text, wrap=580, **kw)
+        return TrayUI._label(f, text, wrap=640, **kw)
 
     def _now(self, f):
         st = self.app.state or {}
@@ -1010,6 +1076,23 @@ class InfoWindow:
             fg=GREY,
             size=10,
         )
+        # Nhiệm vụ đang giao: nhắc ngay đầu tab (chi tiết ở tab "Nhiệm vụ")
+        open_tasks = self.open_tasks(st)
+        if open_tasks:
+            box = tk.Frame(f, bg="#e8f7f0", padx=10, pady=6)
+            box.pack(fill="x", pady=(4, 6))
+            b = self.app._button(box, "Xem nhiệm vụ", lambda: self.nb.select(TAB_TASKS), GREEN)
+            b.pack_configure(side="right", padx=0)  # xếp nút trước để chữ dài không đẩy nút ra ngoài
+            tk.Label(
+                box,
+                text=f"Bố mẹ giao {len(open_tasks)} nhiệm vụ — làm xong được thưởng thêm giờ.",
+                bg="#e8f7f0",
+                fg="#065f46",
+                font=("Segoe UI", 10, "bold"),
+                anchor="w",
+                justify="left",
+                wraplength=420,
+            ).pack(side="left", fill="x", expand=True)
         mub = st.get("minutes_until_schedule_block")
         if mub and mub < 24 * 60:
             self._l(f, f"Theo lịch, còn {_fmt_minutes(mub)} nữa là đến giờ nghỉ.", fg=GREY, size=10)
@@ -1052,25 +1135,6 @@ class InfoWindow:
                     size=10,
                     fg=RED if left == 0 else "#1f2937",
                 )
-        tasks = st.get("tasks") or []
-        if tasks:
-            self._l(f, "Nhiệm vụ bố mẹ giao:", bold=True)
-            label = {"open": "", "submitted": " — đã báo, chờ bố mẹ", "done": " — xong, đã được thưởng"}
-            for t in tasks:
-                row = tk.Frame(f, bg="white")
-                row.pack(fill="x", pady=1)
-                tk.Label(
-                    row,
-                    text=f"• {t.get('title')} (+{t.get('reward_minutes')} phút)"
-                    f"{label.get(t.get('status'), '')}",
-                    bg="white",
-                    font=("Segoe UI", 10),
-                    anchor="w",
-                    wraplength=420,
-                    justify="left",
-                ).pack(side="left")
-                if t.get("status") == "open":
-                    self.app._button(row, "Con làm xong rồi", lambda t=t: self.app._ask_task_done(t), GREEN)
         if p.get("updated_by"):
             self._l(
                 f,
@@ -1079,6 +1143,49 @@ class InfoWindow:
                 size=9,
                 fg=GREY,
             )
+
+    def _tasks(self, f):
+        """Tab 'Nhiệm vụ' (F1): việc bố mẹ giao, con báo xong để được thưởng giờ."""
+        st = self.app.state or {}
+        tasks = st.get("tasks") or []
+        self._l(f, "Nhiệm vụ bố mẹ giao", size=16, bold=True, fg=GREEN)
+        self._l(
+            f,
+            "Làm xong thì bấm “Con làm xong rồi”. Bố mẹ đồng ý thì con được cộng thêm giờ cho hôm nay.",
+            fg=GREY,
+            size=10,
+        )
+        if not tasks:
+            self._l(f, "Hiện chưa có nhiệm vụ nào.", size=11)
+            return
+        groups = (
+            ("open", "Đang giao", "#1f2937"),
+            ("submitted", "Đã báo xong — chờ bố mẹ duyệt", ORANGE),
+            ("done", "Đã xong, đã được thưởng", GREY),
+        )
+        for status, heading, color in groups:
+            rows = [t for t in tasks if t.get("status") == status]
+            if not rows:
+                continue
+            self._l(f, f"{heading} ({len(rows)})", bold=True, fg=color)
+            for t in rows:
+                row = tk.Frame(f, bg="white")
+                row.pack(fill="x", pady=2)
+                if status == "open":
+                    b = self.app._button(
+                        row, "Con làm xong rồi", lambda t=t: self.app._ask_task_done(t), GREEN
+                    )
+                    b.pack_configure(side="right", padx=(8, 0))
+                tk.Label(
+                    row,
+                    text=f"• {t.get('title')}  (+{t.get('reward_minutes')} phút)",
+                    bg="white",
+                    fg=color if status != "open" else "#1f2937",
+                    font=("Segoe UI", 11 if status == "open" else 10),
+                    anchor="w",
+                    justify="left",
+                    wraplength=480,
+                ).pack(side="left", fill="x", expand=True)
 
     def _bars(self, f, rows, value_key, unit_fmt, color=BLUE, max_rows=8):
         rows = [r for r in rows if r.get(value_key)][:max_rows]

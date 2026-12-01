@@ -14,7 +14,7 @@
 │          ▲                               │          │  (cookie HttpOnly + CSRF)      │
 │          │ HTTP cục bộ + token           │          │  Trẻ: tài khoản child-view     │
 │ Tray UI (tài khoản của trẻ, pystray+tk)  │          │  (chỉ đọc)                     │
-│  biểu tượng 🛡️ · popup lý do chặn · 5 tab│          └────────────────────────────────┘
+│  biểu tượng 🛡️ · popup lý do chặn · 6 tab│          └────────────────────────────────┘
 │  · xin thêm giờ · báo chặn nhầm · màn khóa│
 └──────────────────────────────────────────┘
 ```
@@ -28,8 +28,9 @@ Chế độ service tách thành hai tiến trình:
 
 1. **Ghép đôi.**
    - Phụ huynh tạo mã 8 ký tự, dùng một lần, hạn 10 phút.
-   - Trên máy trẻ, `agent.enroll` hiển thị điều kiện để xác nhận, rồi gửi `POST /api/devices/enroll`.
+   - Trên máy trẻ, phụ huynh mở cửa sổ ghép đôi `agent.enroll_gui` (hoặc lệnh `agent.enroll`). Cả hai dùng chung lõi `enroll.enroll_device()`: hiển thị điều kiện để xác nhận, rồi gửi `POST /api/devices/enroll`.
    - Agent nhận access token (15 phút), refresh token (xoay vòng) và khóa ký policy riêng của máy. Cả ba được lưu DPAPI trong `credentials.bin`.
+   - **Ghép lại cùng máy.** Server so dấu vân tay (SHA-256 của MachineGuid + tên máy) trong phạm vi các hồ sơ trẻ của phụ huynh tạo mã. Cùng hồ sơ trẻ → dùng lại bản ghi thiết bị (giữ luật, lịch sử, nhiệm vụ), tăng `token_version` và xóa refresh cũ nên token cũ mất hiệu lực, audit `device_reenroll`. Bản ghi khác của cùng máy (vd đã chuyển sang hồ sơ trẻ khác) bị thu hồi. Không bao giờ đụng thiết bị của gia đình khác.
 2. **Áp dụng luật.**
    - Policy được ký HMAC-SHA256 bằng khóa riêng của máy.
    - Agent kiểm tra chữ ký và `device_id` trước khi áp dụng; luật sai chữ ký bị từ chối và agent gửi cảnh báo `policy_tampered`.
@@ -61,7 +62,7 @@ Chế độ service tách thành hai tiến trình:
 | `heartbeat.py`, `ws_client.py`, `client.py` | Liên lạc với server; chốt chứng chỉ SHA-256; làm mới token |
 | `events.py`, `local_cache.py` | Hàng đợi sự kiện, cảnh báo, thống kê "hôm nay" |
 | `activity.py`, `lock_state.py`, `notifications.py` | Đo hoạt động người dùng, mô hình lý do khóa, lịch sử thông báo chặn |
-| `local_server.py`, `tray_ui.py` | API cục bộ có token; biểu tượng khay, popup, màn khóa, 5 tab |
+| `local_server.py`, `tray_ui.py` | API cục bộ có token; biểu tượng khay, popup, màn khóa, 6 tab (có tab Nhiệm vụ; nội dung cuộn được) |
 
 ### Server (`server/`)
 
@@ -90,6 +91,6 @@ Chế độ service tách thành hai tiến trình:
 | NT2 Tối thiểu | Lược đồ sự kiện đóng 5 trường; chỉ eTLD+1; không URL, tiêu đề, phím gõ, ảnh màn hình |
 | NT3 Có tiếng nói | Nút "Xin thêm giờ" (15/30/60) và "Con nghĩ bị chặn nhầm" → `/api/requests` → phụ huynh phản hồi, con nhận realtime |
 | NT4 Giải thích được | Popup chặn ghi rõ cái gì, vì sao, ai đặt luật, lúc nào (`notifications.py`, `app_controller.block_reason`, `dns_proxy.decide`) |
-| NT5 Hai chiều | Trẻ xem cùng báo cáo và nhật ký (cũ → mới): ở 5 tab khay, hoặc trang `/me` + `/audit` với tài khoản child-view |
+| NT5 Hai chiều | Trẻ xem cùng báo cáo và nhật ký (cũ → mới): ở 6 tab khay, hoặc trang `/me` + `/audit` với tài khoản child-view |
 | NT6 An toàn | 111, 113, 114, 115 trên màn khóa; allowlist chính phủ/giáo dục; fail-closed vẫn cho gọi khẩn cấp |
 | F5 Chống lạm dụng | Không chế độ ẩn; service công khai, gỡ được; luồng đồng ý khi đăng ký và ghép đôi ([LEGAL_USE.md](LEGAL_USE.md)) |
