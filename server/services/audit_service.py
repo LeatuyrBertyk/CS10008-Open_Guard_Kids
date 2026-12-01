@@ -2,7 +2,7 @@
 
 from typing import Optional
 
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from server.db.models import AuditLog, Child, Device, Policy, User
@@ -37,17 +37,26 @@ def get_recent_logs(db: Session, limit: int = 100) -> list[AuditLog]:
     return db.query(AuditLog).order_by(AuditLog.timestamp.desc()).limit(limit).all()
 
 
-def _targets_for_children(db: Session, child_ids: list) -> list:
-    """Các target audit liên quan tới danh sách trẻ: child:N, device:N, policy:N."""
+def _scope_for_children(db: Session, child_ids: list):
+    """Điều kiện lọc audit của các trẻ: target child:N / device:N / policy:N.
+
+    Mỗi target chỉ tính từ lúc đối tượng được TẠO: DB cũ (trước AUTOINCREMENT)
+    có thể đã cấp lại id của hồ sơ/máy bị xóa, khi đó các dòng cũ cùng target
+    (vd "xóa toàn bộ dữ liệu" child:2 của hồ sơ trước) không được lộ sang hồ sơ
+    mới — kể cả khi hồ sơ cũ thuộc phụ huynh khác. None = không có gì để xem.
+    """
     if not child_ids:
-        return []
-    device_ids = [d.id for d in db.query(Device.id).filter(Device.child_id.in_(child_ids)).all()]
-    policy_ids = [p.id for p in db.query(Policy.id).filter(Policy.device_id.in_(device_ids or [-1])).all()]
-    return (
-        [f"child:{c}" for c in child_ids]
-        + [f"device:{d}" for d in device_ids]
-        + [f"policy:{p}" for p in policy_ids]
-    )
+        return None
+    conds = []
+    for c in db.query(Child.id, Child.created_at).filter(Child.id.in_(child_ids)).all():
+        conds.append(and_(AuditLog.target == f"child:{c.id}", AuditLog.timestamp >= c.created_at))
+    devices = db.query(Device.id, Device.created_at).filter(Device.child_id.in_(child_ids)).all()
+    for d in devices:
+        targets = [f"device:{d.id}"] + [
+            f"policy:{p.id}" for p in db.query(Policy.id).filter(Policy.device_id == d.id).all()
+        ]
+        conds.append(and_(AuditLog.target.in_(targets), AuditLog.timestamp >= d.created_at))
+    return or_(*conds) if conds else None
 
 
 def _paginate(query, page: int, page_size: int):
@@ -72,10 +81,10 @@ def get_logs_for_child(
     Gồm mọi dòng có target child:N / device:N / policy:N của trẻ: đổi
     luật (kèm giá trị cũ-mới), khóa/mở khóa, cộng giờ, cảnh báo agent...
     """
-    targets = _targets_for_children(db, [child_id])
-    if not targets:
+    scope = _scope_for_children(db, [child_id])
+    if scope is None:
         return [], 0
-    return _paginate(db.query(AuditLog).filter(AuditLog.target.in_(targets)), page, page_size)
+    return _paginate(db.query(AuditLog).filter(scope), page, page_size)
 
 
 def get_logs_for_parent(
@@ -99,8 +108,8 @@ def get_logs_for_parent(
         return get_logs_for_child(db, parent.child_id, page, page_size)
 
     child_ids = [c.id for c in db.query(Child.id).filter(Child.parent_id == parent.id).all()]
-    targets = _targets_for_children(db, child_ids)
+    scope = _scope_for_children(db, child_ids)
     cond = AuditLog.user_id == parent.id
-    if targets:
-        cond = or_(cond, AuditLog.target.in_(targets))
+    if scope is not None:
+        cond = or_(cond, scope)
     return _paginate(db.query(AuditLog).filter(cond), page, page_size)

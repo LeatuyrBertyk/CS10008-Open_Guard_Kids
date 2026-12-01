@@ -13,6 +13,8 @@ gọi được:
     dùng — không cài cắm được mã vào khay thật), đúng tệp <ROOT>/agent/main.py
     với tham số --tray. Thư mục ROOT có ACL chỉ Administrators ghi
     (scripts/install_service.bat) nên trẻ không sửa được mã.
+  - Bản cài (OGK-Setup.exe): khay phải là ĐÚNG tệp OGK.exe cạnh service
+    (thư mục Program Files/OGK — chỉ Administrators ghi được) với tham số --tray.
 """
 
 import logging
@@ -22,10 +24,13 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from agent.paths import agent_exe, app_dir, is_frozen
+
 logger = logging.getLogger("ogk.agent.tray_identity")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 TRAY_SCRIPT = PROJECT_ROOT / "agent" / "main.py"
+OTHER_MODES = ("--service", "--dev", "--setup-data", "--cleanup", "--selftest")
 
 
 def _norm(p) -> str:
@@ -37,7 +42,9 @@ def interpreter_dir() -> str:
 
 
 def tray_command() -> List[str]:
-    """Dòng lệnh chuẩn để chạy khay (giống mục Run trong install_service.bat)."""
+    """Dòng lệnh chuẩn để chạy khay (giống mục Run trong install_service.bat / bộ cài)."""
+    if is_frozen():
+        return [str(agent_exe()), "--tray"]
     d = Path(sys.executable).parent
     pyw = d / "pythonw.exe"
     exe = str(pyw if pyw.exists() else sys.executable)
@@ -78,6 +85,8 @@ def is_genuine_tray(pid: Optional[int]) -> Tuple[bool, str]:
         cmd = p.cmdline()
     except Exception as e:
         return False, f"không đọc được tiến trình {pid}: {e}"
+    if is_frozen():
+        return _check_frozen_tray(exe, cmd)
     if _norm(Path(exe).parent) != interpreter_dir() or Path(exe).name.lower() not in (
         "python.exe",
         "pythonw.exe",
@@ -90,6 +99,16 @@ def is_genuine_tray(pid: Optional[int]) -> Tuple[bool, str]:
     if len(scripts) != 1 or _norm(scripts[0]) != _norm(TRAY_SCRIPT):
         return False, f"tệp chạy không phải {TRAY_SCRIPT}"
     if "--tray" not in args or "-c" in args or "-m" in args:
+        return False, "tham số dòng lệnh không đúng"
+    return True, "ok"
+
+
+def _check_frozen_tray(exe: str, cmd: List[str]) -> Tuple[bool, str]:
+    """Bản cài: chỉ chấp nhận OGK.exe cạnh service (thư mục chỉ admin ghi) + --tray."""
+    if _norm(exe) != _norm(agent_exe()):
+        return False, f"chương trình lạ: {exe}"
+    args = [a.lower() for a in cmd[1:]]
+    if "--tray" not in args or any(m in args for m in OTHER_MODES):
         return False, "tham số dòng lệnh không đúng"
     return True, "ok"
 
@@ -130,7 +149,7 @@ def launch_tray() -> bool:
                     False,
                     win32con.CREATE_UNICODE_ENVIRONMENT | win32con.CREATE_NEW_PROCESS_GROUP,
                     env,
-                    str(PROJECT_ROOT),
+                    str(app_dir()),
                     si,
                 )
                 logger.info("Đã chạy lại biểu tượng khay trong phiên người dùng")
@@ -141,7 +160,7 @@ def launch_tray() -> bool:
             logger.error(f"Không chạy lại được khay trong phiên người dùng: {e}")
             return False
     try:
-        subprocess.Popen(cmd, cwd=str(PROJECT_ROOT))
+        subprocess.Popen(cmd, cwd=str(app_dir()))
         logger.info("Đã chạy lại biểu tượng khay")
         return True
     except Exception as e:

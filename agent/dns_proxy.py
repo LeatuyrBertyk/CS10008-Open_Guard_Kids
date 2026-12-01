@@ -144,6 +144,20 @@ class FilteringResolver(BaseResolver if BaseResolver else object):
         self._rule_owner: Optional[str] = None
         self._rule_updated_at: Optional[str] = None
         self.block_ip = "0.0.0.0"  # 127.0.0.2 khi trang chặn đang chạy
+        # Tên miền server OGK: KHÔNG BAO GIỜ chặn (kể cả lúc khóa máy / bố mẹ lỡ
+        # chặn nhầm) — agent cần nó để gửi "xin mở khóa", nhận lệnh mở khóa
+        self._server_host: Optional[str] = None
+
+    def set_server_host(self, host: Optional[str]):
+        import ipaddress
+
+        h = normalize_domain(host or "")
+        try:
+            ipaddress.ip_address((host or "").strip("[]"))
+            h = ""  # server dùng địa chỉ IP: không cần phân giải DNS
+        except ValueError:
+            pass
+        self._server_host = h or None
 
     def explain(self, domain: str) -> Tuple[str, str, str]:
         """Cho trang chặn: (lý do, người đặt luật, thời điểm cập nhật)."""
@@ -186,6 +200,8 @@ class FilteringResolver(BaseResolver if BaseResolver else object):
             return ALLOW, ""
         if d == DOH_CANARY_DOMAIN:
             return NXDOMAIN, "Tắt DNS-over-HTTPS của trình duyệt để bộ lọc hoạt động"
+        if self._server_host and domain_matches(d, self._server_host):
+            return ALLOW, ""
         # "Cho phép" nghĩa là KHÔNG CHẶN, không phải tắt SafeSearch: phụ huynh
         # cho phép youtube.com / google.com thì vẫn cưỡng chế chế độ an toàn (F2)
         safe = SAFESEARCH if self._safesearch and safesearch_target(qname) else ALLOW
@@ -308,6 +324,9 @@ class DNSProxy:
 
     def set_locked(self, locked: bool, reason: str = ""):
         self.resolver.set_locked(locked, reason)
+
+    def set_server_host(self, host: Optional[str]):
+        self.resolver.set_server_host(host)
 
     def start(self, port: int = DNS_PROXY_PORT):
         if self.servers:

@@ -579,8 +579,14 @@ async def remote_unlock_device(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Phụ huynh mở khóa máy."""
+    """Phụ huynh mở khóa máy (hoặc hủy lệnh khóa đang đếm ngược).
+
+    Máy không khóa và không có lệnh khóa nào đang chờ → 409: không gửi lệnh
+    vô nghĩa, không ghi nhật ký "mở khóa" giả.
+    """
     device = get_device_for_user(db, current_user, device_id, write=True)
+    if not device.is_locked and not report_service.lock_pending(db, device):
+        raise HTTPException(status_code=409, detail="Máy đang không bị khóa — không cần mở khóa")
     res = await _issue_command(db, device, current_user, CMD_UNLOCK, {"by": current_user.username})
     event_service.record_server_event(db, device, EVENT_OVERRIDE_GRANTED, subject="unlock")
     log_action(

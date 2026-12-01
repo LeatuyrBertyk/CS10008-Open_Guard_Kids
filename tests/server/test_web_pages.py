@@ -123,13 +123,22 @@ def test_child_view_pages(client, temp_db):
     client.post(
         f"/api/children/{cid}/viewer", json={"username": "an.xem", "password": "conxem-12345"}, headers=h
     )
+    t = client.post(
+        f"/api/children/{cid}/tasks", json={"title": "Đọc sách 30 phút", "reward_minutes": 10}, headers=h
+    )
+    assert t.status_code == 200, t.text
     client.post("/api/auth/logout", headers=h)
     client.cookies.clear()
 
-    _login(client, "an.xem", "conxem-12345")
+    vh = _login(client, "an.xem", "conxem-12345")
     r = client.get("/me")
     assert r.status_code == 200 and re.search(rf'data-child-id="{cid}"', r.text)
     assert "111" in r.text  # số khẩn cấp luôn hiện
+    # Con thấy nhiệm vụ bố mẹ giao trên trang của mình (chỉ xem, không tạo được)
+    assert "Nhiệm vụ bố mẹ giao" in r.text
+    items = client.get(f"/api/children/{cid}/tasks").json()["items"]
+    assert [i["title"] for i in items] == ["Đọc sách 30 phút"]
+    assert client.post(f"/api/children/{cid}/tasks", json={"title": "x"}, headers=vh).status_code == 403
     # Trang của phụ huynh chuyển về /me
     assert client.get("/dashboard", follow_redirects=False).headers["location"] == "/me"
     assert client.get(f"/child/{cid}/policy", follow_redirects=False).status_code == 302

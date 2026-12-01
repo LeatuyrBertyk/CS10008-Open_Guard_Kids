@@ -46,6 +46,8 @@ except ImportError:  # pragma: no cover
 
 POLL_SECONDS = 2
 ACTIVITY_SECONDS = 15
+# Cảnh báo sắp hết giờ tự đóng sau 45 giây (biểu tượng khay vẫn đổi màu cam/đỏ)
+WARNING_AUTOCLOSE_MS = 45_000
 
 BLUE, GREEN, ORANGE, RED, GREY = "#2c7be5", "#00a36c", "#f5a623", "#e74c3c", "#6b7280"
 
@@ -79,6 +81,11 @@ ACTION_VI = {
     "tray_unavailable": "biểu tượng phần mềm không hiển thị được",
     "tray_restarted": "biểu tượng phần mềm bị tắt và đã tự chạy lại",
     "child_account_admin": "tài khoản dùng máy có quyền quản trị",
+    "create_task": "giao nhiệm vụ",
+    "cancel_task": "hủy nhiệm vụ",
+    "create_child": "thêm hồ sơ của con",
+    "create_enroll_code": "tạo mã ghép đôi",
+    "retention_purge": "tự xóa dữ liệu cũ (quá hạn lưu)",
 }
 FIELD_VI = {
     "max_minutes_per_day": "giờ ngày thường",
@@ -154,6 +161,53 @@ def create_icon_image(color: str = BLUE):
     return img
 
 
+_NOTIFY_ICON_KEY = r"Control Panel\NotifyIconSettings"
+
+
+def promote_tray_icon(exe_path: str) -> int:
+    """NT1: Windows 11 mặc định GIẤU biểu tượng khay mới vào mục "^". Đặt
+    IsPromoted=1 (HKCU — tài khoản của chính trẻ, cùng chỗ với cài đặt
+    "Other system tray icons") cho biểu tượng của OGK để nó luôn hiện trên
+    thanh tác vụ. Trả về số mục đã ghim; không có registry thì trả 0."""
+    try:
+        import winreg
+    except ImportError:
+        return 0
+    exe = exe_path.replace("/", "\\").lower()
+    tail = "\\" + "\\".join(
+        exe.split("\\")[-2:]
+    )  # "\ogk\ogk.exe" (Explorer có thể ghi dạng {GUID}\OGK\OGK.exe)
+    done = 0
+    try:
+        root = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _NOTIFY_ICON_KEY)
+    except OSError:
+        return 0
+    with root:
+        i = 0
+        while True:
+            try:
+                name = winreg.EnumKey(root, i)
+            except OSError:
+                break
+            i += 1
+            try:
+                with winreg.OpenKey(root, name, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as k:
+                    path = str(winreg.QueryValueEx(k, "ExecutablePath")[0]).lower()
+                    if path != exe and not path.endswith(tail):
+                        continue
+                    try:
+                        if winreg.QueryValueEx(k, "IsPromoted")[0] == 1:
+                            done += 1
+                            continue
+                    except OSError:
+                        pass
+                    winreg.SetValueEx(k, "IsPromoted", 0, winreg.REG_DWORD, 1)
+                    done += 1
+            except OSError:
+                continue
+    return done
+
+
 def _fmt_minutes(m) -> str:
     m = int(round(float(m or 0)))
     return f"{m // 60} giờ {m % 60} phút" if m >= 60 else f"{m} phút"
@@ -179,6 +233,7 @@ class TrayUI:
         self._info = None
         self._popup_open = False
         self._last_color = None
+        self._dialogs: dict = {}  # key → Toplevel đang mở (mỗi loại một cửa sổ)
 
     # ---------- vòng đời ----------
     def run(self) -> int:
@@ -190,6 +245,9 @@ class TrayUI:
             self.root = tk.Tk()
             self.root.withdraw()
             self.root.title("OGK Parental Control")
+            from agent.paths import apply_window_icon
+
+            apply_window_icon(self.root)  # mọi cửa sổ con (Toplevel) dùng chung biểu tượng
         except Exception as e:
             self._report_unavailable(f"Không mở được giao diện: {e}")
             return 2
@@ -208,6 +266,7 @@ class TrayUI:
             return 2
         self.client.post("/tray-status", {"available": True}, timeout=3)
         self._show_startup_notification()
+        threading.Thread(target=self._promote_icon_loop, daemon=True, name="tray-promote").start()
         threading.Thread(target=self._poll_loop, daemon=True, name="tray-poll").start()
         self.root.after(200, self._drain)
         try:
@@ -219,6 +278,26 @@ class TrayUI:
             except Exception:
                 pass
         return 0
+
+    def _promote_icon_loop(self):
+        """Explorer chỉ ghi mục NotifyIconSettings sau khi biểu tượng hiện lần
+        đầu → thử vài lần trong 1 phút đầu. Chỉ bản cài (OGK.exe), không ghim
+        python.exe khi chạy từ mã nguồn."""
+        import sys
+
+        from agent.paths import is_frozen
+
+        if not is_frozen():
+            return
+        for _ in range(6):
+            if self._stop.wait(10):
+                return
+            try:
+                if promote_tray_icon(sys.executable):
+                    logger.info("Đã ghim biểu tượng khay ra thanh tác vụ (NT1)")
+                    return
+            except Exception as e:
+                logger.debug(f"Không ghim được biểu tượng khay: {e}")
 
     def stop(self):
         self._stop.set()
@@ -338,8 +417,44 @@ class TrayUI:
             self._info.refresh_now(st)
 
     # ---------- popup ----------
-    def _dialog(self, title: str, color: str = BLUE, width: int = 460):
+    def _focus_existing(self, key: str, kind: Optional[str] = None) -> bool:
+        """Hộp thoại cùng loại đang mở → đưa lên trước thay vì mở thêm cái mới.
+        `kind`: các form xin (thêm giờ / chặn nhầm / xong nhiệm vụ / mở khóa) dùng
+        chung ô "ask" — chỉ đưa lên khi đúng form đó, form khác thì sẽ bị thay."""
+        win = self._dialogs.get(key)
+        try:
+            if win is not None and win.winfo_exists():
+                if kind is not None and getattr(win, "_ogk_kind", None) != kind:
+                    return False
+                win.deiconify()
+                win.lift()
+                win.focus_force()
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _dialog(
+        self,
+        title: str,
+        color: str = BLUE,
+        width: int = 460,
+        key: Optional[str] = None,
+        kind: Optional[str] = None,
+    ):
+        """Mỗi ô (key) chỉ có MỘT cửa sổ: mở cái mới thì đóng cái cũ cùng ô,
+        để popup không chồng chất lên nhau."""
+        if key:
+            old = self._dialogs.pop(key, None)
+            try:
+                if old is not None and old.winfo_exists():
+                    old.destroy()
+            except Exception:
+                pass
         win = tk.Toplevel(self.root)
+        win._ogk_kind = kind
+        if key:
+            self._dialogs[key] = win
         win.title(title)
         win.configure(bg="white")
         win.attributes("-topmost", True)
@@ -358,12 +473,28 @@ class TrayUI:
         ).pack(fill="x")
         body = tk.Frame(win, bg="white", padx=18, pady=12)
         body.pack(fill="both", expand=True)
-        win.update_idletasks()
-        win.geometry(
-            f"{width}x{max(win.winfo_reqheight(), 10)}+"
-            f"{win.winfo_screenwidth() - width - 30}+{win.winfo_screenheight() - 420}"
-        )
+        # KHÔNG đặt chiều cao ở đây: lúc này phần thân còn trống. Đặt cố định
+        # (lỗi cũ) làm hộp thoại chỉ cao bằng dải tiêu đề → mất ô nhập, nút
+        # "Gửi bố mẹ", số giây đếm ngược. Để Tk tự co giãn theo nội dung, chỉ
+        # đặt VỊ TRÍ sau khi người gọi đã thêm xong nội dung (after_idle).
+        win.minsize(width, 1)
+        win.after_idle(lambda: self._place_dialog(win, width))
         return win, body
+
+    @staticmethod
+    def _place_dialog(win, width: int):
+        """Góc phải dưới màn hình, chừa chỗ cho thanh tác vụ."""
+        try:
+            if not win.winfo_exists():
+                return
+            win.update_idletasks()
+            w = max(width, win.winfo_reqwidth())
+            h = win.winfo_reqheight()
+            x = max(0, win.winfo_screenwidth() - w - 30)
+            y = max(20, win.winfo_screenheight() - h - 80)
+            win.geometry(f"+{x}+{y}")
+        except Exception:
+            pass
 
     @staticmethod
     def _label(parent, text, size=11, bold=False, fg="#1f2937", wrap=420, **kw):
@@ -402,7 +533,7 @@ class TrayUI:
     def _show_block_popup(self, n: dict):
         is_app = n.get("type") == "app_blocked"
         win, body = self._dialog(
-            n.get("title") or ("Ứng dụng đã bị dừng" if is_app else "Trang web bị chặn"), RED
+            n.get("title") or ("Ứng dụng đã bị dừng" if is_app else "Trang web bị chặn"), RED, key="block"
         )
         self._label(body, n.get("subject", ""), size=12, bold=True)
         self._label(body, f"Lý do: {n.get('reason', '')}")
@@ -419,7 +550,7 @@ class TrayUI:
     def _show_warning(self, w: dict):
         rem = int(w.get("remaining_minutes") or 0)
         win, body = self._dialog(
-            "Sắp hết giờ dùng máy" if w.get("kind") == "quota" else "Sắp đến giờ nghỉ", ORANGE
+            "Sắp hết giờ dùng máy" if w.get("kind") == "quota" else "Sắp đến giờ nghỉ", ORANGE, key="warning"
         )
         self._label(body, f"Còn {rem} phút", size=20, bold=True, fg=ORANGE)
         self._label(body, w.get("message", ""))
@@ -428,9 +559,12 @@ class TrayUI:
         row.pack(fill="x", pady=(10, 0))
         self._button(row, "Xin thêm giờ", lambda: (win.destroy(), self._ask_extra_time()), BLUE)
         self._button(row, "Con biết rồi", win.destroy, GREY)
+        win.after(WARNING_AUTOCLOSE_MS, lambda: win.winfo_exists() and win.destroy())
 
     def _ask_extra_time(self):
-        win, body = self._dialog("Xin bố mẹ thêm giờ", BLUE)
+        if self._focus_existing("ask", "extra"):
+            return
+        win, body = self._dialog("Xin bố mẹ thêm giờ", BLUE, key="ask", kind="extra")
         self._label(body, "Con muốn thêm bao nhiêu phút?")
         minutes = tk.IntVar(value=15)
         row = tk.Frame(body, bg="white")
@@ -462,7 +596,10 @@ class TrayUI:
 
     def _ask_task_done(self, task: dict):
         """Con báo đã làm xong nhiệm vụ → bố mẹ duyệt thì được thưởng giờ (F1)."""
-        win, body = self._dialog("Con đã làm xong nhiệm vụ", GREEN)
+        kind = f"task:{task.get('id')}"
+        if self._focus_existing("ask", kind):
+            return
+        win, body = self._dialog("Con đã làm xong nhiệm vụ", GREEN, key="ask", kind=kind)
         self._label(body, task.get("title") or "", bold=True)
         self._label(body, f"Bố mẹ đồng ý thì con được thêm {task.get('reward_minutes')} phút hôm nay.")
         self._label(body, "Con muốn nhắn gì thêm cho bố mẹ không? (không bắt buộc)", size=9, fg=GREY)
@@ -483,8 +620,12 @@ class TrayUI:
 
     def _ask_unlock(self):
         """'Xin bố mẹ chưa khóa' (đang đếm ngược) / 'Xin mở khóa' (đã khóa từ xa)."""
+        if self._focus_existing("ask", "unlock"):
+            return
         pending = bool((self.state or {}).get("pending_lock"))
-        win, body = self._dialog("Xin bố mẹ chưa khóa máy" if pending else "Xin bố mẹ mở khóa máy", BLUE)
+        win, body = self._dialog(
+            "Xin bố mẹ chưa khóa máy" if pending else "Xin bố mẹ mở khóa máy", BLUE, key="ask", kind="unlock"
+        )
         self._label(body, "Con cần dùng máy để làm gì? (bố mẹ sẽ đọc)")
         txt = tk.Entry(body, font=("Segoe UI", 11))
         txt.pack(fill="x", pady=4)
@@ -513,9 +654,13 @@ class TrayUI:
 
     def _ask_false_block(self, n: Optional[dict]):
         if n is None:
+            # Nút chung (menu / bảng thông tin): form đang mở thì đưa lên trước.
+            # Bấm từ một popup chặn cụ thể (n có trang/ứng dụng) thì mở form mới cho đúng trang đó.
+            if self._focus_existing("ask", "false_block"):
+                return
             notes = self.client.get("/notifications", {"items": []}).get("items", [])
             n = notes[-1] if notes else {}
-        win, body = self._dialog("Con nghĩ bị chặn nhầm", BLUE)
+        win, body = self._dialog("Con nghĩ bị chặn nhầm", BLUE, key="ask", kind="false_block")
         subject = n.get("subject") or ""
         if subject:
             self._label(body, f"Bị chặn: {subject}", bold=True)
@@ -619,7 +764,7 @@ class LockCountdown:
         self._deadline = time.monotonic() + int(pending.get("seconds_left") or 0)
         self._reshown = False
         quota = pending.get("kind") == "quota"
-        self.win, body = app._dialog("Máy sắp bị khóa", RED)
+        self.win, body = app._dialog("Máy sắp bị khóa", RED, key="countdown")
         if quota:
             app._label(body, "Con đã dùng hết thời gian dùng máy hôm nay.", bold=True)
         else:
@@ -641,6 +786,8 @@ class LockCountdown:
             app._button(row, "Xin bố mẹ chưa khóa", app._ask_unlock, BLUE)
         app._button(row, "Con lưu xong rồi", self._hide, GREY)
         self.win.protocol("WM_DELETE_WINDOW", self._hide)
+        self.mini = None  # thanh nhỏ "Máy khóa sau N giây" khi con thu cửa sổ lại
+        self.mini_count = None
         self._tick()
 
     def sync(self, pending: dict):
@@ -658,19 +805,78 @@ class LockCountdown:
             return
         left = self._left()
         self.count.config(text=f"{left} giây")
+        if self.mini_count is not None:
+            try:
+                self.mini_count.config(text=f"🔒 Máy khóa sau {left} giây")
+            except Exception:
+                pass
         if left <= 10 and not self._reshown and self.win.state() == "withdrawn":
             self._reshown = True
-            self.win.deiconify()
-            self.win.attributes("-topmost", True)
+            self._show_full()
         self.win.after(500, self._tick)
 
     def _hide(self):
+        """Thu cửa sổ lớn thành thanh nhỏ ở góc trên bên phải: con vẫn luôn
+        thấy còn bao nhiêu giây (không phải mở biểu tượng khay đang bị ẩn)."""
         try:
             self.win.withdraw()
         except Exception:
             pass
+        if self.mini is not None:
+            return
+        try:
+            m = tk.Toplevel(self.app.root)
+            m.overrideredirect(True)  # không có nút đóng: đếm ngược luôn hiện
+            m.attributes("-topmost", True)
+            m.configure(bg=RED)
+            self.mini_count = tk.Label(
+                m,
+                text=f"🔒 Máy khóa sau {self._left()} giây",
+                bg=RED,
+                fg="white",
+                font=("Segoe UI", 11, "bold"),
+                padx=12,
+                pady=6,
+            )
+            self.mini_count.pack(side="left")
+            tk.Button(
+                m,
+                text="Xem",
+                command=self._show_full,
+                bg="white",
+                fg=RED,
+                relief="flat",
+                font=("Segoe UI", 9, "bold"),
+                padx=8,
+                cursor="hand2",
+            ).pack(side="left", padx=(0, 8), pady=4)
+            m.update_idletasks()
+            m.geometry(f"+{m.winfo_screenwidth() - m.winfo_reqwidth() - 20}+20")
+            self.mini = m
+        except Exception:
+            self.mini = None
+            self.mini_count = None
+
+    def _close_mini(self):
+        try:
+            if self.mini is not None:
+                self.mini.destroy()
+        except Exception:
+            pass
+        self.mini = None
+        self.mini_count = None
+
+    def _show_full(self):
+        self._close_mini()
+        try:
+            self.win.deiconify()
+            self.win.attributes("-topmost", True)
+            self.win.lift()
+        except Exception:
+            pass
 
     def close(self):
+        self._close_mini()
         try:
             self.win.destroy()
         except Exception:
@@ -782,8 +988,9 @@ class LockOverlay:
             ).pack(anchor="w")
         tk.Label(
             em,
-            text="Khi máy khóa, con vẫn mở được trang trường học (.edu.vn), cơ quan nhà nước "
-            "(.gov.vn) và Tổng đài 111 bằng nút bên dưới (các trang khác bị chặn).",
+            text="Khi máy khóa, con vẫn mở được trang OGK của em (xem luật, nhiệm vụ, yêu cầu đã gửi), "
+            "Tổng đài 111, trang trường học (.edu.vn) và cơ quan nhà nước (.gov.vn). "
+            "Các trang web và ứng dụng khác bị chặn.",
             fg="#d1d5db",
             bg="#1f2937",
             font=("Segoe UI", 10),
@@ -793,14 +1000,20 @@ class LockOverlay:
         erow = tk.Frame(em, bg="#1f2937")
         erow.pack(anchor="w", pady=(8, 0))
         app._button(erow, "Mở trang Tổng đài 111", lambda: self._open_web("https://tongdai111.vn"), ORANGE)
-        app._button(erow, "Mở trình duyệt (trang trường học)", lambda: self._open_web(None), GREY)
+        app._button(
+            erow,
+            "Mở trang OGK của em",
+            lambda: self._open_web((self.app.state or {}).get("child_portal_url")),
+            GREY,
+        )
         row = tk.Frame(box, bg="#111827")
         row.pack(pady=6)
         self.ask_btn = app._button(row, "Xin bố mẹ thêm giờ", self._ask, BLUE)
         app._button(
             row, "Hôm nay em đã dùng gì", lambda: self._lower_then(lambda: app._open_info(TAB_TODAY)), GREY
         )
-        self._paused_until = 0.0  # đang mở hộp thoại của OGK / trình duyệt khẩn cấp
+        self._compact_until = 0.0  # đang thu nhỏ để con dùng trình duyệt khẩn cấp
+        self._grace_until = 0.0  # vài giây cho trình duyệt kịp mở cửa sổ
         self.update(st)
         self.win.after(self.GUARD_MS, self._guard)
 
@@ -832,7 +1045,15 @@ class LockOverlay:
         except Exception:
             return
         try:
-            if time.monotonic() >= self._paused_until and self._foreign_foreground():
+            now = time.monotonic()
+            compact = now < self._compact_until
+            kind = self._foreground_kind()
+            # Lúc thu nhỏ CHỈ được dùng trình duyệt khẩn cấp: chuyển sang bất kỳ
+            # cửa sổ nào khác (File Explorer, Settings, Task Manager, desktop...)
+            # → màn khóa phủ toàn màn hình lại ngay (chống lợi dụng nút trình duyệt)
+            if (kind == "foreign" or (kind == "browser" and not compact)) and now >= self._grace_until:
+                if compact:
+                    self._fullscreen()
                 self.win.attributes("-topmost", True)
                 self.win.lift()
                 _force_foreground(self.win)
@@ -840,20 +1061,31 @@ class LockOverlay:
             pass
         self.win.after(self.GUARD_MS, self._guard)
 
-    def _foreign_foreground(self) -> bool:
+    def _foreground_kind(self) -> str:
+        """'ok' (OGK / trợ năng / UAC / chưa rõ), 'browser' (trình duyệt khẩn cấp
+        cài cho cả máy) hoặc 'foreign' (mọi cửa sổ khác)."""
         import os
 
         pid = _foreground_pid()
         if not pid or pid == os.getpid():
-            return False
+            return "ok"
         try:
             import psutil
 
-            name = psutil.Process(pid).name().lower()
+            proc = psutil.Process(pid)
+            name = proc.name().lower()
+            try:
+                exe = proc.exe()
+            except Exception:
+                exe = None
         except Exception:
-            return True
-        name = name[:-4] if name.endswith(".exe") else name
-        return name not in self._KEEP_FOREGROUND
+            return "foreign"
+        base = name[:-4] if name.endswith(".exe") else name
+        if base in self._KEEP_FOREGROUND:
+            return "ok"
+        from shared.allowlist import is_emergency_browser
+
+        return "browser" if is_emergency_browser(name, exe) else "foreign"
 
     @staticmethod
     def _remote_locked(st: dict) -> bool:
@@ -865,12 +1097,15 @@ class LockOverlay:
         self._lower_then(fn)
 
     def _lower_then(self, fn):
-        self._paused_until = time.monotonic() + 60
+        """Mở hộp thoại của OGK phía trên màn khóa. Không tạm dừng việc canh màn
+        khóa: hộp thoại cùng tiến trình OGK nên không bị coi là cửa sổ lạ, còn
+        Alt+Tab sang ứng dụng khác vẫn bị kéo màn khóa lên lại."""
         self.win.attributes("-topmost", False)
         fn()
         self.win.after(60_000, lambda: self.win.winfo_exists() and self.win.attributes("-topmost", True))
 
     COMPACT_SECONDS = 10 * 60
+    BROWSER_START_GRACE = 6  # giây chờ trình duyệt hiện cửa sổ
 
     def _open_web(self, url):
         """NT6: mở trình duyệt khi máy khóa. Agent chỉ cho trình duyệt cài cho cả
@@ -887,8 +1122,10 @@ class LockOverlay:
         self._compact()
 
     def _compact(self):
-        """Thu màn khóa thành dải nhỏ trên cùng màn hình trong 10 phút."""
-        self._paused_until = time.monotonic() + self.COMPACT_SECONDS
+        """Thu màn khóa thành dải nhỏ trên cùng màn hình (tối đa 10 phút) để con
+        dùng trình duyệt khẩn cấp. Rời trình duyệt là màn khóa phủ lại ngay."""
+        self._compact_until = time.monotonic() + self.COMPACT_SECONDS
+        self._grace_until = time.monotonic() + self.BROWSER_START_GRACE
         try:
             self.win.attributes("-fullscreen", False)
             w = self.win.winfo_screenwidth()
@@ -896,9 +1133,14 @@ class LockOverlay:
             self.win.attributes("-topmost", True)
         except Exception:
             return
-        self.win.after(self.COMPACT_SECONDS * 1000, self._fullscreen)
+        self.win.after(self.COMPACT_SECONDS * 1000, self._compact_expired)
+
+    def _compact_expired(self):
+        if time.monotonic() >= self._compact_until - 1:
+            self._fullscreen()
 
     def _fullscreen(self):
+        self._compact_until = 0.0
         try:
             if self.win.winfo_exists():
                 self.win.attributes("-fullscreen", True)
@@ -1289,6 +1531,11 @@ class InfoWindow:
             size=10,
             bold=True,
             fg=GREEN,
+        )
+        from shared.version import VERSION
+
+        self._l(
+            f, f"Phiên bản OGK {VERSION}. Bố mẹ có thể gỡ phần mềm trong Settings > Apps.", size=9, fg=GREY
         )
 
 

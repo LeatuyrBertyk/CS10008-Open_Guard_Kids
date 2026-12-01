@@ -39,6 +39,8 @@ TRAY_RELAUNCH_ATTEMPTS = 3
 TRAY_RELAUNCH_WAIT_SECONDS = 45
 PRIVILEGE_CHECK_SECONDS = 6 * 3600
 TRAY_CHECK_SECONDS = 30
+DNS_GUARD_SECONDS = 60
+ENROLL_WAIT_SECONDS = 5
 
 EMERGENCY_CONTACTS = [
     {"number": "111", "label": "Tổng đài quốc gia bảo vệ trẻ em (miễn phí, 24/7)"},
@@ -49,7 +51,7 @@ EMERGENCY_CONTACTS = [
 
 
 class AgentCore:
-    def __init__(self, require_tray: bool = False):
+    def __init__(self, require_tray: bool = False, manage_dns: bool = False):
         from agent import config as agent_config
         from agent.activity import ActivityProbe
         from agent.app_controller import AppController
@@ -64,6 +66,11 @@ class AgentCore:
         self.agent_config = agent_config
         self.config = agent_config.load_config()
         self.require_tray = require_tray
+        # Service: tự đặt DNS của máy = 127.0.0.1 và trả lại khi dừng (agent/dns_setup.py)
+        self.manage_dns = manage_dns
+        self.dns_manager = None
+        self._dns_lock = threading.Lock()
+        self._dns_released = False
         self.stopped = threading.Event()
         self._started_at = time.time()
         self._policy: dict = {}
@@ -91,6 +98,9 @@ class AgentCore:
             from agent.dns_proxy import DNSProxy
 
             self.dns_proxy = DNSProxy(self.events)
+            from urllib.parse import urlparse
+
+            self.dns_proxy.set_server_host(urlparse(self.client.base_url).hostname)
         except ImportError:
             self.logger.warning("DNS proxy không khả dụng (thiếu dnslib)")
 
@@ -170,6 +180,11 @@ class AgentCore:
             except Exception as e:
                 self.logger.warning(f"DNS proxy không khởi động được: {e}")
         self.local_server.start()
+        if self.manage_dns:
+            if self.dns_proxy and self.dns_proxy.servers:
+                threading.Thread(target=self._dns_guard_loop, daemon=True, name="dns-guard").start()
+            else:
+                self.logger.error("DNS proxy không chạy → KHÔNG đổi DNS của máy (tránh làm mất mạng)")
         if self.ws_client:
             threading.Thread(target=self._ws_thread, daemon=True, name="ws-client").start()
         threading.Thread(target=self._remote_lock_loop, daemon=True, name="remote-lock").start()
@@ -198,6 +213,8 @@ class AgentCore:
         except Exception:
             pass
         self.events.stop()
+        if getattr(self, "manage_dns", False):
+            self._release_dns()  # trả DNS gốc TRƯỚC khi tắt proxy → không có lúc nào mất mạng
         if self.dns_proxy:
             self.dns_proxy.stop()
         self.local_server.stop()
@@ -205,6 +222,40 @@ class AgentCore:
             self._purge_after_revoke()
         self.stopped.set()
         self.logger.info("Agent đã dừng")
+
+    # ==========================================
+    # Lọc DNS toàn máy (chỉ ở chế độ service)
+    # ==========================================
+    def _dns_guard_loop(self):
+        """Bật lọc DNS rồi áp lại mỗi phút (card mạng mới bật, đổi Wi-Fi)."""
+        from agent.dns_setup import DnsManager
+
+        with self._dns_lock:
+            if self._dns_released:
+                return
+            self.dns_manager = DnsManager()
+        while not self.stopped.is_set():
+            with self._dns_lock:
+                if self._dns_released:
+                    return
+                try:
+                    upstream = self.dns_manager.apply()
+                    resolver = self.dns_proxy.resolver
+                    if upstream and upstream != resolver.upstream_host:
+                        self.logger.info(f"DNS gốc của mạng: {resolver.upstream_host} → {upstream}")
+                        resolver.upstream_host = upstream
+                except Exception as e:
+                    self.logger.error(f"Không bật được lọc DNS: {e}")
+            self.stopped.wait(DNS_GUARD_SECONDS)
+
+    def _release_dns(self):
+        with self._dns_lock:
+            self._dns_released = True
+            if self.dns_manager:
+                try:
+                    self.dns_manager.restore()
+                except Exception as e:
+                    self.logger.error(f"Không trả được DNS gốc: {e}")
 
     def _ws_thread(self):
         import asyncio
@@ -363,6 +414,13 @@ class AgentCore:
         self.app_controller.set_locked(locked, text)
         if self.dns_proxy:
             self.dns_proxy.set_locked(locked, text)
+        # Khóa/mở vừa đổi → báo server ngay (không chờ nhịp 60 giây) để dashboard
+        # của bố mẹ hiện đúng "đang khóa" và bật/tắt nút "Mở khóa" kịp thời
+        if locked != getattr(self, "_last_synced_locked", None):
+            self._last_synced_locked = locked
+            hb = getattr(self, "heartbeat", None)
+            if hb is not None:
+                hb.trigger_now()
 
     def handle_command(self, cmd: dict):
         """Lệnh từ phụ huynh (qua WS hoặc hàng lệnh chờ trong heartbeat)."""
@@ -592,6 +650,8 @@ class AgentCore:
             "admin_users_logged_on": self.cache.get_state("admin_users_logged_on") or [],
             "user_active": self.screentime.is_user_active(self.screentime.last_activity or {}),
             "emergency_contacts": EMERGENCY_CONTACTS,
+            # Nút "Mở trang OGK của em" trên màn hình khóa (trang /me: luật, yêu cầu, nhiệm vụ)
+            "child_portal_url": f"{self.client.base_url}/me",
             # Lệnh khóa từ xa đang đếm ngược (None nếu không có) — Tray hiện
             # cửa sổ đếm ngược + nút "Xin bố mẹ chưa khóa"
             "pending_lock": self.remote_lock.status() or self._quota_grace_status(),
@@ -697,6 +757,16 @@ class AgentCore:
 # ==========================================
 # Windows Service (pywin32)
 # ==========================================
+def wait_until_enrolled(should_stop, is_enrolled, interval: float = ENROLL_WAIT_SECONDS) -> bool:
+    """Service cài xong nhưng phụ huynh chưa ghép đôi: chờ (không thoát — nếu thoát,
+    SCM khởi động lại liên tục). True khi đã ghép; False nếu được yêu cầu dừng.
+    should_stop(timeout) → True nếu có yêu cầu dừng trong khoảng chờ."""
+    while not is_enrolled():
+        if should_stop(interval):
+            return False
+    return True
+
+
 try:  # pywin32 chỉ cần cho chế độ service; dev/tray/test không cần
     import servicemanager
     import win32event
@@ -729,10 +799,28 @@ if _HAS_PYWIN32:
             if self.core:
                 self.core.stop()
 
+        def _stop_requested(self, timeout: float) -> bool:
+            return (
+                win32event.WaitForSingleObject(self.stop_event, int(timeout * 1000))
+                == win32event.WAIT_OBJECT_0
+            )
+
         def SvcDoRun(self):
+            from agent import config as agent_config
+
             servicemanager.LogInfoMsg("OGK Agent khởi động — biểu tượng khay sẽ hiện cho trẻ (NT1).")
             try:
-                self.core = AgentCore(require_tray=True)
+                if not agent_config.is_enrolled():
+                    servicemanager.LogInfoMsg("Máy chưa ghép đôi — chờ phụ huynh mở 'Ghép đôi OGK'.")
+                    try:  # lần chạy trước bị tắt đột ngột khi DNS còn trỏ 127.0.0.1 → trả lại
+                        from agent.dns_setup import DnsManager
+
+                        DnsManager().restore_if_needed()
+                    except Exception as e:
+                        servicemanager.LogErrorMsg(f"Không trả được DNS gốc: {e}")
+                    if not wait_until_enrolled(self._stop_requested, agent_config.is_enrolled):
+                        return
+                self.core = AgentCore(require_tray=True, manage_dns=True)
                 self.core.start()
                 while not self.core.stopped.is_set():
                     if win32event.WaitForSingleObject(self.stop_event, 2000) == win32event.WAIT_OBJECT_0:
@@ -744,11 +832,13 @@ if _HAS_PYWIN32:
                     self.core.stop()
 
 
-def run_as_service():
+def run_as_service(dispatch: bool = False):
+    """dispatch=True: được SCM gọi (bản cài: OGK.exe --service). Nếu không, không có
+    tham số → SCM gọi qua pythonservice; có tham số → install/start/stop/remove."""
     if not _HAS_PYWIN32:
         print("pywin32 chưa cài. Chạy: pip install pywin32  (hoặc dùng: python -m agent.main --dev)")
         sys.exit(1)
-    if len(sys.argv) == 1:
+    if dispatch or len(sys.argv) == 1:
         servicemanager.Initialize()
         servicemanager.PrepareToHostSingle(OGKAgentService)
         servicemanager.StartServiceCtrlDispatcher()

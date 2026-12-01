@@ -46,12 +46,12 @@ Phần mềm quản lý trẻ có quyền rất lớn trên máy, nên nó cũng
 | Đổi tên file .exe | Chặn thêm theo **SHA-256** của file thực thi (`blocked_app_hashes`). Chế độ **danh sách cho phép** (`app_allowlist_mode`) có thể ghim mã băm cho từng tên được phép: đổi tên game thành `winword.exe` không qua được |
 | Đổi tên thành tiến trình hệ thống (`svchost.exe`, `explorer.exe`) | Tên trong danh sách miễn chặn chỉ được miễn khi tệp nằm trong thư mục hệ thống (`%SystemRoot%`, Windows Defender...). Bản sao ở thư mục người dùng bị xử lý như ứng dụng thường, kể cả lúc khóa máy (`test_allowlist_paths.py`) |
 | Đổi múi giờ / giờ Windows để lấy thêm ngày mới | Agent tính ngày, lịch và giờ ngủ theo **đồng hồ tin cậy**: giờ UTC từ server (heartbeat) + múi giờ của gia đình do server gửi, không theo múi giờ Windows. Lệch ≥ 5 phút so với server gửi cảnh báo `clock_tamper` (`agent/clock.py`, `test_trusted_clock.py`) |
-| Giả biểu tượng khay để báo "đang rảnh tay" (token cục bộ trẻ đọc được) | Ở chế độ service, `/activity` và `/tray-status` chỉ nhận kết nối từ tiến trình khay THẬT: tra PID qua bảng kết nối TCP, kiểm tra đúng trình thông dịch, cờ `-I`, đúng tệp `agent/main.py --tray` (`agent/tray_identity.py`, `test_tray_identity.py`) |
+| Giả biểu tượng khay để báo "đang rảnh tay" (token cục bộ trẻ đọc được) | Ở chế độ service, `/activity` và `/tray-status` chỉ nhận kết nối từ tiến trình khay THẬT: tra PID qua bảng kết nối TCP, kiểm tra đúng trình thông dịch, cờ `-I`, đúng tệp `agent/main.py --tray`; bản cài: đúng `C:\Program Files\OGK\OGK.exe --tray` (thư mục chỉ Administrators ghi được, bản sao exe ở chỗ khác bị từ chối) (`agent/tray_identity.py`, `test_tray_identity.py`, `test_packaging.py`) |
 | Chiếm cổng API cục bộ / trang chặn | Máy chủ cục bộ bind với `SO_EXCLUSIVEADDRUSE` (không dùng `SO_REUSEADDR` — trên Windows nó cho tiến trình khác bind chồng và cướp kết nối) (`test_block_page.py`) |
-| Sửa mã nguồn agent (service chạy quyền SYSTEM) | `install_service.bat` khóa ACL thư mục mã: SYSTEM, Administrators và người cài toàn quyền; Users chỉ đọc/chạy |
+| Sửa mã nguồn agent (service chạy quyền SYSTEM) | Bản cài: chương trình nằm trong `C:\Program Files\OGK` (Users chỉ đọc/chạy), dữ liệu trong `C:\ProgramData\OGK` với ACL chỉ SYSTEM/Administrators ghi (`agent/installer.py`). Cách cài cũ: `install_service.bat` khóa ACL thư mục mã tương tự |
 | Tắt biểu tượng khay | Service chạy lại khay (tối đa 3 lần, mỗi lần báo phụ huynh `tray_restarted`) trong phiên của người dùng (`CreateProcessAsUser`); vẫn không có khay thì mở khóa và dừng (không chạy ẩn) |
 | Mất lệnh khóa khi agent sập | Lệnh được giao lại cho đến khi agent xác nhận (`ack_command_ids`) |
-| Đổi DNS sang 8.8.8.8 hoặc dùng DNS-over-HTTPS | DNS proxy chặn các điểm cuối DoH đã biết và trả NXDOMAIN cho canary `use-application-dns.net` (Firefox tự tắt DoH). *Đổi DNS thủ công thì vẫn vượt được*, xem H1 |
+| Đổi DNS sang 8.8.8.8 hoặc dùng DNS-over-HTTPS | DNS proxy chặn các điểm cuối DoH đã biết và trả NXDOMAIN cho canary `use-application-dns.net` (Firefox tự tắt DoH). Service đặt lại DNS = 127.0.0.1 mỗi 60 giây (`agent/dns_setup.py`). Tài khoản Standard không đổi được DNS; *trẻ có quyền admin thì vẫn vượt được*, xem H1 |
 | Lùi đồng hồ | Phát hiện thời gian chạy ngược, gửi cảnh báo `clock_tamper`, và không cộng trả phút đã dùng |
 | Xóa hoặc sửa dữ liệu cục bộ | Thư mục dữ liệu chỉ admin ghi được (ACL). Luật trong cache được kiểm chữ ký; sai thì fail-closed và gửi cảnh báo `policy_tampered`. Mất cache thì agent tải lại luật đã ký từ server |
 | Cắt mạng để thoát luật | Agent vẫn áp dụng luật đã ký gần nhất. Offline quá 7 ngày thì khóa an toàn (`offline_fail_closed`), vẫn cho gọi khẩn cấp |
@@ -60,6 +60,8 @@ Phần mềm quản lý trẻ có quyền rất lớn trên máy, nên nó cũng
 ## 5. An toàn cho trẻ (NT6)
 
 - Số khẩn cấp **111** (bảo vệ trẻ em), **113**, **114**, **115** luôn hiện trên màn hình khóa.
+- Màn hình khóa có nút **Mở trang Tổng đài 111** và **Mở trang OGK của em** (`/me`). Trình duyệt mở lúc khóa vẫn vào được danh sách miễn chặn (.edu.vn, .gov.vn). Khi đó màn khóa thu thành dải nhỏ, nhưng **chỉ được dùng trình duyệt khẩn cấp**: chuyển sang cửa sổ khác (File Explorer, Settings, Task Manager...) là màn khóa phủ lại ngay (`agent/tray_ui.py: LockOverlay._guard`).
+- Tên miền của server OGK không bao giờ bị DNS proxy chặn, kể cả lúc khóa, để con luôn gửi được "xin mở khóa" (`agent/dns_proxy.py: set_server_host`).
 - Allowlist miễn chặn: trang chính phủ và giáo dục, Windows Update. Agent không bao giờ diệt tiến trình hệ thống hay tiến trình của chính nó.
 - Không diệt tiến trình chạy dưới tài khoản SYSTEM hay dịch vụ; chỉ diệt tiến trình của người dùng.
 

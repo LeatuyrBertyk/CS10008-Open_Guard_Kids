@@ -26,7 +26,7 @@ Mở `https://<server>:8000` để đăng nhập, hoặc **Đăng ký** nếu ch
 | Bị chặn nhiều nhất | Ứng dụng và tên miền bị chặn, kèm số lần |
 | Thiết bị | **Khóa máy (báo trước 60s)** / **Khóa tức thì** / **Mở khóa** / **+15 phút** (lệnh tới máy trong vòng 5 giây qua WebSocket; nếu máy offline thì lệnh áp dụng khi máy kết nối lại) · **Sửa luật** · **Gỡ** (thu hồi token, agent tự dừng) |
 | Nhiệm vụ thưởng giờ | Giao việc cho con kèm số phút thưởng (vd "Làm xong bài tập Toán" — 20 phút). Con bấm **"Con làm xong rồi"** ở tab **Nhiệm vụ** của biểu tượng khay (giao trước hay sau khi ghép máy đều hiện); bạn duyệt ở **Yêu cầu của con** thì con được cộng số phút đó cho hôm nay. Có thể hủy nhiệm vụ chưa xong |
-| Ghép máy mới | Tạo mã 8 ký tự (dùng 1 lần, hạn 10 phút). Trên máy của trẻ, mở cửa sổ ghép đôi (`scripts\enroll_gui.bat` hoặc `python -m agent.enroll_gui`), nhập mã, tích đồng ý, bấm **Ghép đôi**. Dòng lệnh: `python -m agent.enroll --code MÃ`. Ghép lại **cùng máy** cho cùng hồ sơ trẻ thì dùng lại máy cũ (giữ luật, lịch sử, nhiệm vụ), không tạo thêm máy trên dashboard |
+| Ghép máy mới | Tạo mã 8 ký tự (dùng 1 lần, hạn 10 phút). Trên máy của trẻ: cài **OGK-Setup.exe** (nếu chưa cài), mở **Ghép đôi OGK** trong Start menu, nhập địa chỉ server và mã, tích đồng ý, bấm **Ghép đôi** rồi **Bắt đầu bảo vệ**. Ghép lại **cùng máy** cho cùng hồ sơ trẻ thì dùng lại máy cũ (giữ luật, lịch sử, nhiệm vụ), không tạo thêm máy trên dashboard |
 | Tài khoản xem của con | Tạo tài khoản **chỉ đọc** để con đăng nhập web và xem cùng báo cáo với bạn |
 | Xóa toàn bộ dữ liệu của con tôi | Gõ đúng tên trẻ để xác nhận. Dữ liệu bị xóa trên server **và** bộ đệm trên máy con. Không hoàn tác được |
 
@@ -125,7 +125,7 @@ Phần mềm không đọc tin nhắn, email hay bài làm của em; không ch�
 ## Phần 3: Câu hỏi thường gặp
 
 **Con có thể tắt phần mềm không?**
-Nếu con dùng tài khoản Windows loại Standard thì không: service chạy với quyền hệ thống và tự khởi động lại khi bị tắt. Phần mềm không ẩn mình; con luôn thấy nó trong khay hệ thống và trong `services.msc`.
+Nếu con dùng tài khoản Windows loại Standard thì không: service chạy với quyền hệ thống và tự khởi động lại khi bị tắt. Phần mềm không ẩn mình; con luôn thấy nó trong khay hệ thống, trong `services.msc` và trong Settings → Apps (tên "OGK"). Chỉ người có mật khẩu Administrator mới gỡ được.
 
 **Mất mạng thì sao?**
 Agent vẫn áp dụng luật đã ký gần nhất và đếm giờ. Sự kiện được lưu tạm rồi gửi lên khi có mạng. Nếu offline quá 7 ngày, máy khóa an toàn (vẫn gọi khẩn cấp được) cho đến khi kết nối lại.

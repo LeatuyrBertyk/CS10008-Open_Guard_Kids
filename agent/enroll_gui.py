@@ -1,6 +1,7 @@
 """Cửa sổ ghép đôi máy của trẻ với OGK (cho phụ huynh, thay cho dòng lệnh).
 
-    python -m agent.enroll_gui          (hoặc scripts\\enroll_gui.bat)
+    Bản cài: "Ghép đôi OGK" trong Start menu (OGK-GhepDoi.exe)
+    Dev:     python -m agent.enroll_gui          (hoặc scripts\\enroll_gui.bat)
 
 Người dùng cửa sổ này là CHA MẸ, không phải trẻ: bước ghép đôi là lúc phụ
 huynh đọc và xác nhận điều kiện giám sát ngay tại máy (NĐ 13/2023, spec F5).
@@ -25,6 +26,7 @@ from tkinter import messagebox  # noqa: E402
 
 from agent import config as agent_config  # noqa: E402
 from agent import enroll  # noqa: E402
+from agent.paths import is_frozen  # noqa: E402
 
 # Cùng bảng màu với agent/tray_ui.py
 BLUE, GREEN, ORANGE, RED, GREY = "#2c7be5", "#00a36c", "#f5a623", "#e74c3c", "#6b7280"
@@ -100,6 +102,35 @@ def launch_dev_agent(popen: Callable = subprocess.Popen):
     return popen(dev_agent_command(), cwd=str(PROJECT_ROOT), creationflags=flags)
 
 
+def start_installed_agent():
+    """Bản cài: khởi động lại service để nạp thông tin ghép đôi + mở biểu tượng khay."""
+    from agent import installer
+
+    if not installer.start_protection():
+        raise RuntimeError("Service OGKAgent chưa chạy được. Hãy khởi động lại máy rồi kiểm tra lại.")
+
+
+def data_dir_writable() -> bool:
+    try:
+        probe = agent_config.data_dir() / ".ogk_write_test"
+        probe.write_text("x")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def relaunch_as_admin() -> bool:
+    """Thư mục dữ liệu của bản cài chỉ Administrators ghi được → xin quyền (UAC)."""
+    try:
+        import ctypes
+
+        params = subprocess.list2cmdline(sys.argv[1:])
+        return ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, None, 1) > 32
+    except Exception:
+        return False
+
+
 # ==========================================
 # Giao diện
 # ==========================================
@@ -111,10 +142,15 @@ class EnrollApp:
         root: tk.Tk,
         enroll_fn: Callable = enroll.enroll_device,
         check_fn: Callable = enroll.check_server,
-        launch_fn: Callable = launch_dev_agent,
+        launch_fn: Optional[Callable] = None,
+        installed: Optional[bool] = None,
     ):
         self.root = root
-        self.enroll_fn, self.check_fn, self.launch_fn = enroll_fn, check_fn, launch_fn
+        # Bản cài (OGK-GhepDoi.exe) hay chạy từ mã nguồn (dev)
+        self.installed = is_frozen() if installed is None else installed
+        self.enroll_fn, self.check_fn = enroll_fn, check_fn
+        self.launch_fn = launch_fn or (start_installed_agent if self.installed else launch_dev_agent)
+        self.started = False
         self.result: Optional[dict] = None
         self.busy = False
         self._jobs: "queue.Queue" = queue.Queue()
@@ -417,8 +453,13 @@ class EnrollApp:
                 f"Máy này đã được ghép với hồ sơ “{cfg.get('child_name') or '?'}” "
                 f"(mã máy #{cfg.get('device_id')}).\n\n"
                 "Ghép lại cho cùng hồ sơ trẻ sẽ giữ nguyên luật và lịch sử của máy này "
-                "(không tạo máy mới trên dashboard). Nếu agent đang chạy, hãy khởi động lại "
-                "agent (hoặc service OGKAgent) sau khi ghép.\n\nTiếp tục?",
+                "(không tạo máy mới trên dashboard). "
+                + (
+                    "Ghép xong, bấm “Bắt đầu bảo vệ” để phần mềm dùng thông tin mới."
+                    if self.installed
+                    else "Nếu agent đang chạy, hãy khởi động lại agent sau khi ghép."
+                )
+                + "\n\nTiếp tục?",
                 parent=self.root,
             ):
                 return
@@ -460,15 +501,22 @@ class EnrollApp:
             )
         self._label(
             f,
-            "Cài đặt thật: chạy scripts\\install_service.bat với quyền Administrator "
-            "(dữ liệu vừa ghép sẽ được chuyển sang). Chạy thử: bấm nút bên dưới.",
+            (
+                "Bấm “Bắt đầu bảo vệ” để áp dụng ngay. Từ nay OGK tự chạy mỗi khi bật máy và luôn hiện "
+                "biểu tượng chiếc khiên ở khay để con biết phần mềm đang hoạt động."
+                if self.installed
+                else "Bản dev: bấm “Chạy thử agent (dev)” để chạy trong cửa sổ console. "
+                "Bản phát hành dùng bộ cài OGK-Setup.exe."
+            ),
             size=9,
             fg=GREY,
             pady=(8, 8),
         )
         row = tk.Frame(f, bg="white")
         row.pack(fill="x", pady=(6, 0))
-        self._button(row, "Chạy thử agent (dev)", self.start_dev_agent, BLUE)
+        self.start_btn = self._button(
+            row, "Bắt đầu bảo vệ" if self.installed else "Chạy thử agent (dev)", self.start_dev_agent, BLUE
+        )
         self._button(row, "Mở dashboard", lambda: webbrowser.open(s.get("server_url") or ""), GREY)
         self._button(row, "Đóng", self.root.destroy, GREY, side="right")
         self.status = self._label(f, "", size=9, fg=GREY, pady=(8, 0))
@@ -482,6 +530,9 @@ class EnrollApp:
             parent=self.root,
         ):
             return
+        if self.installed:
+            self._start_installed()
+            return
         try:
             self.launch_fn()
         except Exception as e:  # noqa: BLE001
@@ -493,6 +544,39 @@ class EnrollApp:
             fg=GREEN,
         )
 
+    def _start_installed(self):
+        """Khởi động lại service mất vài giây → chạy nền, giao diện không bị treo."""
+        self.start_btn.configure(state="disabled")
+        self.status.configure(text="Đang khởi động OGK...", fg=BLUE)
+        self.busy = True
+        result: "queue.Queue" = queue.Queue()
+
+        def work():
+            try:
+                self.launch_fn()
+                result.put(None)
+            except Exception as e:  # noqa: BLE001 — chuyển lỗi về luồng giao diện
+                result.put(e)
+
+        def poll():
+            try:
+                err = result.get_nowait()
+            except queue.Empty:
+                self.root.after(self.POLL_MS, poll)
+                return
+            self.busy = False
+            if err:
+                self.start_btn.configure(state="normal")
+                self.status.configure(text=f"Không khởi động được: {err}", fg=RED)
+            else:
+                self.started = True
+                self.status.configure(
+                    text="OGK đang bảo vệ máy này. Biểu tượng chiếc khiên đã hiện ở khay hệ thống.", fg=GREEN
+                )
+
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(self.POLL_MS, poll)
+
 
 def main():
     try:  # chữ nét trên màn hình DPI cao
@@ -501,7 +585,14 @@ def main():
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
         pass
+    if is_frozen() and not data_dir_writable():
+        if not relaunch_as_admin():
+            messagebox.showerror("OGK", "Cần quyền Administrator để ghép đôi máy này.")
+        return
     root = tk.Tk()
+    from agent.paths import apply_window_icon
+
+    apply_window_icon(root)
     EnrollApp(root)
     root.update_idletasks()
     w, h = root.winfo_reqwidth(), root.winfo_reqheight()

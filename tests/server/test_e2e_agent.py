@@ -165,3 +165,27 @@ def test_agent_server_end_to_end(live_server, tmp_path):
         assert db.query(AuditLog).filter(AuditLog.action == "lock_device").count() == 1
     finally:
         db.close()
+
+
+def test_unlock_request_while_locked_reaches_parent(live_server):
+    """C2: máy bị 'Khóa tức thì' → con bấm 'Xin bố mẹ mở khóa' → phụ huynh thấy yêu cầu."""
+    base, (TestingSession, _) = live_server
+    _seed(TestingSession)
+
+    from agent import config as agent_config
+    from agent.client import ServerClient
+
+    agent_config.update_config({"server_url": base})
+    client = ServerClient()
+    data = client.enroll("e2etest1")
+    login = requests.post(f"{base}/api/auth/login", data={"username": "pa", "password": "matkhau-dai-123"})
+    ph = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    r = requests.post(f"{base}/api/devices/{data['device_id']}/lock?grace_seconds=0", headers=ph)
+    assert r.status_code == 200, r.text
+
+    out = client.create_request(
+        "unlock", "Con cần nộp bài", extra_minutes=0, context={"reason": "máy đang khóa"}
+    )
+    assert out["status"] == "pending"
+    items = requests.get(f"{base}/api/requests?status=pending", headers=ph).json()["items"]
+    assert [(i["request_type"], i["reason"]) for i in items] == [("unlock", "Con cần nộp bài")]

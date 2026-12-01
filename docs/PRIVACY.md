@@ -61,7 +61,7 @@ Thư mục dữ liệu: `C:\ProgramData\OGK` khi cài dạng service (ACL chỉ 
 ## 4. Mạng: dữ liệu đi đâu
 
 - **Chỉ** tới OGK Server do phụ huynh tự cài, qua HTTPS (TLS 1.2+, chốt chứng chỉ SHA-256) và WebSocket `wss://`.
-- DNS proxy chuyển truy vấn tới **DNS gốc của chính mạng đó**: lấy từ `OGK_DNS_UPSTREAM` do `scripts/set_dns.bat` lưu lại, hoặc từ registry của Windows. Đây chính là máy chủ máy tính vẫn dùng khi chưa cài OGK. Nếu không dò được, agent dùng hằng dự phòng `DNS_UPSTREAM_HOST` trong `shared/constants.py`; phụ huynh có thể đổi hằng này hoặc đặt `dns_upstream` trong `config.json`.
+- DNS proxy chuyển truy vấn tới **DNS gốc của chính mạng đó**: bản cài tự đọc DNS gốc của từng card mạng trước khi đặt 127.0.0.1 (lưu trong `dns_backup.json` để trả lại khi gỡ); cách cài cũ lấy từ `OGK_DNS_UPSTREAM` do `scripts/set_dns.bat` lưu lại, hoặc từ registry của Windows. Đây chính là máy chủ máy tính vẫn dùng khi chưa cài OGK. Nếu không dò được, agent dùng hằng dự phòng `DNS_UPSTREAM_HOST` trong `shared/constants.py`; phụ huynh có thể đổi hằng này hoặc đặt `dns_upstream` trong `config.json`.
 - Không có analytics, không có telemetry, không gọi API của bên thứ ba.
 
 ## 5. Quyền của trẻ (NT5)

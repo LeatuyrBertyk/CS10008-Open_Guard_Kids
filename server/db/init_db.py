@@ -133,7 +133,96 @@ def ensure_schema() -> bool:
     reset = migrate_or_reset()
     Base.metadata.create_all(bind=_engine())
     add_missing_columns()
+    ensure_autoincrement()
     return reset
+
+
+def _backup_copy(tag: str) -> Path:
+    """Sao lưu nguyên file DB (gộp WAL trước) thành <tên>.<tag>-<thời gian>.db."""
+    db_path = _db_path()
+    try:
+        c = sqlite3.connect(str(db_path))
+        c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        c.close()
+    except sqlite3.Error:
+        pass
+    backup = db_path.with_name(f"{db_path.stem}.{tag}-{datetime.now():%Y%m%d-%H%M%S}.db")
+    shutil.copy2(str(db_path), str(backup))
+    return backup
+
+
+def ensure_autoincrement() -> list:
+    """Chuyển các bảng tạo từ phiên bản cũ (thiếu AUTOINCREMENT) sang AUTOINCREMENT.
+
+    Không có AUTOINCREMENT, SQLite cấp lại id lớn nhất vừa bị xóa → hồ sơ trẻ /
+    máy mới "thừa kế" nhật ký của hồ sơ đã xóa. SQLite không cho ALTER để thêm
+    AUTOINCREMENT nên làm theo quy trình dựng lại bảng chính thức của SQLite
+    (https://www.sqlite.org/lang_altertable.html#otheralter): tắt khóa ngoại →
+    tạo bảng mới → chép dữ liệu → xóa bảng cũ → đổi tên → tạo lại index →
+    kiểm tra khóa ngoại → commit; lỗi thì rollback. Có sao lưu trước khi làm.
+    Trả về danh sách bảng đã chuyển.
+    """
+    import re
+
+    from sqlalchemy.dialects import sqlite as sqlite_dialect
+    from sqlalchemy.schema import CreateIndex, CreateTable
+
+    db_path = _db_path()
+    if not db_path.exists():
+        return []
+    conn = sqlite3.connect(str(db_path))
+    try:
+        existing = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE type='table'").fetchall())
+    finally:
+        conn.close()
+    todo = [
+        t
+        for t in Base.metadata.sorted_tables
+        if t.name in existing and "AUTOINCREMENT" not in (existing[t.name] or "").upper()
+    ]
+    if not todo:
+        return []
+
+    _engine().dispose()
+    backup = _backup_copy("pre-autoinc")
+    dialect = sqlite_dialect.dialect()
+    conn = sqlite3.connect(str(db_path), isolation_level=None)
+    try:
+        conn.execute("PRAGMA foreign_keys=OFF")
+        fk_before = set(conn.execute("PRAGMA foreign_key_check").fetchall())
+        conn.execute("BEGIN")
+        try:
+            for t in todo:
+                old_cols = {r[1] for r in conn.execute(f'PRAGMA table_info("{t.name}")').fetchall()}
+                cols = ", ".join(f'"{c.name}"' for c in t.columns if c.name in old_cols)
+                tmp = f"{t.name}__autoinc"
+                ddl = str(CreateTable(t).compile(dialect=dialect)).strip()
+                ddl, n = re.subn(
+                    rf'^CREATE TABLE ("?){re.escape(t.name)}\1 \(', f'CREATE TABLE "{tmp}" (', ddl, count=1
+                )
+                if n != 1:
+                    raise RuntimeError(f"không đọc được câu lệnh tạo bảng {t.name}")
+                conn.execute(ddl)
+                conn.execute(f'INSERT INTO "{tmp}" ({cols}) SELECT {cols} FROM "{t.name}"')
+                conn.execute(f'DROP TABLE "{t.name}"')
+                conn.execute(f'ALTER TABLE "{tmp}" RENAME TO "{t.name}"')
+                for idx in t.indexes:
+                    conn.execute(str(CreateIndex(idx).compile(dialect=dialect)))
+            fk_after = set(conn.execute("PRAGMA foreign_key_check").fetchall())
+            if fk_after - fk_before:
+                raise RuntimeError(f"vi phạm khóa ngoại sau khi chuyển: {sorted(fk_after - fk_before)[:5]}")
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+    finally:
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.close()
+    print(
+        f"      (migration) bật AUTOINCREMENT cho {len(todo)} bảng (id đã xóa không bị cấp lại); "
+        f"sao lưu: {backup.name}"
+    )
+    return [t.name for t in todo]
 
 
 def create_all_tables() -> None:

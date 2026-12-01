@@ -15,7 +15,14 @@
 | **F5 Bảo mật** | scrypt; **TOTP hai lớp**; phiên phía server với cookie HttpOnly + CSRF; khóa tài khoản sau 5 lần sai; vai trò child-view chỉ đọc; chống IDOR; AES-256-GCM cho trường nhạy cảm; TLS 1.2+ và chốt chứng chỉ; token thiết bị 15 phút + refresh xoay vòng; bí mật lưu bằng DPAPI; không chế độ ẩn |
 | **NT1–NT6** | Khay luôn hiện; tối thiểu dữ liệu; nút "Xin thêm giờ" / "Con nghĩ bị chặn nhầm"; popup và **trang chặn** ghi lý do và người đặt luật; trẻ xem cùng báo cáo và nhật ký; số 111/113/114/115 luôn hiện |
 
-## Chạy nhanh (demo trên 1 máy)
+## Cài đặt (người dùng)
+
+1. **Máy phụ huynh:** chạy server (xem [docs/installation.md §3](docs/installation.md#3-server)), mở dashboard → Đăng ký → Thêm hồ sơ trẻ → "Tạo mã ghép đôi".
+2. **Máy của trẻ:** chạy **OGK-Setup.exe** (Windows 10/11, không cần Python) → đọc điều kiện sử dụng → Cài đặt.
+3. Cửa sổ **Ghép đôi OGK** mở ra: nhập địa chỉ server + mã → **Ghép đôi** → **Bắt đầu bảo vệ**. Biểu tượng 🛡️ hiện ở khay, lọc web tự bật.
+4. Gỡ: Settings → Apps → OGK → Uninstall (DNS được trả về như cũ).
+
+## Chạy nhanh từ mã nguồn (demo trên 1 máy, dành cho nhóm phát triển)
 
 ```bash
 conda env create -f environment.yml && conda activate computer_network
@@ -32,7 +39,9 @@ Bước 3 cũng làm được bằng dòng lệnh: `python -m agent.enroll --cod
 
 Hoặc dùng `python -m server.db.init_db` để tạo sẵn admin và phụ huynh demo (mật khẩu sinh ngẫu nhiên, chỉ in ra một lần).
 
-Cài thật (HTTPS, chốt chứng chỉ, Windows Service, lọc DNS): xem [docs/installation.md](docs/installation.md).
+Cài thật (HTTPS, chốt chứng chỉ, OGK-Setup.exe): xem [docs/installation.md](docs/installation.md).
+
+Build bộ cài: `powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1` → `dist\OGK-Setup-<phiên bản>.exe` (cần Inno Setup 6.3+).
 
 ## Kiểm thử
 
@@ -47,7 +56,7 @@ ruff check . && ruff format --check .   # kiểm tra định dạng mã (PEP 8, 
 
 | Tệp | Nội dung |
 |---|---|
-| [docs/installation.md](docs/installation.md) | Cài đặt server, agent, service, DNS, HTTPS + `--pin` |
+| [docs/installation.md](docs/installation.md) | Cài đặt server, OGK-Setup.exe, ghép đôi, HTTPS + chốt chứng chỉ, build bộ cài |
 | [docs/usage.md](docs/usage.md) | Hướng dẫn cho phụ huynh và cho trẻ |
 | [docs/architecture.md](docs/architecture.md) | Kiến trúc, luồng, module, ánh xạ nguyên tắc |
 | [docs/api.md](docs/api.md) | REST, WebSocket, API cục bộ |
@@ -60,7 +69,9 @@ ruff check . && ruff format --check .   # kiểm tra định dạng mã (PEP 8, 
 
 ```
 agent/      OGK Agent (máy của trẻ): service, screentime, app_controller, dns_proxy,
-            block_page, clock, heartbeat, ws_client, local_server, tray_ui, enroll
+            dns_setup, block_page, clock, heartbeat, ws_client, local_server, tray_ui,
+            enroll, installer, paths
+packaging/  đóng gói: PyInstaller (ogk.spec), Inno Setup (ogk.iss), build_windows.ps1
 server/     OGK Server (FastAPI): routers/, services/, db/, templates/ + static/ (dashboard),
             auth, tls, totp, crypto_fields
 shared/     dùng chung: hằng số, lược đồ, phân loại, lịch 7×48, ký policy, DPAPI, kho bí mật
@@ -84,8 +95,8 @@ pyproject.toml   cấu hình pytest + ruff
 | `OGK_ENV` | development | `production` tắt `/docs` và auto-reload; **bắt buộc HTTPS** (từ chối khởi động nếu không) |
 | `OGK_TLS_EXTERNAL` / `OGK_ALLOW_INSECURE_HTTP` | false | Production sau reverse proxy có TLS / cho phép HTTP trần trong lab |
 | `OGK_TZ_OFFSET_MINUTES` | múi giờ của máy server | Độ lệch giờ so với UTC (Việt Nam: `420`), dùng để tính "hôm nay" cho phút được cộng thêm |
-| `OGK_AGENT_DATA_DIR` | `agent/` (dev), `C:\ProgramData\OGK` (service) | Thư mục dữ liệu agent |
-| `OGK_DNS_UPSTREAM` | DNS gốc của mạng | Upstream cho DNS proxy (`set_dns.bat` tự đặt) |
+| `OGK_AGENT_DATA_DIR` | `agent/` (dev), `C:\ProgramData\OGK` (bản cài) | Thư mục dữ liệu agent |
+| `OGK_DNS_UPSTREAM` | DNS gốc của mạng | Upstream cho DNS proxy (bản cài tự xác định; dùng cho cách cài cũ bằng `set_dns.bat`) |
 
 ## License
 

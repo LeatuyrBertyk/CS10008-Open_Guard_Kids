@@ -16,6 +16,10 @@
             <p class="muted">Phần mềm chỉ ghi tên trang (vd: wikipedia.org), không ghi em đọc gì hay gõ gì.</p></div>
     </div>
 
+    <div class="card"><h3>Nhiệm vụ bố mẹ giao</h3><div id="tasks"></div>
+        <p class="muted">Làm xong thì mở biểu tượng 🛡️ ở góc màn hình → tab “Nhiệm vụ” → bấm “Con làm xong rồi”.
+            Bố mẹ đồng ý thì em được cộng thêm giờ cho hôm nay.</p></div>
+
     <div class="card"><h3>Luật hiện tại</h3><div id="rules"></div></div>
 
     <div class="card"><h3>Yêu cầu em đã gửi</h3><div id="requests"></div></div>
@@ -40,6 +44,21 @@ const CHILD_ID = Number(document.querySelector(".detail-page").dataset.childId);
 const esc = OGK.escapeHtml;
 const DAY_VI = { mon: "Thứ 2", tue: "Thứ 3", wed: "Thứ 4", thu: "Thứ 5", fri: "Thứ 6", sat: "Thứ 7", sun: "Chủ nhật" };
 const ST_VI = { pending: "Bố mẹ chưa trả lời", approved: "Đồng ý", rejected: "Chưa đồng ý" };
+const TASK_VI = { open: "Đang giao", submitted: "Đã báo xong — chờ bố mẹ duyệt", done: "Đã xong, đã được thưởng" };
+
+async function loadTasks() {
+    const box = document.getElementById("tasks");
+    try {
+        const r = await OGK.json(`/api/children/${CHILD_ID}/tasks`);
+        const items = (r.items || []).filter(t => t.status !== "cancelled");
+        box.innerHTML = items.length ? "<ul>" + items.map(t =>
+            `<li><b>${esc(t.title)}</b> (+${Number(t.reward_minutes)} phút) — ${esc(TASK_VI[t.status] || t.status)}
+             <span class="muted">· giao lúc ${OGK.formatDate(t.created_at)}</span></li>`).join("") + "</ul>"
+            : `<p class="muted">Hiện chưa có nhiệm vụ nào.</p>`;
+    } catch (e) {
+        box.innerHTML = `<p class="muted">Không tải được nhiệm vụ: ${esc(e.message)}</p>`;
+    }
+}
 
 function stat(label, value) {
     return `<div class="stat"><div class="k">${esc(label)}</div><div class="v">${esc(value)}</div></div>`;
@@ -93,6 +112,7 @@ async function load() {
             `<li>${OGK.formatDate(q.created_at)} — ${q.request_type === "extra_time" ? `xin thêm ${q.extra_minutes} phút` : q.request_type === "task_done" ? `báo xong nhiệm vụ (+${q.extra_minutes} phút)` : q.request_type === "unlock" ? "xin chưa khóa / mở khóa máy" : "báo bị chặn nhầm"}:
              “${esc(q.reason)}” → <b>${esc(ST_VI[q.status] || q.status)}</b>${q.parent_response ? ` — bố mẹ nhắn: “${esc(q.parent_response)}”` : ""}</li>`).join("") + "</ul>"
             : `<p class="muted">Em chưa gửi yêu cầu nào.</p>`;
+        await loadTasks();
     } catch (e) {
         document.getElementById("hello").textContent = "Không tải được: " + e.message;
     }

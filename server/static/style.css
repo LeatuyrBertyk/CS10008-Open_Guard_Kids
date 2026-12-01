@@ -275,3 +275,6 @@ a:visited { color: var(--primary); }
 
 .card ul, .notice ul { padding-left: 22px; margin: 6px 0; }
 .card li { margin: 3px 0; }
+
+/* Nút bị tắt (vd "Mở khóa" khi máy không khóa) */
+button:disabled, .btn-small:disabled { opacity: 0.45; cursor: not-allowed; }

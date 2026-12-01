@@ -40,7 +40,7 @@ OGK đáp ứng như sau:
 | **Không có chế độ ẩn.** Không tham số dòng lệnh hay cấu hình nào tắt được biểu tượng khay | `agent/main.py`, `agent/tray_ui.py` |
 | **Không hiển thị được biểu tượng → agent tự dừng.** Ở chế độ dev, khay lỗi thì tiến trình thoát với mã 2. Ở chế độ service, nếu không có khay báo về trong 180 giây khi người dùng đã đăng nhập, agent gửi cảnh báo `tray_unavailable` cho phụ huynh, mở khóa máy rồi dừng | `AgentCore._tray_watchdog`, `_stop_no_tray` trong `agent/service.py` |
 | Thông báo khi khởi động: "Phần mềm quản lý của bố mẹ đang chạy" | `TrayUI._show_startup_notification` |
-| Service tên `OGKAgent` hiện công khai trong `services.msc` và Task Manager. Gỡ được hoàn toàn bằng `scripts\uninstall_service.bat` | `scripts/` |
+| Service tên `OGKAgent` hiện công khai trong `services.msc` và Task Manager. OGK hiện trong Settings → Apps và gỡ được hoàn toàn bằng Uninstall (trả lại DNS, xóa service và khay) | `packaging/ogk.iss`, `agent/installer.py` |
 | Đăng ký tài khoản phụ huynh phải tích xác nhận là người giám hộ và sẽ cho con biết | `server/templates/register.html` |
 | Ghép đôi máy cần mã một lần (hết hạn sau 10 phút) do phụ huynh tạo. Người cài phải đọc điều kiện và xác nhận ngay tại máy (tích ô trong cửa sổ hoặc gõ `y`); nút Ghép đôi bị khóa cho tới khi tích | `agent/enroll_gui.py`, `agent/enroll.py` |
 | Trẻ xem được mọi thay đổi của phụ huynh (nhật ký không sửa được) | `/audit`, tab "Bố mẹ đã thay đổi gì" |

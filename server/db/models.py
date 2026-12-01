@@ -476,3 +476,15 @@ class AuditLog(Base):
 
     def __repr__(self):
         return f"<AuditLog id={self.id} action={self.action} user={self.username}>"
+
+
+# ==========================================
+# Không bao giờ cấp lại id đã xóa
+# ==========================================
+# SQLite mặc định (không có AUTOINCREMENT) dùng lại id lớn nhất vừa bị xóa: xóa
+# hồ sơ trẻ id 2 rồi tạo trẻ mới → trẻ mới cũng là id 2, thấy cả nhật ký
+# "xóa toàn bộ dữ liệu" (target child:2) của hồ sơ cũ — kể cả khi hồ sơ cũ thuộc
+# phụ huynh KHÁC. AUTOINCREMENT bảo đảm id chỉ tăng. DB cũ được chuyển đổi bởi
+# server/db/init_db.py: ensure_autoincrement().
+for _table in Base.metadata.tables.values():
+    _table.dialect_options["sqlite"]["autoincrement"] = True

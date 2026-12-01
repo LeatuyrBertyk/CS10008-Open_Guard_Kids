@@ -24,11 +24,27 @@ Chế độ service tách thành hai tiến trình:
 - service chạy với quyền SYSTEM;
 - khay chạy dưới quyền người dùng và báo hoạt động (thời gian rảnh tay, màn hình khóa, PID cửa sổ đang dùng) cho service qua `POST /activity`.
 
+### Đóng gói và cài đặt (OGK-Setup.exe)
+
+Máy của trẻ không cần Python. PyInstaller (onedir, `packaging/ogk.spec`) tạo hai exe dùng chung thư viện; Inno Setup (`packaging/ogk.iss`) gói thành bộ cài.
+
+| Thành phần | Vai trò |
+|---|---|
+| `C:\Program Files\OGK\OGK.exe --service` | Windows Service `OGKAgent` (LocalSystem, tự khởi động, tự chạy lại khi lỗi) |
+| `OGK.exe --tray` | Khay, tự chạy khi đăng nhập (`HKLM\...\Run\OGKTray`); service cũng chạy lại khay trong phiên người dùng nếu cần |
+| `OGK.exe --install` / `--cleanup` | Bộ cài gọi sau khi chép tệp / khi gỡ: tạo `C:\ProgramData\OGK` + ACL, đăng ký service; gỡ thì dừng service, trả DNS, xóa service (`agent/installer.py`) |
+| `OGK-GhepDoi.exe` | Cửa sổ ghép đôi (lối tắt "Ghép đôi OGK"); nút "Bắt đầu bảo vệ" khởi động lại service và mở khay |
+
+- `agent/paths.py` quyết định chỗ đặt dữ liệu: bản cài → `%ProgramData%\OGK`, dev → `agent\`; `OGK_AGENT_DATA_DIR` luôn được ưu tiên.
+- Kiểm tra danh tính khay ở bản cài: tiến trình phải đúng `OGK.exe` trong thư mục cài (chỉ Administrators ghi được) với cờ `--tray`.
+- Chưa ghép đôi thì service chỉ chờ (5 giây kiểm tra một lần), không chặn và không đổi DNS.
+- **Lọc DNS tự động** (`agent/dns_setup.py`, chỉ ở chế độ service): khi DNS proxy mở được cổng 53, service lưu DNS gốc của từng card vào `dns_backup.json`, đặt DNS = 127.0.0.1/::1, chuyển truy vấn hợp lệ tới DNS gốc; áp lại mỗi 60 giây (card mới, đổi Wi-Fi). Khi service dừng thì trả lại DNS gốc (không có bản lưu → về DHCP).
+
 ## Luồng chính
 
 1. **Ghép đôi.**
    - Phụ huynh tạo mã 8 ký tự, dùng một lần, hạn 10 phút.
-   - Trên máy trẻ, phụ huynh mở cửa sổ ghép đôi `agent.enroll_gui` (hoặc lệnh `agent.enroll`). Cả hai dùng chung lõi `enroll.enroll_device()`: hiển thị điều kiện để xác nhận, rồi gửi `POST /api/devices/enroll`.
+   - Trên máy trẻ, phụ huynh mở cửa sổ ghép đôi "Ghép đôi OGK" (`agent.enroll_gui`; nhóm phát triển còn có lệnh `agent.enroll`). Cả hai dùng chung lõi `enroll.enroll_device()`: hiển thị điều kiện để xác nhận, rồi gửi `POST /api/devices/enroll`.
    - Agent nhận access token (15 phút), refresh token (xoay vòng) và khóa ký policy riêng của máy. Cả ba được lưu DPAPI trong `credentials.bin`.
    - **Ghép lại cùng máy.** Server so dấu vân tay (SHA-256 của MachineGuid + tên máy) trong phạm vi các hồ sơ trẻ của phụ huynh tạo mã. Cùng hồ sơ trẻ → dùng lại bản ghi thiết bị (giữ luật, lịch sử, nhiệm vụ), tăng `token_version` và xóa refresh cũ nên token cũ mất hiệu lực, audit `device_reenroll`. Bản ghi khác của cùng máy (vd đã chuyển sang hồ sơ trẻ khác) bị thu hồi. Không bao giờ đụng thiết bị của gia đình khác.
 2. **Áp dụng luật.**
@@ -62,6 +78,8 @@ Chế độ service tách thành hai tiến trình:
 | `heartbeat.py`, `ws_client.py`, `client.py` | Liên lạc với server; chốt chứng chỉ SHA-256; làm mới token |
 | `events.py`, `local_cache.py` | Hàng đợi sự kiện, cảnh báo, thống kê "hôm nay" |
 | `activity.py`, `lock_state.py`, `notifications.py` | Đo hoạt động người dùng, mô hình lý do khóa, lịch sử thông báo chặn |
+| `dns_setup.py` | Đặt/trả DNS của các card mạng (PowerShell), lưu bản gốc, chọn upstream theo mạng hiện tại |
+| `installer.py`, `paths.py`, `main.py` | Các chế độ của `OGK.exe` (service, khay, cài, gỡ, tự kiểm tra); ACL thư mục dữ liệu; đăng ký service (pywin32); đường dẫn dev/bản cài |
 | `local_server.py`, `tray_ui.py` | API cục bộ có token; biểu tượng khay, popup, màn khóa, 6 tab (có tab Nhiệm vụ; nội dung cuộn được) |
 
 ### Server (`server/`)

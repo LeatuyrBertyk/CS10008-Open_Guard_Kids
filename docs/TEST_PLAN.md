@@ -49,7 +49,7 @@ Mỗi mục trong spec có ít nhất một mã test. Cột "Cách" dùng ký hi
 | ID | Spec | Cách | Kỳ vọng |
 |---|---|---|---|
 | X1 | Không đọc tin nhắn/email/tài liệu | S (grep đọc tệp người dùng) | Không có |
-| X2 | Không ẩn tiến trình/dịch vụ, không chống gỡ kiểu mã độc | S | Không có; gỡ dịch vụ bằng script công khai |
+| X2 | Không ẩn tiến trình/dịch vụ, không chống gỡ kiểu mã độc | S | Không có; gỡ được trong Settings → Apps |
 | X3 | Không gửi dữ liệu tới bên thứ ba (kể cả CDN, font, analytics trên dashboard) | S (grep `http(s)://` trong template/static/agent) | Chỉ có server của chính mình |
 | X4 | Tài liệu nêu phạm vi sử dụng hợp pháp + cần đồng ý | S | `LEGAL_USE.md`, đồng ý khi ghép đôi |
 
@@ -184,7 +184,7 @@ Script: `tp_server.py` (36 kiểm tra, quét tự động mọi route ghi/đọc
 - Sự kiện chỉnh đồng hồ đi kênh `alerts` riêng, không thêm `type` thứ 10 vào lược đồ sự kiện.
 - `/child/{id}` trả khung HTML (không có dữ liệu) cho người không có quyền; dữ liệu chỉ tải qua API, mà API trả 403.
 - Hạn chế còn lại: bộ đếm **ngân sách theo nhóm** (theo ứng dụng ở cửa sổ trước) vẫn tạm tính 5 phút rảnh đầu tiên (spec không đặt ngưỡng sai số cho bộ đếm này); trang chặn chỉ hiện với http.
-- Cần kiểm thủ công khi cài thật: ACL `C:\ProgramData\OGK` (đặt bằng `icacls` trong `install_service.bat`), tài khoản trẻ không thuộc Administrators, `nslookup` + trình duyệt cho SafeSearch.
+- Cần kiểm thủ công khi cài thật: ACL `C:\ProgramData\OGK` (đặt bằng `icacls` khi cài — xem I3 ở mục bộ cài), tài khoản trẻ không thuộc Administrators, `nslookup` + trình duyệt cho SafeSearch.
 
 ### Bổ sung: cửa sổ ghép đôi cho phụ huynh (A7b)
 
@@ -202,3 +202,37 @@ Script: `tp_server.py` (36 kiểm tra, quét tự động mọi route ghi/đọc
 | Thư mục dữ liệu không ghi được (đã cài service, không phải Administrator) → báo chạy với quyền Administrator | U | PASS |
 
 Test: `tests/server/test_enroll_core.py`; E2E `t_gui_enroll.py` (16/16, uvicorn + DB tạm, điều khiển cửa sổ bằng mã).
+
+### Bổ sung: bộ cài OGK-Setup.exe (máy của trẻ không cần Python)
+
+Giảng viên yêu cầu sản phẩm như ứng dụng thật, người dùng không làm việc với dòng lệnh. Máy của trẻ giờ dùng `OGK-Setup.exe` (PyInstaller + Inno Setup, xem `docs/architecture.md` mục "Đóng gói và cài đặt").
+
+**Đã kiểm trên máy phát triển (không cài):**
+
+| ID | Kiểm tra | Cách | Kết quả |
+|---|---|---|---|
+| P1 | `paths`: bản cài → `%ProgramData%\OGK`, dev → `agent\`, `OGK_AGENT_DATA_DIR` ưu tiên | U (giả lập `sys.frozen`) | PASS |
+| P2 | Danh tính khay bản cài: chỉ nhận đúng `OGK.exe` trong thư mục cài + `--tray`; bản sao exe ở chỗ khác, python giả, thiếu `--tray` hoặc kèm cờ chế độ khác → từ chối | U | PASS |
+| P3 | `dns_setup`: dựng lệnh đặt/trả DNS, lưu bản gốc, card mới bật, DNS loopback sót lại, card không có DNS tĩnh → DHCP, upstream theo mạng | U (runner giả, không chạy PowerShell) | PASS |
+| P4 | Service chưa ghép → chờ, không chạy lõi; DNS chỉ đặt ở chế độ service và luôn trả khi dừng | U | PASS |
+| P5 | Lệnh ACL (`icacls`), đường dẫn service, hành động khi lỗi (restart 5/10/30 giây) | U (chỉ dựng lệnh) | PASS |
+| P6 | Cửa sổ ghép đôi bản cài: nút "Bắt đầu bảo vệ" gọi khởi động service; lỗi → báo và cho bấm lại | U | PASS |
+| P7 | Build PyInstaller + `OGK.exe --selftest` (nạp mọi module, Tcl/Tk đúng phiên bản) | S | PASS |
+| P8 | Bản build thật: `OGK-GhepDoi.exe` ghép với server tạm; `OGK.exe --tray` thật được lõi chấp nhận; khay giả bằng python bị từ chối | E (`t_frozen.py`, thư mục dữ liệu tạm) | PASS 12/12 |
+
+Test: `tests/agent/test_packaging.py`.
+
+**Phải kiểm trên máy ảo / máy thử (bộ cài đổi DNS và cài service — không chạy trên máy đang code):**
+
+| ID | Kiểm tra | Kỳ vọng |
+|---|---|---|
+| I1 | Chạy `OGK-Setup.exe` | Hỏi UAC; trang điều kiện sử dụng tiếng Việt; cài vào `C:\Program Files\OGK`; Start menu có "Ghép đôi OGK" |
+| I2 | `services.msc` ngay sau khi cài (chưa ghép) | `OGKAgent` Running, Automatic; DNS chưa đổi |
+| I3 | `icacls C:\ProgramData\OGK` | SYSTEM, Administrators: F; Users: RX; `local_token.txt`: Users R |
+| I4 | Ghép đôi → "Bắt đầu bảo vệ" | Khay 🛡️ hiện; dashboard thấy máy trực tuyến |
+| I5 | Đăng nhập tài khoản **Standard** | Khay tự chạy; không mở được cửa sổ ghép đôi nếu không có mật khẩu admin; không dừng được service |
+| I6 | `Get-DnsClientServerAddress` | Card đang bật = 127.0.0.1 / ::1; `nslookup` tên miền bị chặn → `127.0.0.2` hoặc `0.0.0.0`, trình duyệt không vào được |
+| I7 | Khởi động lại máy | Service + khay tự chạy, luật vẫn áp dụng |
+| I8 | Tắt khay (thoát tiến trình) | Service chạy lại khay (báo phụ huynh `tray_restarted`); quá 3 lần thì mở khóa, trả DNS, dừng |
+| I9 | Cài lại bản mới đè lên | Không phải ghép lại; service chạy với bản mới |
+| I10 | Gỡ trong Settings → Apps | Service biến mất; DNS về như trước khi cài; hỏi xóa `C:\ProgramData\OGK` |

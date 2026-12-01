@@ -1,14 +1,17 @@
 """Service tổng hợp báo cáo cho dashboard (mô hình 1 phụ huynh : n trẻ : m thiết bị)."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
-from server.db.models import Child, Device
+from server.db.models import Child, Device, DeviceCommand
 from server.services import event_service, policy_service
 
 ONLINE_THRESHOLD_SECONDS = 150  # > 2 nhịp heartbeat 60s
+# Sau khi máy NHẬN lệnh khóa: còn coi là "sắp khóa" thêm 120 giây ngoài thời
+# gian đếm ngược, đủ để heartbeat kế tiếp báo is_locked về server
+LOCK_PENDING_SLACK_SECONDS = 120
 
 
 def is_online(device: Device) -> bool:
@@ -16,6 +19,32 @@ def is_online(device: Device) -> bool:
         bool(device.last_seen)
         and (datetime.utcnow() - device.last_seen).total_seconds() < ONLINE_THRESHOLD_SECONDS
     )
+
+
+def lock_pending(db: Session, device: Device) -> bool:
+    """Phụ huynh vừa bấm khóa nhưng máy chưa báo là đã khóa (đang đếm ngược,
+    máy offline chưa nhận lệnh, hoặc chưa tới nhịp heartbeat kế tiếp).
+
+    Dùng để bật nút "Hủy lệnh khóa" / cho phép mở khóa; máy không khóa và
+    không có lệnh khóa chờ thì nút "Mở khóa" bị tắt (không gửi lệnh vô nghĩa).
+    """
+    if device.is_locked:
+        return False
+    last = (
+        db.query(DeviceCommand)
+        .filter(DeviceCommand.device_id == device.id, DeviceCommand.action.in_(("lock_now", "unlock")))
+        .order_by(DeviceCommand.created_at.desc(), DeviceCommand.id.desc())
+        .first()
+    )
+    if not last or last.action != "lock_now":
+        return False
+    if last.delivered_at is None:
+        # Chưa được agent xác nhận (heartbeat kế tiếp) hoặc máy offline: lệnh còn
+        # trong hàng đợi — hàng đợi giữ lệnh 7 ngày (devices.COMMAND_REDELIVER_DAYS)
+        return datetime.utcnow() - last.created_at < timedelta(days=7)
+    grace = int((last.payload or {}).get("grace_seconds") or 0)
+    deadline = last.delivered_at + timedelta(seconds=grace + LOCK_PENDING_SLACK_SECONDS)
+    return datetime.utcnow() < deadline
 
 
 def device_to_dict(db: Session, device: Device, with_policy: bool = False) -> dict:
@@ -26,6 +55,7 @@ def device_to_dict(db: Session, device: Device, with_policy: bool = False) -> di
         "last_seen": device.last_seen.isoformat() if device.last_seen else None,
         "is_online": is_online(device),
         "is_locked": bool(device.is_locked),
+        "lock_pending": lock_pending(db, device),
         "usage_today": device.last_usage_minutes,
         "is_active": bool(device.is_active),
     }

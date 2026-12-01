@@ -26,8 +26,9 @@ _lock = threading.RLock()
 
 
 def data_dir() -> Path:
-    env = os.environ.get("OGK_AGENT_DATA_DIR")
-    d = Path(env) if env else PROJECT_ROOT / "agent"
+    from agent.paths import default_data_dir
+
+    d = default_data_dir()
     d.mkdir(parents=True, exist_ok=True)
     return d
 
