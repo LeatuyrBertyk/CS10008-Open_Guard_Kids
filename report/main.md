@@ -1,0 +1,394 @@
+# CS10008 - Computer Network - Open Guard Kids
+_OGK Parental Control - A transparent, privacy-preserving parental control system_
+
+| Thông tin | Chi tiết |
+|---|---|
+| **Sản phẩm** | OGK Parental Control - Phiên bản `1.0.0` |
+| **Giảng viên hướng dẫn** | Đỗ Hoàng Cường |
+| **Nhóm thực hiện** | Phan Gia Lộc - Nguyễn Cao Quốc Thắng - Đặng Ngọc Sang |
+| **Thời gian thực hiện** | Học kỳ I, năm học 2026-2027 |
+
+## Tóm tắt
+
+Trong bối cảnh máy tính cá nhân và Internet trở thành công cụ học tập thiết yếu của trẻ em, bài toán kiểm soát thời gian sử dụng và lọc nội dung trực tuyến đặt ra xung đột giữa hiệu quả thực thi và quyền riêng tư. Phần lớn giải pháp thương mại hiện nay vận hành theo mô hình đóng, lưu trữ trên đám mây bên thứ ba, thiếu minh bạch hai chiều và đôi khi áp dụng kỹ thuật tương tự phần mềm gián điệp (chụp màn hình, đọc tiêu đề cửa sổ, giải mã HTTPS MITM). Nhóm thực hiện đồ án Open Guard Kids (OGK) theo triết lý *"công cụ đồng hành, không phải phần mềm theo dõi lén"*. Hệ thống áp dụng kiến trúc tách đặc quyền hai tiến trình Windows (`Session 0 LocalSystem` và `User Session Tray UI`), đi kèm hai bộ cài độc lập cho máy phụ huynh (`OGK-PhuHuynh-Setup`, chạy server hai cổng) và máy của trẻ (`OGK-Setup`). Kênh truyền bảo mật kết hợp HTTPS TLS 1.2+ chốt chứng chỉ SHA-256, WebSocket thời gian thực (`< 5s`), đồng hồ tin cậy theo nguyên lý Cristian, bộ đếm thời gian hiệu dụng hoàn trả quãng rảnh, DNS Proxy cục bộ (kèm ngắt kết nối TCP `SetTcpEntry` và tắt QUIC/DoH trên Edge/Chrome để chặn tức thì không MITM HTTPS), cùng lớp bảo mật nhiều tầng (`scrypt`, TOTP RFC 6238, AES-256-GCM, HMAC-SHA256 khóa riêng từng máy). Kết quả kiểm thử tự động trên toàn hệ thống và tập chuẩn 70 tên miền đạt Accuracy = 97,14%, Precision = 100%, Recall = 96,00%, F1-Score = 97,96%, FPR = 0%, độ trễ WebSocket 0,11-0,13s và sai số đếm giờ 0 đến -30s/giờ.
+
+_Từ khóa:_ Parental Control, Network Security, Privacy-Preserving Systems, Local DNS Proxy, WebSocket, Certificate Pinning, Privilege Separation, STRIDE.
+
+## Danh mục các từ viết tắt và ký hiệu
+
+| Ký hiệu | Diễn giải và ngữ cảnh sử dụng |
+|---|---|
+| ACL / DPAPI | Access Control List (`icacls` cho `C:\ProgramData\OGK`) / Windows Data Protection API bọc `credentials.bin` |
+| AEAD / HMAC | Mã hóa xác thực `AES-256-GCM` cho cột DB / Mã xác thực thông điệp `HMAC-SHA256` (RFC 2104) ký chính sách |
+| CSRF / IDOR / RBAC | Double-Submit Cookie chống giả mạo yêu cầu / Chống truy cập trái phép theo `{id}` / Phân quyền 3 vai trò |
+| DoH / QUIC | DNS-over-HTTPS (RFC 8484) / HTTP/3 UDP - bị vô hiệu hóa để không vượt lọc DNS và cắt TCP |
+| eTLD+1 | Tên miền đăng ký gốc tối thiểu hóa dữ liệu, ví dụ `youtube.com` |
+| FSM / WAL | Máy trạng thái hữu hạn (khóa máy, nhiệm vụ) / Write-Ahead Logging của SQLite |
+| MITM / TLS / WSS | Tấn công xen giữa trên LAN - phòng thủ bằng TLS ≥ 1.2, WSS và chốt chứng chỉ SHA-256 |
+| STRIDE | Spoofing, Tampering, Repudiation, Info Disclosure, Denial of Service, Elevation of Privilege |
+| TOTP / KDF | Xác thực hai lớp RFC 6238 (2FA) / Hàm băm chống phần cứng `scrypt` (RFC 7914) |
+| $T_{\text{eff}},\ \theta,\ \epsilon$ | Thời gian dùng hiệu dụng, ngưỡng rảnh ($300\text{s}$), sai số đo thời gian |
+| $TP, FP, TN, FN$ | Các thành phần ma trận nhầm lẫn đánh giá bộ lọc nội dung web |
+
+---
+
+## Mục lục
+
+1. [Chương 1: Đặt vấn đề, mục tiêu và cơ sở pháp lý, đạo đức](#ch1-problem)
+2. [Chương 2: Cơ sở lý thuyết và khảo sát các giải pháp liên quan](#ch2-theory)
+3. [Chương 3: Kiến trúc hệ thống và mô hình phân tách đặc quyền](#ch3-architecture)
+4. [Chương 4: Đặc tả hình thức giao thức truyền thông](#ch4-protocol)
+5. [Chương 5: Thiết kế cơ sở dữ liệu và mô hình quyền riêng tư](#ch5-database)
+6. [Chương 6: Mô hình hóa và hiện thực chi tiết các chức năng cốt lõi](#ch6-features)
+7. [Chương 7: Phân tích bảo mật và phòng thủ chống vượt rào](#ch7-security)
+8. [Chương 8: Đóng gói sản phẩm, phân tích hiệu năng và triển khai](#ch8-deployment)
+9. [Chương 9: Thực nghiệm, đánh giá định lượng và sửa lỗi hồi quy](#ch9-evaluation)
+10. [Chương 10: Kết luận, hạn chế và hướng nghiên cứu tiếp theo](#ch10-conclusion)
+11. [Tài liệu tham khảo](#references)
+12. [Phụ lục A: Tổng hợp biện luận các quyết định thiết kế](#appendix-a)
+13. [Phụ lục B: Kịch bản Demo thực nghiệm](#appendix-b)
+
+---
+
+## Chương 1: Đặt vấn đề, mục tiêu và cơ sở pháp lý, đạo đức {#ch1-problem}
+
+### 1.1. Đặt vấn đề và động lực nghiên cứu
+
+Trong giáo dục số hóa, máy tính cá nhân thiết yếu với học sinh nhưng việc sử dụng thiếu định hướng dễ gây mất cân bằng thời gian và tiếp xúc nội dung không phù hợp. Phần lớn công cụ thương mại vận hành theo triết lý giám sát bất đối xứng: theo dõi ngầm qua ghi phím gõ, chụp màn hình, lưu URL đầy đủ hoặc chèn Root CA giải mã HTTPS, đồng thời gửi dữ liệu lên đám mây bên thứ ba. Dưới góc độ mạng máy tính và an toàn thông tin, cách làm này gây ra ba rủi ro lớn: (1) Mở rộng bề mặt tấn công (dịch vụ `LocalSystem` chạy ẩn dễ bị lợi dụng thành *stalkerware*); (2) Phá vỡ nguyên tắc tối thiểu hóa dữ liệu (URL đầy đủ lộ mã phiên, nội dung tìm kiếm); và (3) Thiếu tự chủ khi ngoại tuyến (phụ thuộc đám mây, dễ bị vượt khi chỉnh giờ/múi giờ). Đồ án Open Guard Kids (OGK) giải quyết các vấn đề này bằng kiến trúc tự chủ, minh bạch hai chiều và kiểm chứng được qua mã nguồn.
+
+### 1.2. Mục tiêu và phạm vi đồ án
+
+Hệ thống hướng tới bốn mục tiêu kỹ thuật cốt lõi:
+
+1. Giao thức mạng bảo mật: HTTPS/TLS 1.2+ chốt chứng chỉ SHA-256, WebSocket lệnh khẩn `< 5s`, đồng bộ sự kiện ngoại tuyến chống trùng và chiến lược *Fail-Closed* sau 7 ngày.
+2. Quản lý thời gian sử dụng: Đếm giờ thực sai số $\le \pm 30\text{s/giờ}$, lịch tuần 7×48, đồng hồ tin cậy chống chỉnh giờ/múi giờ, ngân sách nhóm ứng dụng và nhiệm vụ thưởng giờ.
+3. Kiểm soát ứng dụng và web: Chặn theo tên, SHA-256, Allowlist; DNS Proxy cục bộ (6 nhóm nội dung, SafeSearch, chống DoH/QUIC, cắt TCP trang đang mở, trang giải thích HTTP) đạt Recall $\ge 95\%$ và 0% dương tính giả.
+4. Quyền riêng tư và bảo mật: Lược đồ sự kiện đóng (chỉ eTLD+1), minh bạch hai chiều, bảo mật nhiều lớp (`scrypt`, TOTP, AES-256-GCM, HMAC) và đóng gói bộ cài Windows (`OGK-PhuHuynh-Setup`, `OGK-Setup`).
+
+### 1.3. Các nguyên tắc minh bạch, danh mục cấm và cơ sở pháp lý
+
+*Bảng 1.1: Ánh xạ 6 nguyên tắc minh bạch cốt lõi vào hiện thực kỹ thuật.*
+
+| Nguyên tắc | Yêu cầu chuẩn mực | Hiện thực kỹ thuật trong OGK |
+|---|---|---|
+| Minh bạch hoạt động | Không chạy ẩn; thông báo khi chạy | Khay luôn hiện kèm thông báo khởi động; thiếu khay quá 180s dịch vụ tự mở khóa, trả DNS và tự dừng (`service.py`) |
+| Tối thiểu hóa dữ liệu | Chỉ lưu siêu dữ liệu, không nội dung | Lược đồ sự kiện đóng 5 trường; chuẩn hóa `eTLD+1`; không có API đọc cửa sổ, phím gõ hay ảnh màn hình (`PRIVACY.md`) |
+| Tương tác hai chiều | Trẻ được yêu cầu và nhận phản hồi | Nút *"Xin thêm giờ"*, *"Bị chặn nhầm"*, *"Xin chưa khóa"*, *"Làm xong nhiệm vụ"* gửi `/api/requests` và nhận phản hồi realtime |
+| Giải thích lý do chặn | Chặn luôn nêu lý do và người đặt | Popup khay và trang chặn `127.0.0.2:80` ghi rõ mục bị chặn, lý do, phụ huynh đặt luật và thời điểm cập nhật |
+| Báo cáo đồng nhất | Trẻ xem cùng báo cáo và nhật ký | Khay 6 tab và web `/me`, `/audit` (`child_view` chỉ đọc, ẩn IP) hiển thị cùng biểu đồ và diff `cũ → mới` |
+| An toàn và khẩn cấp | Không cản học tập và khẩn cấp | Allowlist vĩnh viễn (`.edu.vn`, `.gov.vn`, `111.vn`, tiến trình `%SystemRoot%`); màn khóa hiện 111/113/114/115 và cho mở 111 |
+
+Tuân thủ 4 điều cấm tuyệt đối: (1) Quét tĩnh toàn repo xác nhận không gọi `GetWindowText`, `SetWindowsHookEx`, `ImageGrab`, `screenshot` hay đọc tài liệu/clipboard; (2) Không ẩn tiến trình/dịch vụ, gỡ sạch qua `Settings → Apps` (`uninstaller.py`); (3) Không gửi dữ liệu tới bên thứ ba (DNS chuyển về DNS gốc mạng, web không CDN/analytics); (4) Bắt buộc tích đồng ý giám hộ khi đăng ký/ghép đôi, nhóm nhạy cảm chỉ dùng miền mô phỏng RFC 2606 (`.example`).
+
+Cơ sở pháp lý Việt Nam (`docs/LEGAL_USE.md`): Tuân thủ Nghị định 13/2023/NĐ-CP [13] (Điều 20: đồng ý của người giám hộ và thông báo minh bạch cho trẻ từ 7 tuổi; Điều 9: quyền xem báo cáo, xóa toàn bộ dữ liệu và tự hủy sau 90 ngày), Luật Trẻ em 2016 [14] (Điều 21, 33: bảo vệ đời tư và phân loại nội dung theo nhóm tuổi `6-11`, `12-15`, `≥ 16`), và Luật An ninh mạng 2018 [15] (không theo dõi lén).
+
+---
+
+## Chương 2: Cơ sở lý thuyết và khảo sát các giải pháp liên quan {#ch2-theory}
+
+### 2.1. Khảo sát và so sánh với các giải pháp hiện hữu
+
+*Bảng 2.1: So sánh đối chiếu OGK Parental Control với các giải pháp hiện hữu.*
+
+| Tiêu chí so sánh | Microsoft Family / Google Family Link | Qustodio / Kaspersky Safe Kids | AdGuard Home / Pi-hole | OGK Parental Control (Đề xuất) |
+|---|---|---|---|---|
+| Hạ tầng và quyền riêng tư | Đám mây bên thứ ba | Đám mây bên thứ ba | Tự chủ (LAN DNS) | Tự chủ LAN/VPS, 0 dữ liệu bên thứ ba |
+| Minh bạch hai chiều và đối thoại | Hạn chế (chỉ xin giờ) | Không minh bạch | Không | Tray 6 tab + `/me` + Audit + 4 loại yêu cầu |
+| Chặn ứng dụng chống đổi tên | Theo tên / gói | Theo tên / chữ ký | Không (chỉ DNS) | Tên + SHA-256 + Allowlist ghim hash |
+| Lọc web không MITM HTTPS | Chặn trong trình duyệt riêng | Thường chèn Root CA | Lọc DNS | DNS + cắt TCP (`SetTcpEntry`) + SafeSearch |
+| Chống chỉnh múi giờ và ngoại tuyến | Một phần | Một phần | Không áp dụng | Đồng hồ Cristian + Fail-Closed 7 ngày |
+| Chống biến thành spyware | Công khai | Một số có chế độ ẩn | Không áp dụng | Cưỡng chế kỹ thuật (thiếu khay tự dừng) |
+
+Khoảng trống thiết kế: Pi-hole/AdGuard Home tự chủ nhưng thiếu kiểm soát tiến trình, thời gian thực và giao tiếp hai chiều; các nền tảng thương mại phụ thuộc đám mây bên thứ ba và thiếu minh bạch kiểm toán. OGK kết hợp đầy đủ các lớp kiểm soát này trong một kiến trúc tự chủ duy nhất.
+
+### 2.2. Cơ sở lý thuyết mạng máy tính và hệ phân tán áp dụng
+
+1. Vị trí can thiệp trong ngăn xếp TCP/IP:
+
+   - Tầng vận chuyển (TLS 1.2/1.3 [5, 6] và quản trị TCP): Ép tối thiểu TLS 1.2 (`TLSv1.2:!eNULL:!aNULL`) kèm Certificate Pinning (SHA-256 X.509) chống MITM trong LAN. Dịch vụ loopback (`127.0.0.1:9999`, `127.0.0.2:80`) bật `SO_EXCLUSIVEADDRUSE`. Khi thêm tên miền chặn, Agent gọi `SetTcpEntry(MIB_TCP_STATE_DELETE_TCB)` ngắt tức thì kết nối TCP IPv4 cổng 80/443 đang mở.
+   - Tầng ứng dụng (REST, WebSocket [8], DNS [1], DoH [11]): Kết hợp REST heartbeat (60s) và WebSocket (`WSS`, lệnh khẩn `< 5s`). DNS Proxy (`127.0.0.1:53` UDP/TCP) lọc tên miền, ép TTL $\le 60\text{s}$, viết lại `CNAME` SafeSearch và tắt DoH/QUIC qua canary Firefox, danh sách 12 điểm DoH và Registry Edge/Chrome.
+
+2. Đồng bộ đồng hồ tin cậy theo nguyên lý Cristian [12]: Đo $\text{RTT} = t_1 - t_0$ và nhận $T_{\text{srv}}$ từ heartbeat để tính giờ địa phương tin cậy (độc lập với múi giờ Windows):
+
+   $$\Delta_{\text{skew}} = \left(T_{\text{srv}} + \frac{\text{RTT}}{2}\right) - T_{\text{local\_wall}}, \qquad T_{\text{local\_trusted}}(t) = T_{\text{local\_wall}}(t) + \Delta_{\text{skew}} + \text{tz}_{\text{family}} \tag{1}$$
+
+3. Ngữ nghĩa giao tin tin cậy: Lệnh khẩn lưu bền trong `device_commands` và giao lại qua heartbeat đến khi nhận `ack_command_ids`; Agent khử trùng bằng `command_id` để đảm bảo thực thi đúng một lần. Sự kiện mang UUID `client_event_id` với khóa duy nhất `(device_id, client_event_id)` trên server.
+
+4. Cơ sở mật mã học ứng dụng: Băm mật khẩu `scrypt` [10] ($N=2^{14}, r=8, p=1$, $\approx 16\text{ MiB}$ RAM); mã hóa cột AES-256-GCM [16] (nonce 96-bit, $\text{AAD}=\texttt{"ogk"}$); ký toàn vẹn chính sách HMAC-SHA256 [2] theo khóa riêng thiết bị $i$; và TOTP RFC 6238 [4, 7] (160-bit, $X=30\text{s}$, cưỡng chế $C_t > C_{\text{last}}$ chống phát lại):
+
+   $$(C, T_{\text{tag}}) = \text{AES-256-GCM-Enc}(K_{\text{data}}, N, P, \text{AAD}) \tag{2}$$
+   $$K_i = \text{HMAC-SHA256}\big(K_{\text{master}},\ \texttt{"ogk-policy-device:"} \parallel i\big), \qquad \sigma_i = \text{HMAC-SHA256}\big(K_i,\ \text{CanonicalJSON}(\text{Policy}_i)\big) \tag{3}$$
+   $$\text{TOTP}(K_{\text{totp}}, t) = \text{Truncate}\big(\text{HMAC-SHA1}(K_{\text{totp}}, C_t)\big) \bmod 10^6 \tag{4}$$
+
+---
+
+## Chương 3: Kiến trúc hệ thống và mô hình phân tách đặc quyền {#ch3-architecture}
+
+### 3.1. Kiến trúc tổng thể
+
+OGK áp dụng mô hình quản trị tập trung - thực thi tại biên: cấu hình, phân quyền, báo cáo và nhật ký đặt tại OGK-Server (tích hợp trong `parent_app/` hoặc chạy độc lập trên Linux/Windows), còn bộ luật đã ký số được cưỡng chế tự chủ bởi OGK-Agent trên máy trẻ.
+
+![Hình 3.1: Kiến trúc tổng thể OGK Parental Control](assets/fig3_1_architecture.png)
+
+*Hình 3.1: Kiến trúc tổng thể và luồng dữ liệu của hệ thống OGK Parental Control.*
+
+### 3.2. Mô hình phân tách đặc quyền hai tiến trình trên Windows
+
+Do Session 0 Isolation cách ly dịch vụ (`Session 0`) khỏi desktop người dùng (`Session ≥ 1`), OGK tách hai tiến trình theo nguyên tắc đặc quyền tối thiểu:
+
+1. Dịch vụ đặc quyền (`OGK.exe --service`, `LocalSystem`): Chạy động cơ thực thi (`ScreenTimeCounter`, `AppController`, `DNSProxy`, `ConnReset`, `BrowserPolicy`, `BlockPageServer`), bảo vệ `credentials.bin` (DPAPI) và `local_cache.db` trong `C:\ProgramData\OGK` (ACL chỉ `SYSTEM`/`Administrators` ghi), mở IPC `127.0.0.1:9999` (`SO_EXCLUSIVEADDRUSE`).
+2. Giao diện khay (`OGK.exe --tray`, `Standard User`): Tự chạy qua `HKLM\...\Run\OGKTray`, chỉ đọc `local_token.txt`. Gửi mẫu hoạt động (`POST /activity`, 15s) và đọc trạng thái (`GET /state`, 2s). Với `/activity` và `/tray-status`, dịch vụ tra bảng TCP lấy PID thật xác minh đúng `Program Files\OGK\OGK.exe --tray`. Nếu khay bị tắt, dịch vụ dùng `WTSQueryUserToken` + `CreateProcessAsUser` mở lại (tối đa 3 lần, báo `tray_restarted`); quá 180s không có khay sẽ mở khóa, trả DNS/chính sách trình duyệt và tự dừng.
+
+### 3.3. Ngăn xếp công nghệ
+
+*Bảng 3.1: Ngăn xếp công nghệ chính và vai trò của từng phân hệ.*
+
+| Phân hệ | Công nghệ chính | Vai trò |
+|---|---|---|
+| Server và App phụ huynh | Python 3.11+, FastAPI, Uvicorn, SQLite WAL, SQLAlchemy 2, Jinja2, `pystray`/`tkinter` | REST/WSS API, Dashboard (0 CDN), xác thực `scrypt`/TOTP, mã hóa AES-GCM, khay phụ huynh báo yêu cầu và khôi phục TOTP |
+| OGK-Agent (Windows) | `psutil`, `dnslib`, `pywin32`, `pystray`, `Pillow`, `tkinter`, `ctypes` (DPAPI/IP Helper) | Windows Service, đếm giờ thực, chặn app SHA-256, DNS Proxy, cắt TCP (`conn_reset`), chính sách trình duyệt, Tray 6 tab |
+| Dùng chung và kiểm thử | Pydantic v2, `hmac`, `pytest`, `httpx`, `ruff` | Phân loại 266 mục, lịch 7×48, ký HMAC/DPAPI; kiểm thử tự động toàn hệ thống và kiểm tra chuẩn mã PEP 8 |
+| Đóng gói và triển khai | PyInstaller (`onedir`), Inno Setup 6.3, PowerShell | Đóng gói 2 bộ cài độc lập `OGK-Setup` (máy trẻ) và `OGK-PhuHuynh-Setup` (máy phụ huynh), script chứng chỉ và đánh giá lọc web |
+
+---
+
+## Chương 4: Đặc tả hình thức giao thức truyền thông {#ch4-protocol}
+
+### 4.1. Sơ đồ tuần tự 5 pha giao thức
+
+![Hình 4.1: Sơ đồ tuần tự 5 pha giao thức truyền thông](assets/fig4_1_protocol_sequence.png)
+
+*Hình 4.1: Sơ đồ tuần tự các pha truyền thông giữa Dashboard, OGK-Server, OGK-Agent và Tray UI.*
+
+### 4.2. Đặc tả chi tiết 5 pha giao thức và tổng hợp API
+
+1. Ghép đôi và tái ghép đôi: Mã 8 ký tự ngẫu nhiên (tập 31 ký tự, bỏ `I/L/O/0/1`, hạn 10 phút, dùng 1 lần). Agent xác nhận đồng ý (NĐ 13/2023), gửi `fingerprint = SHA-256(MachineGuid|MAC|hostname)` qua HTTPS chốt `--pin` (từ chối `http://` ngoài `127.0.0.1`), nhận Access JWT (15 phút), Refresh Token xoay vòng (lưu `prev_refresh_token_hash` 24 giờ chống rớt gói) và khóa HMAC riêng. Ghép lại cùng máy cho cùng trẻ tái sử dụng `device_id` (`reenrolled: true`), thu hồi token cũ và ghi audit `device_reenroll`.
+2. Heartbeat 60s: Gửi `{usage_minutes_today, usage_date, is_locked, pending_events_count, policy_version, policy_signature, ack_command_ids[]}`; nhận `{ack, server_time, tz_offset_minutes, policy_updated, new_policy?, commands[], force_lock, tasks[]}` để hiệu chỉnh đồng hồ (Phương trình 1) và đồng bộ chính sách/nhiệm vụ.
+3. Lệnh khẩn WebSocket (`< 5s`): `WSS /ws/agent/{device_id}` xác thực qua header `Authorization: Bearer` (sai đóng mã `1008`). Hỗ trợ `lock_now` (`grace_seconds` 0-300s), `unlock`, `add_time`, `policy_update`, `delete_local_data`, `notify`; giao *At-Least-Once* (7 ngày chờ `ack_command_ids`) + khử trùng `command_id`.
+4. Ngoại tuyến và đồng bộ theo lô: Áp luật cục bộ và đệm tối đa 10.000 sự kiện trong `local_cache.db`; khi online gửi lô 50 sự kiện mỗi 30s kèm `client_event_id`, nhận `{accepted, duplicates, rejected}`.
+5. Fail-Closed (7 ngày): Offline quá 7 ngày hoặc cache sai chữ ký HMAC $\rightarrow$ khóa an toàn (`fail_closed`, vẫn giữ số khẩn cấp và danh sách miễn chặn), tự mở khi kết nối lại.
+
+*Bảng 4.1: Tóm tắt các nhóm điểm cuối REST, WebSocket và Local IPC.*
+
+| Nhóm API | Điểm cuối chính | Xác thực và bảo vệ |
+|---|---|---|
+| Xác thực và 2FA | `/api/auth/{register,login,logout,change-password}`, `/totp/{setup,enable,disable}` | Cookie `ogk_session` + CSRF; lockout 15p/5 lần sai (`423`), rate limit `5/phút`, `OGK_REGISTER_LOCAL_ONLY` |
+| Quản trị và lệnh | `/api/children/{id}{,/viewer,/tasks,/delete-data}`, `/api/devices/{enroll-codes,id/{lock,unlock,add-time}}`, `PUT /api/policies/{id}`, `/api/{requests,reports,audit}` | Parent + CSRF (`child_view` chỉ GET, ẩn IP); chống IDOR tầng SQL; ký HMAC + AuditLog; phân trang `≤ 100` |
+| Agent REST và WSS | `/api/devices/{enroll,token/refresh,heartbeat,me/policy}`, `/api/events{,/alerts}`, `WSS /ws/agent/{id}` | Device JWT 15p; rate limit theo `device_id`; header Bearer (không URL) |
+| Local IPC (`127.0.0.1:9999`) | `GET /{state,today,usage-stats,audit-log,notifications}`, `POST /{activity,task-done,request-*}` | `local_token.txt` + xác thực PID khay qua bảng TCP; `SO_EXCLUSIVEADDRUSE` |
+
+---
+
+## Chương 5: Thiết kế cơ sở dữ liệu và mô hình quyền riêng tư {#ch5-database}
+
+### 5.1. Lược đồ quan hệ thực thể (12 bảng)
+
+SQLite bật chế độ WAL và `sqlite_autoincrement = True` cho cả 12 bảng để không bao giờ tái sử dụng ID đã xóa (ngăn trẻ mới thấy nhầm `AuditLog` cũ). Hàm `ensure_schema()` tự kiểm tra lược đồ khi khởi động, sao lưu DB không tương thích sang `ogk.legacy-<timestamp>.db` và bổ sung cột mới.
+
+![Hình 5.1: Sơ đồ thực thể liên kết ER Diagram 12 bảng](assets/fig5_1_er_diagram.png)
+
+*Hình 5.1: Sơ đồ thực thể liên kết (rút gọn thuộc tính khóa và bảo mật) của 12 bảng trong `ogk.db`.*
+
+### 5.2. Lược đồ sự kiện đóng và kiểm toán quyền riêng tư
+
+Mỗi sự kiện từ Agent chỉ có 5 trường (`ts`, `type`, `subject`, `duration_sec`, `client_event_id`) cộng 3 trường ngữ cảnh Server (`device_id`, `child_id`, `policy_id`), với `type` đóng ở 9 giá trị (`app_start`, `app_stop`, `domain_query`, `blocked_app`, `blocked_domain`, `quota_warning`, `locked`, `unlock_request`, `override_granted`). Tên miền chuẩn hóa về `eTLD+1`, khử trùng 10 phút/domain và 60s/app chặn. Tác vụ `retention_service.py` chạy mỗi 24h tự xóa dữ liệu quá 90 ngày (mở lại `tasks` đang `submitted` trước khi xóa yêu cầu quá hạn). Nút *"Xóa toàn bộ dữ liệu của con tôi"* xóa sạch lịch sử cả Server và Agent (`delete_local_data`) nhưng giữ nguyên bộ đếm phút hôm nay và chính sách.
+
+*Bảng 5.1: Tóm tắt kiểm toán quyền riêng tư dữ liệu (trích yếu từ `docs/PRIVACY.md`).*
+
+| Nhóm dữ liệu | Bảo vệ khi lưu | Thời hạn | Quyền xem |
+|---|---|---|---|
+| Định danh, trao đổi và bí mật (`full_name`, `children.name`, `hostname`, `tasks.title`, `requests.*`, `password_hash`, `totp_secret`, token) | AES-256-GCM, `scrypt`, SHA-256 | Theo tài khoản / 90 ngày (`requests`) | Phụ huynh và trẻ (bí mật: chỉ Server) |
+| Hành vi và nhật ký (`events`, `daily_usage`, `audit_log`) | Lược đồ đóng, `eTLD+1`, diff `cũ → mới` | 90 ngày (tự xóa) | Phụ huynh và trẻ (`audit_log` ẩn IP với trẻ) |
+| Kho cục bộ máy trẻ (`%ProgramData%\OGK`) | `credentials.bin` bọc DPAPI; ACL `icacls` | Đến khi gỡ máy / lệnh purge | `SYSTEM`/`Admins` ghi; `Users` đọc `local_token.txt` |
+
+---
+
+## Chương 6: Mô hình hóa và hiện thực chi tiết các chức năng cốt lõi {#ch6-features}
+
+### 6.1. Mô hình toán học bộ đếm thời gian hiệu dụng và máy trạng thái khóa
+
+Với chu kỳ $\Delta_{\text{poll}} = 5\text{s}$, ngưỡng rảnh $\theta = 300\text{s}$ và $\delta_k = \min(t_k - t_{k-1},\ 2\Delta_{\text{poll}})$, hàm chỉ thị đếm giờ $I_k \in \{0, 1\}$ là:
+
+$$I_k = \mathbb{I}\!\left[\neg \text{session\_locked}_k \ \wedge\ (\text{idle}_k < \theta) \ \wedge\ \neg \text{device\_locked}_k \ \wedge\ \neg \text{quota\_exempt}_k\right] \tag{5}$$
+
+Để loại bỏ sai số $+300\text{s}$ mỗi lần rời máy (trước khi tối ưu là $+280\text{s/giờ}$), OGK tích lũy quãng không thao tác liên tiếp vào $S_{\text{prov}}$: nếu có thao tác mới ($\text{idle}_k < \text{idle}_{k-1}$) thì xác nhận; khi $\text{idle}_k \ge \theta$, hoàn trả toàn bộ quãng tạm tính, đưa sai số về $|\epsilon| \le 30\text{s/giờ}$ (thực đo $0$ đến $-30\text{s/giờ}$):
+
+$$T_{\text{eff}} \leftarrow \max\!\big(0,\ T_{\text{eff}} - S_{\text{prov}}\big), \qquad S_{\text{prov}} \leftarrow 0 \tag{6}$$
+
+Trạng thái khóa được mô hình hóa bằng tập lý do $R \subseteq \{\texttt{quota}, \texttt{schedule}, \texttt{remote}, \texttt{fail\_closed}\}$ (`lock_state.py`), với $\text{Locked} \iff R \neq \emptyset$:
+
+![Hình 6.1: Máy trạng thái hữu hạn trạng thái khóa](assets/fig6_1_lock_fsm.png)
+
+*Hình 6.1: Máy trạng thái hữu hạn điều khiển trạng thái khóa máy theo tập lý do $R$.*
+
+Ngoài ra: lịch 7×48 (`schedule.py`, 336 khung 30 phút, tra cứu $O(1)$) hỗ trợ hạn mức riêng ngày thường/cuối tuần và giờ ngủ qua nửa đêm; ngân sách nhóm (`category_budgets`, `quota_exempt_categories`) tách hạn mức trò chơi và miễn trừ học tập; cảnh báo 10/5/1 phút gộp ngưỡng nhỏ nhất; và nhiệm vụ thưởng giờ (`task_service.py`) vận hành theo FSM $\texttt{open} \to \texttt{submitted} \to \texttt{done}\ (+\text{reward\_minutes})$.
+
+### 6.2. Kiểm soát ứng dụng, DNS Proxy và chặn tức thì trang đang mở
+
+- Kiểm soát ứng dụng (`app_controller.py`, quét 2s): Áp dụng 4 lớp: tên `blocked_apps`, SHA-256 `blocked_app_hashes` (bộ đệm `(path, mtime, size)` chống đổi tên), nhóm/ngân sách, và chế độ Allowlist ghim SHA-256. Tách chặn cứng (app cấm đích danh $\rightarrow$ đóng trực tiếp) và chặn mềm (khi khóa/Allowlist $\rightarrow$ chỉ đóng app có cửa sổ, bảo vệ `%SystemRoot%`, `SYSTEM`, driver, Unikey, WebView2 và server demo). Tiến trình hệ thống (`svchost`, `explorer`...) chỉ miễn khi nằm trong thư mục bảo vệ (`test_allowlist_paths.py`).
+- DNS Proxy và chặn tức thì (`dns_proxy.py`, `conn_reset.py`, `browser_policy.py`): Hạ tầng phân loại gồm 266 mục (`classification.py`: 208 tên miền thuộc 6 nhóm, 46 ứng dụng, 12 điểm cuối DoH; mặc định 6-11 tuổi chặn `social`, `inappropriate`). Ở bản cài, OGK ghi Registry Edge/Chrome `QuicAllowed=0`, `DnsOverHttpsMode=off` (tự hoàn trả khi dừng/gỡ), ép TTL $\le 60\text{s}$ và lưu ánh xạ `domain → IP` trong RAM 15 phút; ngay khi thêm luật chặn hoặc khóa máy, `conn_reset.py` chạy `ipconfig /flushdns` và gọi `SetTcpEntry(MIB_TCP_STATE_DELETE_TCB)` ngắt ngay kết nối TCP 80/443 tới IP bị chặn. Với HTTP, `BlockPageServer` (`127.0.0.2:80`) hiển thị trang giải thích (escape HTML, không ghi URL). `dns_setup.py` tự sao lưu và khôi phục DNS gốc.
+
+![Hình 6.2: Lưu đồ pipeline quyết định DNS Proxy](assets/fig6_2_dns_pipeline.png)
+
+*Hình 6.2: Lưu đồ pipeline quyết định 9 bước theo thứ tự ưu tiên của DNS Proxy cục bộ.*
+
+### 6.3. Báo cáo trực quan và giao tiếp hai chiều
+
+Dashboard web ($1 \text{ phụ huynh} : n \text{ trẻ} : m \text{ thiết bị}$, 0 CDN ngoài, responsive điện thoại) hiển thị biểu đồ SVG 7 ngày, top 10 ứng dụng/tên miền, lưới lịch 7×48 kéo-thả, duyệt yêu cầu và nhật ký `cũ → mới`. Trẻ xem cùng dữ liệu qua web `/me` (`child_view`) và khay 6 tab (*Bây giờ*, *Nhiệm vụ*, *Hôm nay*, *7 ngày qua*, *Bố mẹ đã thay đổi gì*, *Phần mềm này làm gì?*). Màn khóa `LockOverlay` giành focus mỗi 0,7s nhưng luôn nhường cho trợ năng, UAC và trình duyệt mở `111.vn` hoặc `/me`.
+
+---
+
+## Chương 7: Phân tích bảo mật và phòng thủ chống vượt rào {#ch7-security}
+
+### 7.1. Kiến trúc phòng thủ theo chiều sâu
+
+OGK bảo vệ xuyên suốt 4 tầng: 
+
+(1) Xác thực và phiên (`scrypt` $\ge 10$ ký tự, lockout 15p/5 lần sai, TOTP RFC 6238 chống phát lại kèm khôi phục cục bộ `account_recovery.py`, phiên server-side `HttpOnly`/`SameSite=Lax`/`Secure` + CSRF, RBAC chống IDOR tầng SQL, rate-limit `slowapi`, `OGK_REGISTER_LOCAL_ONLY`); 
+(2) Truyền tải (ép TLS ≥ 1.2 production, Certificate Pinning SHA-256, HSTS/`X-Frame-Options: DENY`); 
+(3) Lưu trữ (AES-256-GCM, HMAC-SHA256 khóa riêng từng máy, khóa env/DPAPI không hardcode); 
+(4) Hệ điều hành (tách quyền `LocalSystem`/Standard, ACL `icacls`, cảnh báo `child_account_admin`, không chế độ ẩn).
+
+### 7.2. Mô hình hóa mối đe dọa theo chuẩn STRIDE
+
+*Bảng 7.1: Phân tích mối đe dọa theo 6 nhóm STRIDE và biện pháp phòng thủ tương ứng.*
+
+| STRIDE | Kịch bản tấn công / vượt rào | Biện pháp phòng thủ và giảm thiểu | Kiểm chứng tự động |
+|---|---|---|---|
+| S - Giả mạo | Giả mạo `POST /activity` bằng `local_token.txt`; MITM trong LAN; đổi tên game thành `winword.exe`/`svchost.exe`; dò mật khẩu | Xác thực PID khay qua bảng TCP đúng `Program Files\OGK\OGK.exe --tray`; TLS ≥ 1.2 + `--pin`; chặn SHA-256 + kiểm đường dẫn `%SystemRoot%`; `scrypt` + lockout (`423`) | `test_tray_identity.py`, `test_tls_config.py`, `test_allowlist_paths.py` |
+| T - Sửa đổi | Sửa `local_cache.db`; đổi múi giờ/lùi đồng hồ Windows; restart agent giữa đếm ngược khóa | Kiểm chứng HMAC-SHA256 (sai $\rightarrow$ `fail-closed`); đồng hồ Cristian (`clock_tamper`); lưu bền đếm ngược (restart $\rightarrow$ khóa ngay) | `test_f4_policy_integrity.py`, `test_trusted_clock.py`, `test_remote_lock.py` |
+| R - Chối bỏ | Phát lại mã TOTP 2FA vừa đánh cắp; phủ nhận lịch sử thay đổi luật | Lưu `totp_last_step` chặn phát lại; mọi thao tác ghi sinh `AuditLog` (`cũ → mới`) hiển thị cho cả hai bên | `test_totp.py`, `test_ws_audit_security.py`, `test_parent_quit_totp_audit.py` |
+| I - Rò rỉ thông tin | Tấn công IDOR giữa các gia đình; XSS đánh cắp phiên; lộ token WS vào log | Kiểm tra sở hữu ngay trong truy vấn SQL (`permissions.py`); cookie `HttpOnly`; AES-256-GCM; WS truyền token qua Header | `test_f5_security.py`, `test_ws_audit_security.py` |
+| D - Từ chối dịch vụ | Chiếm cổng loopback bằng `SO_REUSEADDR`; gửi ồ ạt request API | `ExclusiveHTTPServer` bật `SO_EXCLUSIVEADDRUSE`; rate-limit phân tầng theo `device_id` và IP (`429`) | `test_block_page.py`, `test_rate_limit_keys.py` |
+| E - Leo thang / Vượt rào | Dùng DoH/QUIC, giữ tab mở, tắt khay, rút mạng dài ngày, hoặc dùng tài khoản Admin | Tắt DoH/QUIC + cắt TCP (`SetTcpEntry`); watchdog mở lại khay (≤ 3 lần); offline > 7 ngày $\rightarrow$ `fail-closed`; cảnh báo `child_account_admin` + ACL | `test_block_takes_effect_now.py`, `test_tray_watchdog.py`, `test_offline_fail_closed.py` |
+
+---
+
+## Chương 8: Đóng gói sản phẩm, phân tích hiệu năng và triển khai {#ch8-deployment}
+
+### 8.1. Phân tích độ phức tạp thuật toán và chi phí tài nguyên
+
+*Bảng 8.1: Độ phức tạp và chi phí vận hành của các thành phần định kỳ.*
+
+| Thành phần | Chu kỳ | Độ phức tạp | Tối ưu hóa và chi phí ước tính |
+|---|---|---|---|
+| Lịch 7×48 / DNS Proxy | 5s / Theo truy vấn | $O(1)$ / $O(L)$ ($L \le 5$ nhãn) | Mảng bit 336 byte; bảng băm hậu tố, độ trễ cục bộ $< 1\text{ ms}$ |
+| Quét và băm tiến trình | 2 giây | $O(P)$ ($P$: số tiến trình) | Bộ đệm SHA-256 `(path, mtime, size)` đạt $O(1)$ amortized |
+| Lưu lượng mạng LAN | 60s / 30s | Tuyến tính theo sự kiện mới | Heartbeat $\approx 48\text{ KB/giờ}$; tổng lưu lượng $< 150\text{ KB/giờ/thiết bị}$ |
+
+### 8.2. Đóng gói bộ đôi sản phẩm Windows và triển khai thực tế
+
+Quy trình `packaging/build_windows.ps1` (PyInstaller `onedir` + Inno Setup 6.3 `lzma2/max`) tạo hai bộ cài độc lập không cần Python:
+
+- Máy phụ huynh (`OGK-PhuHuynh-Setup-1.0.0.exe`, `parent_app/`): Chạy OGK-Server trên 1 event loop với 2 cổng: `https://0.0.0.0:8000` (TLS 1.2+ cho LAN, chứng chỉ 10 năm) và `http://127.0.0.1:8765` (chỉ loopback cho cửa sổ app phụ huynh), bật `OGK_REGISTER_LOCAL_ONLY=true`. Khay xanh lá báo realtime khi con gửi yêu cầu (`parent_notify.py`), có cửa sổ Ghép máy của con và khôi phục TOTP cục bộ. Trên Linux/Ubuntu, chạy trực tiếp bằng Python (`python scripts/gen_cert.py --host <IP_LAN>` rồi `OGK_ENV=production OGK_USE_HTTPS=true OGK_SERVER_HOST=0.0.0.0 python -m server.main`, kho bí mật fallback `chmod 600`).
+- Máy của trẻ (`OGK-Setup-1.0.0.exe`): Gồm `OGK.exe` (`--service`, `--tray`, `--install`, `--cleanup`, `--selftest`) và `OGK-GhepDoi.exe`. `installer.py` đặt ACL `icacls` trên `C:\ProgramData\OGK` và đăng ký service `OGKAgent` (tự phục hồi 5s/10s/30s); `uninstaller.py` đảm bảo gỡ sạch qua `Settings → Apps` (trả DNS và chính sách Edge/Chrome). Khuyến nghị cấp tài khoản Windows Standard cho trẻ.
+
+---
+
+## Chương 9: Thực nghiệm, đánh giá định lượng và sửa lỗi hồi quy {#ch9-evaluation}
+
+### 9.1. Phương pháp luận và đánh giá định lượng bộ lọc web
+
+Hệ thống được kiểm thử cô lập trên 4 tầng (DB và khóa tạm): 
+
+(1) Kiểm thử đơn vị và tích hợp tự động bằng `pytest` cho cả Agent, Server và ứng dụng phụ huynh; 
+(2) Kiểm thử E2E thực nghiệm (Uvicorn, WebSocket, HTTPS tự ký, tiến trình mồi sandbox, DNS cổng phụ); 
+(3) Phân tích tĩnh và định chuẩn bộ lọc (`ruff check . && ruff format --check .`, `node --check`, `scripts/eval_f2.py`); 
+(4) Kiểm thử bản build đóng gói (`OGK.exe --selftest`, `t_frozen.py`, `test_uninstall_always_possible.py`) cùng kịch bản cài đặt thủ công trên máy ảo Windows.
+
+Chạy `scripts/eval_f2.py` trên tập dữ liệu chuẩn 70 tên miền (50 cần chặn, 20 giáo dục; không có miền người lớn thật):
+
+*Bảng 9.1: Ma trận nhầm lẫn của bộ lọc tên miền ($N = 70$).*
+
+| Thực tế \ Dự đoán của OGK | Chặn | Cho phép | Tổng |
+|---|---:|---:|---:|
+| Cần chặn | $TP = 48$ | $FN = 2$ (`mastodon.social`, `www.kik.com`) | 50 |
+| Giáo dục | $FP = 0$ | $TN = 20$ | 20 |
+
+$$\text{Accuracy} = \frac{48+20}{70} = 97{,}14\%, \qquad \text{Precision} = \frac{48}{48+0} = 100{,}00\%, \qquad \text{Recall} = \frac{48}{48+2} = 96{,}00\% \tag{7}$$
+
+$$F_1\text{-Score} = \frac{2 \times 1{,}00 \times 0{,}96}{1{,}00 + 0{,}96} = 97{,}96\%, \qquad \text{FPR} = \frac{0}{20} = 0{,}00\% \tag{8}$$
+
+Hai mẫu $FN$ là mạng xã hội ít phổ biến cố ý đưa vào kiểm thử; Precision = 100% và FPR = 0% bảo đảm tuyệt đối không chặn nhầm trang giáo dục, trong khi Recall 96,00% vượt chuẩn ($\ge 95\%$).
+
+### 9.2. Kết quả nghiệm thu E2E và các lỗi thực tế đã khắc phục
+
+*Bảng 9.2: Kết quả đo đạc nghiệm thu toàn hệ thống đối chiếu tiêu chuẩn đề bài.*
+
+| Hạng mục | Yêu cầu chuẩn | Kết quả đo thực tế | Đánh giá |
+|---|---|---|---|
+| Thời gian, lịch và sai số | Khóa đúng hạn + 60s; lịch ≤ 5s; sai số ≤ ±30s/giờ | Hết quota 178s, khóa 239s (+60s); lịch 0,11s; sai số 0 đến -30s/giờ | ĐẠT |
+| Lệnh thời gian thực và bảo mật | Lệnh < 5s; 100% CSRF; 0 IDOR; đủ Audit | Cộng giờ 0,13s, khóa/mở < 1s; CSRF 19/19 (`403`); IDOR 0; Audit 10/10 | ĐẠT |
+| GUI và đóng gói sản phẩm | Ghép đôi, `OGK.exe`, gỡ cài, app phụ huynh | `enroll_gui` 16/16, `OGK.exe` 12/12, vượt qua toàn bộ bộ kiểm thử tự động | ĐẠT |
+
+*Bảng 9.3: Các nhóm lỗi thực tế trọng tâm phát hiện trong kiểm thử sản phẩm và giải pháp hồi quy.*
+
+| Nhóm lỗi | Hiện tượng phát hiện | Giải pháp kỹ thuật và test hồi quy |
+|---|---|---|
+| Sai số bộ đếm thời gian | Tạm tính 5 phút rảnh đầu gây sai số +280 giây/giờ | Hoàn trả $S_{\text{prov}}$ theo Phương trình (6) $\rightarrow$ sai số `0 / -30s/giờ` (`test_screentime_f1.py`) |
+| Tối thiểu hóa dữ liệu | Báo chặn nhầm lộ URL (`?token=`) vào `context`/`subject`; cột `children.notes` thừa | Chuẩn hóa hostname/eTLD+1, cắt `?`, `#`, `user@`; bỏ cột `notes` (`test_request_context_privacy.py`) |
+| An toàn khóa máy và chặn web tức thì | Khóa máy đóng nhầm driver/Unikey/WebView2/server demo; tab YouTube đang mở giữ kết nối TCP/QUIC | Tách chặn mềm (chỉ đóng app có cửa sổ, bảo vệ `%SystemRoot%` và server local); thêm `conn_reset.py` (`SetTcpEntry`) và `browser_policy.py` tắt QUIC/DoH (`test_lock_soft_kill.py`, `test_block_takes_effect_now.py`) |
+| Tái ghép đôi, logic khóa và giao diện khay | Ghép lại tạo trùng thiết bị #2; mở khóa xóa quota ngày; bắn liền 3 cảnh báo; `Alt+Tab` thoát màn khóa; tab khay bị che | Tái sử dụng thiết bị theo `fingerprint`; chỉ miễn quota khi đang khóa vì quota/schedule; gộp ngưỡng cảnh báo; giành focus 0,7s; tách tab Nhiệm vụ có cuộn (`test_reenroll_same_machine.py`, `test_bugfix_regressions.py`, `test_tray_tasks_tab.py`) |
+
+---
+
+## Chương 10: Kết luận, hạn chế và hướng nghiên cứu tiếp theo {#ch10-conclusion}
+
+### 10.1. Tổng kết kết quả đạt được
+
+Đồ án hoàn thiện OGK Parental Control v1.0.0, đáp ứng đầy đủ toàn bộ yêu cầu về quản lý thời gian, lọc ứng dụng và web, minh bạch hai chiều, bảo vệ quyền riêng tư, điều khiển từ xa và bảo mật nhiều lớp (gồm ngân sách nhóm, nhiệm vụ thưởng giờ, Allowlist ghim SHA-256, chặn tức thì kết nối đang mở, xác thực hai yếu tố TOTP RFC 6238), cùng bộ đôi bộ cài độc lập (`OGK-PhuHuynh-Setup-1.0.0.exe` và `OGK-Setup-1.0.0.exe`).
+
+### 10.2. Hạn chế kỹ thuật còn tồn tại và hướng phát triển
+
+*Bảng 10.1: Các hạn chế đã nhận diện và hướng cải tiến tiếp theo.*
+
+| Lĩnh vực | Hạn chế kỹ thuật | Hướng phát triển |
+|---|---|---|
+| Đặc quyền cục bộ | Tài khoản Windows `Administrator` vẫn tự đổi được DNS hoặc dừng service | Khuyến nghị tài khoản `Standard` (đã có cảnh báo `child_account_admin`); thêm Windows Firewall chặn cổng 53 ra ngoài trừ `127.0.0.1` |
+| Lọc web và VPN | Lọc tầng DNS có thể bị vượt bằng VPN/proxy; trang chặn `127.0.0.2` chỉ hiện với HTTP | Chặn danh sách ứng dụng/tên miền VPN; giữ nguyên không MITM HTTPS để bảo toàn quyền riêng tư |
+| Ngân sách và mã hóa | Ngân sách nhóm mới tính theo ứng dụng; SQLite mã hóa mức cột, cert tự ký chốt `--pin` tay | Thêm bộ đếm ngân sách theo nhóm tên miền; tích hợp `SQLCipher` và CA nội bộ / Let's Encrypt |
+| Đa nền tảng | OGK-Agent hiện hỗ trợ Windows 10/11 | Mở rộng Agent sang Linux (`systemd` + `nftables`) và macOS (`NetworkExtension`) |
+
+---
+
+## Tài liệu tham khảo {#references}
+
+[1] P. Mockapetris, *"Domain Names - Implementation and Specification,"* IETF RFC 1035, Nov. 1987.  
+[2] H. Krawczyk, M. Bellare, and R. Canetti, *"HMAC: Keyed-Hashing for Message Authentication,"* IETF RFC 2104, Feb. 1997.  
+[3] D. Eastlake and A. Panitz, *"Reserved Top Level DNS Names,"* IETF RFC 2606, Jun. 1999.  
+[4] D. M'Raihi et al., *"HOTP: An HMAC-Based One-Time Password Algorithm,"* IETF RFC 4226, Dec. 2005.  
+[5] T. Dierks and E. Rescorla, *"The Transport Layer Security (TLS) Protocol Version 1.2,"* IETF RFC 5246, Aug. 2008.  
+[6] E. Rescorla, *"The Transport Layer Security (TLS) Protocol Version 1.3,"* IETF RFC 8446, Aug. 2018.  
+[7] D. M'Raihi et al., *"TOTP: Time-Based One-Time Password Algorithm,"* IETF RFC 6238, May 2011.  
+[8] I. Fette and A. Melnikov, *"The WebSocket Protocol,"* IETF RFC 6455, Dec. 2011.  
+[9] M. Jones, J. Bradley, and N. Sakimura, *"JSON Web Token (JWT),"* IETF RFC 7519, May 2015.  
+[10] C. Percival and S. Josefsson, *"The scrypt Password-Based Key Derivation Function,"* IETF RFC 7914, Aug. 2016.  
+[11] P. Hoffman and P. McManus, *"DNS Queries over HTTPS (DoH),"* IETF RFC 8484, Oct. 2018.  
+[12] F. Cristian, *"Probabilistic clock synchronization,"* *Distributed Computing*, vol. 3, no. 3, pp. 146-158, Sep. 1989.  
+[13] Chính phủ CHXHCN Việt Nam, *Nghị định 13/2023/NĐ-CP về Bảo vệ dữ liệu cá nhân*, 17/04/2023 (Điều 9, 20).  
+[14] Quốc hội CHXHCN Việt Nam, *Luật Trẻ em số 102/2016/QH13*, 05/04/2016 (Điều 21, 33).  
+[15] Quốc hội CHXHCN Việt Nam, *Luật An ninh mạng số 24/2018/QH14*, 12/06/2018.  
+[16] M. Dworkin, *"Recommendation for Block Cipher Modes of Operation: GCM and GMAC,"* NIST SP 800-38D, Nov. 2007.
+
+---
+
+## Phụ lục A: Tổng hợp biện luận các quyết định thiết kế {#appendix-a}
+
+*Bảng A.1: Các đánh đổi kiến trúc trọng tâm phục vụ vấn đáp đồ án.*
+
+| Quyết định thiết kế | Thay thế bị bác bỏ | Biện luận kỹ thuật |
+|---|---|---|
+| Fail-Closed sau 7 ngày | Fail-Open sau $N$ ngày | Fail-Open dễ bị vượt bằng cách rút mạng $N$ ngày; Fail-Closed vẫn giữ số khẩn cấp 111 và `.edu.vn`, tự mở khi online |
+| Server-side Session + CSRF | JWT trong `localStorage` | Cookie `HttpOnly` miễn nhiễm XSS; đăng xuất thu hồi phiên tức thì ở server |
+| Không MITM HTTPS (bù bằng cắt TCP) | Cài Root CA giải mã TLS | Tránh vi phạm quyền riêng tư và rủi ro Root CA; kết hợp `SetTcpEntry` + tắt QUIC chặn ngay tab đang mở và hiện popup khay |
+| Xác thực PID khay và đồng hồ Cristian | Chỉ dùng token và giờ Windows | Chặn script đọc `local_token.txt` giả mạo khay; đồng hồ server + múi giờ gia đình vô hiệu hóa đổi múi giờ tài khoản Standard |
+
+---
+
+## Phụ lục B: Kịch bản Demo thực nghiệm {#appendix-b}
+
+1. Máy phụ huynh HTTPS và 2FA (2p): Chạy OGK Phụ huynh (`OGK-PhuHuynh-Setup` hoặc server Ubuntu HTTPS), đăng ký phụ huynh, bật TOTP 2FA và mở Dashboard trên điện thoại LAN.
+2. Ghép đôi GUI (2p): Tạo hồ sơ trẻ 9 tuổi (luật 6-11), sinh mã 8 ký tự (chép URL + SHA-256 từ Ghép máy của con); trên Windows trẻ mở `OGK-GhepDoi.exe`, tích đồng ý $\rightarrow$ Bắt đầu bảo vệ (biểu tượng khay và thông báo khởi động).
+3. Lọc ứng dụng và web tức thì (3p): Chạy app cấm và bản sao đổi tên (chặn SHA-256 kèm popup giải thích); thêm tên miền đang mở vào danh sách chặn $\rightarrow$ cắt kết nối tức thì (`conn_reset`), trang HTTP hiện `127.0.0.2`, `.edu.vn`/`111.vn` truy cập bình thường, kiểm tra CNAME SafeSearch.
+4. Lệnh khẩn, nhiệm vụ và chống chỉnh giờ (3p): Bấm Khóa máy (`< 1s`, màn khóa hiện 111/113/114/115); trẻ xin thêm giờ / báo xong nhiệm vụ $\rightarrow$ khay phụ huynh báo ngay và duyệt mở khóa; đổi múi giờ/lùi đồng hồ $\rightarrow$ quota không reset, sinh `clock_tamper`.
+5. Minh bạch hai chiều và xóa dữ liệu (2p): Mở `/me` (`child_view`) và khay 6 tab đối chiếu biểu đồ SVG, nhật ký `cũ → mới` (ẩn IP); bấm *"Xóa toàn bộ dữ liệu của con tôi"* kiểm chứng xóa sạch cả Server và Agent.
