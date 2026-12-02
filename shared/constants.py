@@ -4,11 +4,13 @@ Tập trung tất cả magic numbers và chuỗi cố định ở đây,
 giúp dễ bảo trì và thay đổi.
 """
 
+from shared.version import VERSION
+
 # ==========================================
 # Phiên bản ứng dụng
 # ==========================================
 APP_NAME = "OGK Parental Control"
-APP_VERSION = "0.1.0"
+APP_VERSION = VERSION  # một nguồn duy nhất: shared/version.py
 
 # ==========================================
 # Cấu hình Server mặc định

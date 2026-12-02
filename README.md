@@ -17,9 +17,9 @@
 
 ## Cài đặt (người dùng)
 
-1. **Máy phụ huynh:** chạy server (xem [docs/installation.md §3](docs/installation.md#3-server)), mở dashboard → Đăng ký → Thêm hồ sơ trẻ → "Tạo mã ghép đôi".
-2. **Máy của trẻ:** chạy **OGK-Setup.exe** (Windows 10/11, không cần Python) → đọc điều kiện sử dụng → Cài đặt.
-3. Cửa sổ **Ghép đôi OGK** mở ra: nhập địa chỉ server + mã → **Ghép đôi** → **Bắt đầu bảo vệ**. Biểu tượng 🛡️ hiện ở khay, lọc web tự bật.
+1. **Máy phụ huynh:** chạy **OGK-PhuHuynh-Setup-1.0.0.exe** (Windows 10/11, không cần Python). Ứng dụng gồm server, biểu tượng khiên xanh lá ở khay và cửa sổ bảng điều khiển. Đăng ký → Thêm hồ sơ trẻ → "+ Tạo mã ghép đôi máy mới" (hiện sẵn địa chỉ + SHA-256 để chép). Con gửi yêu cầu thì có thông báo ngay. Máy không phải Windows: chạy server bằng lệnh ([docs/installation.md §3](docs/installation.md#3-server)).
+2. **Máy của trẻ:** chạy **OGK-Setup-1.0.0.exe** (Windows 10/11, không cần Python) → đọc điều kiện sử dụng → Cài đặt.
+3. Cửa sổ **Ghép đôi OGK** mở ra: nhập địa chỉ server, mã ghép đôi và dấu vân tay SHA-256 (chép từ OGK Phụ huynh → **Ghép máy của con**) → **Ghép đôi** → **Bắt đầu bảo vệ**. Biểu tượng 🛡️ hiện ở khay, lọc web tự bật.
 4. Gỡ: Settings → Apps → OGK → Uninstall (DNS được trả về như cũ).
 
 ## Chạy nhanh từ mã nguồn (demo trên 1 máy, dành cho nhóm phát triển)
@@ -41,7 +41,7 @@ Hoặc dùng `python -m server.db.init_db` để tạo sẵn admin và phụ huy
 
 Cài thật (HTTPS, chốt chứng chỉ, OGK-Setup.exe): xem [docs/installation.md](docs/installation.md).
 
-Build bộ cài: `powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1` → `dist\OGK-Setup-<phiên bản>.exe` (cần Inno Setup 6.3+).
+Build bộ cài: `powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1 [-Target child|parent]` → `dist\OGK-Setup-<phiên bản>.exe` (máy của trẻ) và `dist\OGK-PhuHuynh-Setup-<phiên bản>.exe` (máy bố mẹ). Cần Inno Setup 6.3+.
 
 ## Kiểm thử
 
@@ -71,7 +71,9 @@ ruff check . && ruff format --check .   # kiểm tra định dạng mã (PEP 8, 
 agent/      OGK Agent (máy của trẻ): service, screentime, app_controller, dns_proxy,
             dns_setup, block_page, clock, heartbeat, ws_client, local_server, tray_ui,
             enroll, installer, paths
-packaging/  đóng gói: PyInstaller (ogk.spec), Inno Setup (ogk.iss), build_windows.ps1
+packaging/  đóng gói: PyInstaller (ogk.spec, ogk_parent.spec), Inno Setup (ogk.iss,
+            ogk_parent.iss), build_windows.ps1
+parent_app/ ứng dụng OGK Phụ huynh (máy bố mẹ): runner (server 2 cổng), tray, info_window
 server/     OGK Server (FastAPI): routers/, services/, db/, templates/ + static/ (dashboard),
             auth, tls, totp, crypto_fields
 shared/     dùng chung: hằng số, lược đồ, phân loại, lịch 7×48, ký policy, DPAPI, kho bí mật
@@ -96,6 +98,11 @@ pyproject.toml   cấu hình pytest + ruff
 | `OGK_TLS_EXTERNAL` / `OGK_ALLOW_INSECURE_HTTP` | false | Production sau reverse proxy có TLS / cho phép HTTP trần trong lab |
 | `OGK_TZ_OFFSET_MINUTES` | múi giờ của máy server | Độ lệch giờ so với UTC (Việt Nam: `420`), dùng để tính "hôm nay" cho phút được cộng thêm |
 | `OGK_AGENT_DATA_DIR` | `agent/` (dev), `C:\ProgramData\OGK` (bản cài) | Thư mục dữ liệu agent |
+| `OGK_PARENT_DATA_DIR` | `%LOCALAPPDATA%\OGK-PhuHuynh` | Thư mục dữ liệu của ứng dụng OGK Phụ huynh |
+| `OGK_PARENT_LOCAL_PORT` | 8765 | Cổng loopback (chỉ 127.0.0.1) cho cửa sổ app của OGK Phụ huynh |
+| `OGK_REGISTER_LOCAL_ONLY` | false (ứng dụng OGK Phụ huynh: true) | Chỉ cho đăng ký tài khoản phụ huynh từ chính máy chạy server |
+| `OGK_PUBLIC_URL` | — | Địa chỉ máy con dùng để kết nối, hiện ở ô ghép đôi trên web và cửa sổ khay **Ghép máy của con** (mặc định tự dò `https://<IP LAN>:<cổng>`) |
+| `OGK_PARENT_OPEN_WINDOW` | 1 | `0`: OGK Phụ huynh khởi động nền, không tự mở cửa sổ bảng điều khiển |
 | `OGK_DNS_UPSTREAM` | DNS gốc của mạng | Upstream cho DNS proxy (bản cài tự xác định; dùng cho cách cài cũ bằng `set_dns.bat`) |
 
 ## License

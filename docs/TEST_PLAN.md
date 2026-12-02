@@ -49,7 +49,7 @@ Mỗi mục trong spec có ít nhất một mã test. Cột "Cách" dùng ký hi
 | ID | Spec | Cách | Kỳ vọng |
 |---|---|---|---|
 | X1 | Không đọc tin nhắn/email/tài liệu | S (grep đọc tệp người dùng) | Không có |
-| X2 | Không ẩn tiến trình/dịch vụ, không chống gỡ kiểu mã độc | S | Không có; gỡ được trong Settings → Apps |
+| X2 | Không ẩn tiến trình/dịch vụ, không chống gỡ kiểu mã độc | S | Không có; gỡ được trong Settings → Apps. Cả khi **máy đang khóa** (giờ ngủ): màn khóa → "Gỡ cài đặt OGK" → nhập mật khẩu admin → bộ gỡ hiện lên, không bị đóng, gỡ xong DNS trả về như cũ. Tài khoản Standard bấm nút → UAC đòi mật khẩu admin → hủy thì màn khóa phủ lại (`tests/agent/test_uninstall_always_possible.py`) |
 | X3 | Không gửi dữ liệu tới bên thứ ba (kể cả CDN, font, analytics trên dashboard) | S (grep `http(s)://` trong template/static/agent) | Chỉ có server của chính mình |
 | X4 | Tài liệu nêu phạm vi sử dụng hợp pháp + cần đồng ý | S | `LEGAL_USE.md`, đồng ý khi ghép đôi |
 

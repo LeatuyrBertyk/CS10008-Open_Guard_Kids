@@ -6,7 +6,7 @@
     <a href="/child/{{ child_id }}" class="back-link">← Về trang của trẻ</a>
     <h1 id="title">Sửa luật</h1>
     <p class="subtitle">Mọi thay đổi được ghi vào nhật ký (ai, lúc nào, giá trị cũ → mới) và con xem được.
-        Máy của con nhận luật mới ngay (WebSocket) hoặc ở lần heartbeat kế tiếp.</p>
+        Máy của con nhận luật mới ngay nếu đang bật; nếu đang tắt thì nhận khi bật lại.</p>
 
     <div class="card">
         <label>Thiết bị: <select id="device"></select></label>
@@ -45,7 +45,7 @@
 
         <div class="card">
             <h3>Lịch dùng máy trong tuần (ô 30 phút)</h3>
-            <p class="muted">Bấm hoặc kéo chuột để đổi ô.
+            <p class="muted">Bấm vào ô (hoặc kéo chuột qua nhiều ô) để đổi. Trên điện thoại: chạm từng ô, vuốt ngang để xem cả ngày.
                 <span class="sched-legend"><span style="background:#7fd3a6"></span>được dùng
                 <span style="background:#ef9a9a"></span>bị chặn</span></p>
             <div style="overflow-x:auto"><div class="sched-grid" id="grid"></div></div>
@@ -60,14 +60,15 @@
             <h3>Nhóm nội dung bị chặn</h3>
             <div id="cats"></div>
             <p><label><input type="checkbox" id="safesearch"> Bật SafeSearch (Google, Bing, DuckDuckGo, YouTube chế độ hạn chế)</label></p>
-            <p class="muted">Danh sách phân loại: xem docs/CLASSIFICATION.md. Trang giáo dục và số khẩn cấp luôn được phép.</p>
+            <p class="muted">Trang giáo dục và số khẩn cấp luôn được phép.</p>
         </div>
 
         <div class="grid-2">
             <div class="card">
                 <h3>Ứng dụng bị chặn</h3>
                 <label>Tên tiến trình (mỗi dòng một, vd: <code>steam.exe</code>)<br>
-                    <textarea id="apps" rows="6" style="width:100%"></textarea></label>
+                    <textarea id="apps" rows="6" style="width:100%" placeholder="steam.exe&#10;minecraft.exe"></textarea></label>
+                <p class="muted">Muốn chặn trang web (vd youtube.com)? Nhập vào ô <b>Tên miền</b> bên cạnh.</p>
                 <label>Mã băm SHA-256 của file .exe (chặn cả khi đổi tên file) — mỗi dòng <code>tên=sha256</code><br>
                     <textarea id="hashes" rows="3" style="width:100%" placeholder="game.exe=3f5a…(64 ký tự hex)"></textarea></label>
                 <p class="muted">Lấy mã băm trên máy: <code>certutil -hashfile đường_dẫn.exe SHA256</code></p>
@@ -83,7 +84,7 @@
             <div class="card">
                 <h3>Tên miền</h3>
                 <label>Chặn thêm (mỗi dòng một, gồm mọi tên miền con)<br>
-                    <textarea id="domains" rows="4" style="width:100%"></textarea></label>
+                    <textarea id="domains" rows="4" style="width:100%" placeholder="youtube.com&#10;tiktok.com"></textarea></label>
                 <label>Luôn cho phép (ưu tiên hơn nhóm bị chặn)<br>
                     <textarea id="allowed" rows="4" style="width:100%"></textarea></label>
             </div>
@@ -217,6 +218,26 @@ function parseHashes(id = "hashes") {
     return out;
 }
 
+// Tên miền gõ nhầm vào ô ứng dụng (vd youtube.com) → chuyển sang ô tên miền tương ứng
+const TLD = new Set("com net org vn io tv gg me edu gov info co app dev xyz us uk jp kr cn ru de fr au sg in ai ly to fm cc site online store live fun club top".split(" "));
+function looksLikeDomain(t) {
+    t = t.trim().toLowerCase();
+    if (!t || t.endsWith(".exe")) return false;
+    if (t.includes("://")) return true;
+    const labels = t.split("/")[0].split(":")[0].replace(/\.$/, "").split(".");
+    return labels.length >= 2 && labels.every(Boolean) && TLD.has(labels[labels.length - 1]);
+}
+function moveDomains(fromId, toId) {
+    const box = document.getElementById(fromId), dst = document.getElementById(toId);
+    const all = lines(box.value), wrong = all.filter(looksLikeDomain);
+    if (!wrong.length) return [];
+    const hosts = wrong.map(t => t.trim().toLowerCase().replace(/^[a-z]+:\/\//, "").split("/")[0].replace(/^www\./, ""));
+    const have = new Set(lines(dst.value).map(h => h.toLowerCase()));
+    dst.value = [...lines(dst.value), ...hosts.filter(h => !have.has(h))].join("\n");
+    box.value = all.filter(t => !looksLikeDomain(t)).join("\n");
+    return hosts;
+}
+
 function payload() {
     const we = document.getElementById("we").value;
     const schedule = {};
@@ -250,6 +271,8 @@ document.getElementById("policy-form").addEventListener("submit", async e => {
     if ([...Object.values(parseHashes()), ...Object.values(parseHashes("allowed-hashes"))].some(h => !/^[0-9a-f]{64}$/.test(h))) {
         OGK.toast("Mã băm SHA-256 phải gồm đúng 64 ký tự hex (dạng tên=sha256)", "err"); return;
     }
+    const moved = [...moveDomains("apps", "domains"), ...moveDomains("allowed-apps", "allowed")];
+    if (moved.length) OGK.toast(`Đã chuyển ${moved.join(", ")} sang ô Tên miền (ô ứng dụng chỉ nhận tên chương trình như steam.exe)`, "ok");
     const body = payload();
     if (body.app_allowlist_mode && !body.allowed_apps.length && !Object.keys(body.allowed_app_hashes).length
         && !confirm("Chế độ danh sách cho phép đang bật nhưng danh sách trống: con chỉ dùng được thành phần Windows. Tiếp tục?")) return;
@@ -276,9 +299,10 @@ async function loadAuditDiff() {
         const r = await OGK.json(`/api/audit?child_id=${CHILD_ID}&page=1&page_size=1`);
         const it = (r.items || [])[0];
         const ch = it && it.details && it.details.changes;
-        if (!ch || !Object.keys(ch).length) return;
+        const real = OGK.realChanges(ch);
+        if (!real.length) return;
         document.getElementById("changes").insertAdjacentHTML("beforeend",
-            `<h4>Vừa thay đổi</h4><ul>` + Object.entries(ch).map(([k, v]) =>
+            `<h4>Vừa thay đổi</h4><ul>` + real.map(([k, v]) =>
                 `<li><b>${esc(OGK.FIELD_VI[k] || k)}</b>: <span class="diff-old">${esc(OGK.fmtPolicyValue(k, v.old))}</span> → <span class="diff-new">${esc(OGK.fmtPolicyValue(k, v.new))}</span></li>`).join("") + "</ul>");
     } catch (e) { /* không bắt buộc */ }
 }
@@ -290,7 +314,9 @@ async function init() {
         devices = c.devices || [];
         document.getElementById("title").textContent = "Sửa luật cho " + c.child_name;
         if (!devices.length) {
-            document.getElementById("policy-form").innerHTML = `<p class="notice warn">Trẻ chưa có máy nào. Hãy tạo mã ghép đôi ở trang của trẻ trước.</p>`;
+            document.getElementById("policy-form").innerHTML = `<p class="notice warn">Trẻ chưa có máy nào nên chưa có luật để sửa.
+                Hãy <a href="/child/${CHILD_ID}">tạo mã ghép đôi ở trang của trẻ</a> trước.</p>`;
+            document.getElementById("device").closest(".card").style.display = "none";
             return;
         }
         if (!devices.some(d => d.id === deviceId)) deviceId = devices[0].id;
@@ -299,7 +325,10 @@ async function init() {
         sel.value = String(deviceId);
         sel.onchange = () => { deviceId = Number(sel.value); loadPolicy(); };
         loadPolicy();
-    } catch (e) { OGK.toast(e.message, "err"); }
+    } catch (e) {
+        root.innerHTML = `<a href="/dashboard" class="back-link">← Về trang chủ</a>
+            <div class="notice warn">Không mở được luật: ${esc(e.message)}</div>`;
+    }
 }
 init();
 </script>

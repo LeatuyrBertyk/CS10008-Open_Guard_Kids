@@ -282,6 +282,12 @@ def cleanup() -> int:
         DnsManager().restore_if_needed()
     except Exception as e:
         logger.error(f"Không trả được DNS gốc: {e}")
+    try:
+        from agent import browser_policy
+
+        browser_policy.remove()
+    except Exception as e:
+        logger.error(f"Không trả được chính sách trình duyệt: {e}")
     for p in other_agent_processes():
         try:
             p.kill()

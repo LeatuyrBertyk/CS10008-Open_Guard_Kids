@@ -50,7 +50,7 @@ const OGK = {
 
     minutes(m) {
         m = Math.round(Number(m) || 0);
-        return m >= 60 ? `${Math.floor(m / 60)} giờ ${m % 60} phút` : `${m} phút`;
+        return m >= 60 ? `${Math.floor(m / 60)} giờ` + (m % 60 ? ` ${m % 60} phút` : "") : `${m} phút`;
     },
 
     tzOffset() { return -new Date().getTimezoneOffset(); },
@@ -84,6 +84,13 @@ const OGK = {
             if (!blocked && s !== null) { out.push(`${hh(s)}–${i === 48 ? "24:00" : hh(i)}`); s = null; }
         }
         return out.join(", ");
+    },
+
+    // Chỉ các thay đổi THẬT: bỏ trường mà giá trị cũ và mới hiển thị giống hệt nhau
+    // (vd nhật ký cũ "Lịch tuần: cả tuần được dùng → cả tuần được dùng")
+    realChanges(ch) {
+        return Object.entries(ch || {}).filter(([k, v]) =>
+            v && typeof v === "object" && OGK.fmtPolicyValue(k, v.old) !== OGK.fmtPolicyValue(k, v.new));
     },
 
     fmtPolicyValue(field, v) {

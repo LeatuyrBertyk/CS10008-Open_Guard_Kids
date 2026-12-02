@@ -70,6 +70,8 @@ LOGIN_LOCKOUT_THRESHOLD = 5
 LOGIN_LOCKOUT_MINUTES = 15
 # Access token thiết bị: 15 phút (spec F5)
 DEVICE_ACCESS_TOKEN_MINUTES = 15
+# Chỉ cho đăng ký tài khoản phụ huynh từ chính máy chạy server (app "OGK Phụ huynh")
+REGISTER_LOCAL_ONLY = os.environ.get("OGK_REGISTER_LOCAL_ONLY", "false").lower() == "true"
 # Chỉ tin X-Forwarded-For khi chạy sau reverse proxy tin cậy
 TRUST_PROXY = os.environ.get("OGK_TRUST_PROXY", "false").lower() == "true"
 

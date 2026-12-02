@@ -13,7 +13,7 @@ from server.db.models import Request as RequestModel
 from shared.classification import CATEGORIES, default_blocked_categories
 from shared.constants import REQUEST_APPROVED
 from shared.policy_integrity import sign_policy
-from shared.schedule import DAYS, SLOTS_PER_DAY, normalize_schedule
+from shared.schedule import DAYS, SLOTS_PER_DAY, compact_schedule, normalize_schedule
 
 # Các trường policy mà phụ huynh được sửa (dùng cho update + audit cũ/mới)
 EDITABLE_FIELDS = (
@@ -151,7 +151,7 @@ def snapshot(policy: Policy) -> dict:
         "blocked_app_hashes": dict(policy.blocked_app_hashes or {}),
         "blocked_domains": list(policy.blocked_domains or []),
         "allowed_domains": list(policy.allowed_domains or []),
-        "schedule": normalize_schedule(policy.schedule or {}),
+        "schedule": compact_schedule(policy.schedule or {}),
         "bedtime_start": policy.bedtime_start,
         "bedtime_end": policy.bedtime_end,
         "blocked_categories": list(policy.blocked_categories or []),
@@ -226,9 +226,23 @@ _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$")
 
 
+def _reject_domains_as_apps(raw) -> None:
+    """Phụ huynh gõ nhầm tên miền vào ô ứng dụng → báo rõ, không lưu luật
+    chặn "ứng dụng youtube.com" vô tác dụng (trang web vẫn mở được)."""
+    from shared.domains import looks_like_domain
+
+    wrong = [str(a).strip() for a in raw if looks_like_domain(str(a))]
+    if wrong:
+        raise ValueError(
+            f"“{', '.join(wrong[:3])}” là tên miền (trang web), không phải ứng dụng — "
+            "hãy nhập vào ô “Tên miền”. Ô ứng dụng nhận tên chương trình, vd steam.exe"
+        )
+
+
 def _clean_app_names(raw) -> list:
     if not isinstance(raw, (list, tuple)):
         raise ValueError("danh sách ứng dụng phải là mảng tên tiến trình")
+    _reject_domains_as_apps(raw)
     out = []
     for a in raw:
         n = str(a).strip().lower()
@@ -317,7 +331,8 @@ def _clean_schedule(raw, current: dict) -> dict:
     bad = [d for d in raw if raw[d] is not None and d not in cleaned]
     if bad:
         raise ValueError(f"lịch ngày {', '.join(bad)} phải gồm đúng {SLOTS_PER_DAY} ô 0/1")
-    return {**normalize_schedule(current or {}), **cleaned}
+    # gộp TRƯỚC rồi mới bỏ ngày toàn '1' (gửi một ngày toàn '1' = mở lại ngày đó)
+    return compact_schedule({**normalize_schedule(current or {}), **cleaned})
 
 
 def update_policy_with_diff(
@@ -345,6 +360,7 @@ def update_policy_with_diff(
     elif clear_weekend:
         new["weekend_max_minutes_per_day"] = None
     if fields.get("blocked_apps") is not None:
+        _reject_domains_as_apps(fields["blocked_apps"])
         new["blocked_apps"] = [str(a).strip() for a in fields["blocked_apps"] if str(a).strip()]
     if fields.get("blocked_app_hashes") is not None:
         new["blocked_app_hashes"] = _clean_hashes(fields["blocked_app_hashes"])

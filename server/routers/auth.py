@@ -14,6 +14,7 @@ from server.auth import (
     get_current_user,
     hash_password,
     is_locked_out,
+    is_loopback_request,
     register_failed_login,
     register_successful_login,
     revoke_session,
@@ -21,7 +22,7 @@ from server.auth import (
     validate_password_strength,
     verify_password,
 )
-from server.config import SESSION_HOURS
+from server.config import REGISTER_LOCAL_ONLY, SESSION_HOURS, USE_HTTPS
 from server.db.models import User
 from server.db.session import get_db
 from server.rate_limiter import RATE_LIMIT_AUTH_ME, limiter
@@ -34,7 +35,15 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 @router.post("/register")
 @limiter.limit("5/hour")
 def register(request: Request, response: Response, payload: dict, db: Session = Depends(get_db)):
-    """Phụ huynh tự đăng ký tài khoản (vai trò parent)."""
+    """Phụ huynh tự đăng ký tài khoản (vai trò parent).
+
+    Ứng dụng "OGK Phụ huynh" bật OGK_REGISTER_LOCAL_ONLY: chỉ đăng ký được ngay
+    trên máy của bố mẹ — máy khác trong LAN (kể cả máy của con) không tự tạo
+    được tài khoản phụ huynh trên server của gia đình."""
+    if REGISTER_LOCAL_ONLY and not is_loopback_request(request):
+        raise HTTPException(
+            status_code=403, detail="Chỉ tạo được tài khoản phụ huynh ngay trên máy cài OGK Phụ huynh"
+        )
     username = (payload.get("username") or "").strip()
     password = payload.get("password") or ""
     full_name = (payload.get("full_name") or "").strip() or None
@@ -94,12 +103,11 @@ def login(
             ip_address=ip,
             user_id=user.id,
         )
+        # Số phút còn lại (không in giờ UTC: phụ huynh ở VN sẽ đọc nhầm lệch 7 tiếng)
+        left = max(1, -(-int((user.locked_until - datetime.utcnow()).total_seconds()) // 60))
         raise HTTPException(
             status_code=status.HTTP_423_LOCKED,
-            detail=(
-                "Tài khoản tạm khóa do nhập sai nhiều lần. Thử lại sau "
-                f"{user.locked_until.strftime('%H:%M')} (UTC)."
-            ),
+            detail=f"Tài khoản tạm khóa do nhập sai nhiều lần. Thử lại sau khoảng {left} phút.",
         )
 
     if not user or not verify_password(form_data.password, user.password_hash):
@@ -149,7 +157,7 @@ def login(
 
     register_successful_login(db, user, form_data.password)
     raw, sess = create_session(db, user, ip=ip)
-    set_session_cookies(response, raw, sess.csrf_token)
+    set_session_cookies(response, raw, sess.csrf_token, secure=USE_HTTPS and request.url.scheme == "https")
 
     log_action(
         db,
@@ -265,7 +273,8 @@ def totp_setup(
     current_user.totp_secret = secret
     current_user.totp_last_step = None
     db.commit()
-    return {"secret": secret, "otpauth_uri": totp.provisioning_uri(secret, current_user.username)}
+    uri = totp.provisioning_uri(secret, current_user.username)
+    return {"secret": secret, "otpauth_uri": uri, "qr_svg": totp.qr_svg_data_uri(uri)}
 
 
 @router.post("/totp/enable")

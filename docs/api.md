@@ -126,7 +126,7 @@ API chỉ nghe trên `127.0.0.1:{LOCAL_IPC_PORT}` và yêu cầu `Authorization:
 
 | Method | Path | Dùng cho |
 |---|---|---|
-| GET | `/state` · `/today` · `/usage-stats` · `/audit-log` · `/notifications` | 5 tab của cửa sổ thông tin |
+| GET | `/state` · `/today` · `/usage-stats` · `/audit-log` · `/notifications` | Các tab của cửa sổ thông tin |
 | POST | `/activity` | Khay báo thời gian rảnh tay, màn hình khóa, cửa sổ đang dùng (chỉ PID, **không** lấy tiêu đề). Chế độ service: chỉ nhận từ tiến trình khay thật, khác → `403` |
 | POST | `/task-done` | Nút "Con làm xong rồi" `{task_id, note?}` → request `task_done` |
 | POST | `/request-extra-time` · `/report-false-block` · `/request-unlock` | Nút "Xin thêm giờ", "Con nghĩ bị chặn nhầm" và "Xin bố mẹ chưa khóa / mở khóa". `/state` có thêm `pending_lock` `{id, by, grace_seconds, seconds_left}` khi đang đếm ngược |

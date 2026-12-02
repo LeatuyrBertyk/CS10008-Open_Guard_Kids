@@ -30,6 +30,9 @@ dependencies:
       - pystray>=0.19.0
       - pillow>=10.0.0
 
+      # Mã QR cho xác thực hai lớp (tạo ngay trên máy chủ)
+      - segno>=1.6
+
       # Rate limiting (yêu cầu 2.2)
       - slowapi>=0.1.9
 

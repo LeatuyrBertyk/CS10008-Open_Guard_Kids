@@ -116,7 +116,8 @@ def test_sensitive_fields_encrypted_at_rest(temp_db):
     _mk_child(S, pa, name="Nguyễn Văn An")
     with engine.connect() as conn:
         raw = conn.execute(text("SELECT name FROM children")).scalar()
-    assert raw.startswith("enc:v1:") and "An" not in raw
+    # Không so chuỗi ngắn như "An": bản mã base64 ngẫu nhiên đôi khi chứa đúng 2 ký tự đó
+    assert raw.startswith("enc:v1:") and "Nguyễn Văn An" not in raw and "Nguy" not in raw
     from server.db.models import Child
 
     db = S()

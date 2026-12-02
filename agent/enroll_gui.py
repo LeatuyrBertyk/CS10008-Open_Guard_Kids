@@ -247,8 +247,9 @@ class EnrollApp:
         f = self.body
         self._label(
             f,
-            "Dành cho cha mẹ. Trên dashboard: trang của trẻ → “+ Tạo mã ghép đôi máy mới” "
-            "(mã dùng 1 lần, hạn 10 phút).",
+            "Dành cho cha mẹ. Mở OGK Phụ huynh → “Ghép máy của con” (hoặc trang của trẻ trên "
+            "bảng điều khiển → “+ Tạo mã ghép đôi máy mới”) rồi chép 3 thông tin dưới đây. "
+            "Mã dùng 1 lần, hạn 10 phút.",
             fg=GREY,
             pady=(0, 10),
         )
@@ -257,10 +258,19 @@ class EnrollApp:
         self._label(f, f"Mã ghép đôi ({enroll.CODE_LENGTH} ký tự)", bold=True)
         self.code_entry = self._entry(f, self.code_var, size=16, mono=True)
         self.code_var.trace_add("write", lambda *_: self._upper_code())
+        self._label(f, "Dấu vân tay SHA-256 của máy chủ", bold=True)
+        self._label(
+            f,
+            "Chép từ OGK Phụ huynh → “Ghép máy của con”. Giúp máy con chắc chắn đang nói chuyện "
+            "với đúng máy của bố mẹ. Chỉ để trống khi máy chủ chạy ngay trên máy này.",
+            size=9,
+            fg=GREY,
+        )
+        self.pin_entry = self._entry(f, self.pin_var, size=9, mono=True)
 
         self.adv_btn = tk.Button(
             f,
-            text="▸ Nâng cao (chứng chỉ HTTPS)",
+            text="▸ Nâng cao",
             command=self._toggle_advanced,
             bg="white",
             fg=BLUE,
@@ -270,16 +280,7 @@ class EnrollApp:
             font=(FONT, 9),
             anchor="w",
         )
-        self.adv_btn.pack(fill="x")
         self.adv = tk.Frame(f, bg="white")
-        self._label(
-            self.adv,
-            "Dấu vân tay SHA-256 của chứng chỉ server (in ra bởi scripts/gen_cert.py). "
-            "Để trống nếu server chạy ngay trên máy này.",
-            size=9,
-            fg=GREY,
-        )
-        self.pin_entry = self._entry(self.adv, self.pin_var, size=9, mono=True)
         self.http_check = tk.Checkbutton(
             self.adv,
             text="Cho phép http:// không mã hóa (CHỈ thử trong phòng lab)",
@@ -337,11 +338,12 @@ class EnrollApp:
     def _toggle_advanced(self, show: Optional[bool] = None):
         self.adv_open = (not self.adv_open) if show is None else show
         if self.adv_open:
+            self.adv_btn.pack(fill="x", after=self.pin_entry)
             self.adv.pack(fill="x", after=self.adv_btn)
-            self.adv_btn.configure(text="▾ Nâng cao (chứng chỉ HTTPS)")
+            self.adv_btn.configure(text="▾ Nâng cao")
         else:
             self.adv.pack_forget()
-            self.adv_btn.configure(text="▸ Nâng cao (chứng chỉ HTTPS)")
+            self.adv_btn.configure(text="▸ Nâng cao")
 
     def _upper_code(self):
         v = self.code_var.get()
@@ -370,6 +372,8 @@ class EnrollApp:
         elif not insecure and packed:
             self.http_check.pack_forget()
             self.allow_http_var.set(False)
+            self._toggle_advanced(False)
+            self.adv_btn.pack_forget()
         problem = form_problem(**form)
         ok = problem is None and not self.busy
         self.enroll_btn.configure(state="normal" if ok else "disabled")

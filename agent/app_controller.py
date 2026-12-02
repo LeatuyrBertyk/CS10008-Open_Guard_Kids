@@ -31,6 +31,7 @@ except ImportError:  # pragma: no cover
 
 from agent import clock, notifications
 from agent.app_hashes import ExecutableHashCache, process_executable_path
+from agent.uninstaller import UninstallerMatcher
 from shared.allowlist import (
     ALLOWED_PROCESSES,
     is_emergency_browser,
@@ -101,23 +102,9 @@ def _server_is_local() -> bool:
 def _flush_dns_cache_async() -> None:
     """Xóa bộ đệm DNS của Windows khi bắt đầu khóa: trình duyệt mở lúc khóa
     không dùng lại được địa chỉ đã phân giải trước đó của trang bị chặn."""
-    if os.name != "nt":
-        return
+    from agent.conn_reset import flush_dns_cache_async
 
-    def run():
-        try:
-            import subprocess
-
-            subprocess.run(
-                ["ipconfig", "/flushdns"],
-                capture_output=True,
-                timeout=10,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        except Exception:
-            pass
-
-    threading.Thread(target=run, daemon=True, name="flushdns").start()
+    flush_dns_cache_async()
 
 
 class AppController:
@@ -147,6 +134,8 @@ class AppController:
         self._rule_owner: Optional[str] = None
         self._rule_updated_at: Optional[str] = None
         self._hash_cache = ExecutableHashCache()
+        # Bộ gỡ cài đặt của OGK không bao giờ bị đóng (danh mục cấm #2, agent/uninstaller.py)
+        self.uninstaller = UninstallerMatcher()
         self._is_locked = False
         self._locked_since: Optional[float] = None  # time.time() lúc bắt đầu khóa
         self._lock_reason = ""
@@ -374,6 +363,11 @@ class AppController:
         nền / driver / thành phần Windows. 'Cứng' = phụ huynh chặn đích danh
         (tên, mã băm, nhóm, ngân sách): đóng mọi tiến trình khớp."""
         name = _norm(process_name)
+        # Danh mục cấm #2: người có quyền quản trị luôn gỡ được OGK — kể cả lúc khóa
+        # máy / chế độ danh sách cho phép / chặn theo nhóm. Nhận diện bằng SHA-256
+        # của bộ gỡ thật (đổi tên ứng dụng khác thành unins000.exe không qua được).
+        if exe and self.uninstaller.matches(exe):
+            return None, False
         if name in ALLOWED_PROCESSES and exe is None and pid is not None:
             exe = process_executable_path(name, pid)
         # Miễn chặn chỉ khi tệp nằm trong thư mục hệ thống (chống đổi tên game

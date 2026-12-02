@@ -45,9 +45,11 @@ from server.routers import audit as audit_router
 from server.routers import auth, devices, events, policies, reports
 from server.routers import children as children_router
 from server.routers import requests as requests_router
+from server.routers import server_info as server_info_router
 from server.routers import tasks as tasks_router
 from server.routers.devices import get_device_by_token
 from server.services.ws_manager import ws_manager
+from shared.version import VERSION
 
 # ==========================================
 # Tạo FastAPI app
@@ -104,6 +106,52 @@ if STATIC_DIR.exists():
 
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
+
+# ==========================================
+# Trang lỗi cho người dùng web: đường dẫn sai / không tồn tại → trang HTML
+# tiếng Việt thay vì {"detail":"Not Found"}. API (/api, /ws) giữ JSON như cũ.
+# ==========================================
+from fastapi.exception_handlers import (  # noqa: E402
+    http_exception_handler as _json_http_handler,
+)
+from fastapi.exception_handlers import (  # noqa: E402
+    request_validation_exception_handler as _json_validation_handler,
+)
+from fastapi.exceptions import RequestValidationError  # noqa: E402
+from starlette.exceptions import HTTPException as StarletteHTTPException  # noqa: E402
+
+
+def _wants_page(request: Request) -> bool:
+    p = request.url.path
+    return (
+        request.method == "GET"
+        and not p.startswith(("/api/", "/ws", "/static/"))
+        and "text/html" in request.headers.get("accept", "")
+    )
+
+
+def _not_found_page(request: Request):
+    user = _current_user_from_request(request)
+    home = "/login" if user is None else ("/me" if user.role == "child_view" else "/dashboard")
+    return templates.TemplateResponse(
+        request, "not_found.html", {"current_user": user, "home": home}, status_code=404
+    )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_error(request: Request, exc: StarletteHTTPException):
+    if exc.status_code == 404 and _wants_page(request):
+        return _not_found_page(request)
+    return await _json_http_handler(request, exc)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError):
+    if _wants_page(request):  # vd /child/abc
+        return _not_found_page(request)
+    return await _json_validation_handler(request, exc)
+
+
 # ==========================================
 # Include routers
 # ==========================================
@@ -118,6 +166,7 @@ app.include_router(requests_router.agent_router)
 app.include_router(requests_router.parent_router)
 app.include_router(tasks_router.router)  # F1: nhiệm vụ thưởng giờ
 app.include_router(audit_router.router)  # NT5: con xem audit log
+app.include_router(server_info_router.router)  # địa chỉ + SHA-256 để ghép máy con
 
 
 # ==========================================
@@ -264,7 +313,7 @@ def health():
     return {
         "status": "ok",
         "service": "ogk-server",
-        "version": "0.2.0",
+        "version": VERSION,
         "features": ["websocket", "rate_limit", "pagination", "https_tls12"],
         "active_websockets": ws_manager.active_count(),
     }
@@ -301,6 +350,26 @@ def _page(request: Request, template: str, need_login: bool = True, roles: tuple
 _WRITERS = ("parent", "admin")
 
 
+def _child_page(request: Request, template: str, child_id: int, **ctx):
+    """Trang của một hồ sơ trẻ: hồ sơ không tồn tại HOẶC thuộc phụ huynh khác
+    → trang 404 (không phải 403, để không lộ hồ sơ của người khác có tồn tại hay không).
+    Chưa đăng nhập / sai vai trò → chuyển hướng như _page."""
+    user = _current_user_from_request(request)
+    if user is not None and user.role in _WRITERS:
+        from server.db.models import Child
+        from server.permissions import can_access_child
+
+        db = next(get_db())
+        try:
+            child = db.query(Child).filter(Child.id == child_id).first()
+            allowed = child is not None and can_access_child(user, child, write=True)
+        finally:
+            db.close()
+        if not allowed:
+            return _not_found_page(request)
+    return _page(request, template, roles=_WRITERS, child_id=child_id, **ctx)
+
+
 @app.get("/", response_class=HTMLResponse)
 def root(request: Request):
     """Trang chủ: chuyển hướng đến login hoặc dashboard."""
@@ -327,12 +396,12 @@ def dashboard_page(request: Request):
 
 @app.get("/child/{child_id}", response_class=HTMLResponse)
 def child_detail_page(request: Request, child_id: int):
-    return _page(request, "child_detail.html", roles=_WRITERS, child_id=child_id)
+    return _child_page(request, "child_detail.html", child_id)
 
 
 @app.get("/child/{child_id}/policy", response_class=HTMLResponse)
 def policy_edit_page(request: Request, child_id: int, device_id: int | None = None):
-    return _page(request, "policy_edit.html", roles=_WRITERS, child_id=child_id, device_id=device_id or 0)
+    return _child_page(request, "policy_edit.html", child_id, device_id=device_id or 0)
 
 
 @app.get("/requests", response_class=HTMLResponse)

@@ -38,7 +38,7 @@ Khử trùng: mỗi tên miền chỉ được ghi một lần trong 10 phút; m
 | `daily_usage` | ngày, số phút | Biểu đồ | – | **90 ngày** | Phụ huynh, trẻ |
 | `requests` | lý do trẻ viết, ngữ cảnh (tên miền/app bị chặn, mã nhiệm vụ), phản hồi | Xin thêm giờ, báo chặn nhầm, báo xong nhiệm vụ (NT3) | Lý do, ngữ cảnh, phản hồi: AES-256-GCM | **90 ngày** | Phụ huynh, trẻ |
 | `device_commands` | lệnh khóa/mở/cộng giờ | Hàng lệnh khi máy offline | – | **90 ngày** | Phụ huynh |
-| `audit_log` | ai, việc gì, giá trị cũ → mới, IP, lúc nào | Minh bạch hai chiều (NT5, F4) | – | **90 ngày** | Phụ huynh (có IP), trẻ (**không** có IP) |
+| `audit_log` | ai, việc gì, giá trị cũ → mới, IP, lúc nào | Minh bạch hai chiều (NT5, F4) | Chi tiết (giá trị cũ → mới, tên máy, tên nhiệm vụ…): AES-256-GCM, như cột gốc. Dòng cũ dạng rõ được mã hóa lại khi server khởi động | **90 ngày** | Phụ huynh (có IP), trẻ (**không** có IP) |
 
 - Cột `children.notes` (ghi chú tự do) **đã bị loại khỏi lược đồ** vì không có mục đích sử dụng (spec F3: trường không giải thích được mục đích thì loại bỏ).
 - Tác vụ nền xóa dữ liệu quá hạn chạy khi server khởi động và sau đó mỗi 24 giờ (`server/services/retention_service.py`).
@@ -57,6 +57,10 @@ Thư mục dữ liệu: `C:\ProgramData\OGK` khi cài dạng service (ACL chỉ 
 | `block_notifications.jsonl` | 100 thông báo chặn gần nhất (lý do, ai đặt luật) để trẻ xem lại | Tối đa 100 dòng |
 | `local_token.txt` | token để biểu tượng khay nói chuyện với service qua 127.0.0.1 | Đến khi gỡ |
 | `agent.log` | nhật ký kỹ thuật, không chứa nội dung | Ghi đè |
+| `dns_backup.json` | DNS gốc của từng card mạng trước khi cài | Đến khi gỡ (dùng để trả lại DNS) |
+| `browser_policy.json` | giá trị cũ của 2 chính sách Edge/Chrome (`QuicAllowed`, `DnsOverHttpsMode`) | Đến khi service dừng (dùng để trả lại như cũ) |
+
+Bộ lọc DNS nhớ tạm trong RAM tên miền ↔ IP đã phân giải (tối đa 2000 mục, 15 phút) để cắt kết nối tới trang vừa bị chặn. Bộ nhớ này không ghi ra đĩa và không gửi lên server.
 
 ## 4. Mạng: dữ liệu đi đâu
 
@@ -67,7 +71,7 @@ Thư mục dữ liệu: `C:\ProgramData\OGK` khi cài dạng service (ACL chỉ 
 ## 5. Quyền của trẻ (NT5)
 
 Trẻ xem được **cùng** báo cáo với phụ huynh, theo hai cách:
-- ở cửa sổ "🛡️" trên khay, gồm 5 tab;
+- ở cửa sổ "🛡️" trên khay, gồm 6 tab;
 - ở trang web `/me` bằng tài khoản *child-view* chỉ đọc.
 
 Ở cả hai nơi trẻ thấy luật hiện tại, ai đặt luật, và nhật ký mọi thay đổi (giá trị cũ → mới).

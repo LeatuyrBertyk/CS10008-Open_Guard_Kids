@@ -370,6 +370,12 @@ def build_report(
     }
 
 
+def is_parent_grant(r) -> bool:
+    """Dòng "yêu cầu" do bố mẹ tự bấm "+15 phút" (không phải con xin)."""
+    ctx = r.context if isinstance(r.context, dict) else {}
+    return bool(ctx.get("by_parent")) or (r.reason or "").startswith("Phụ huynh cộng thêm")
+
+
 def recent_requests(db: Session, device_ids: List[int], limit: int = 10) -> List[dict]:
     if not device_ids:
         return []
@@ -391,6 +397,7 @@ def recent_requests(db: Session, device_ids: List[int], limit: int = 10) -> List
             "parent_response": r.parent_response,
             "created_at": r.created_at.isoformat(),
             "responded_at": r.responded_at.isoformat() if r.responded_at else None,
+            "by_parent": is_parent_grant(r),
         }
         for r in rows
     ]

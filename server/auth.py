@@ -163,15 +163,31 @@ def revoke_session(db: Session, sess: UserSession) -> None:
     db.commit()
 
 
-def set_session_cookies(response, raw_token: str, csrf_token: str) -> None:
+def set_session_cookies(response, raw_token: str, csrf_token: str, secure: Optional[bool] = None) -> None:
+    """secure=None → theo USE_HTTPS. Router truyền theo giao thức THẬT của yêu cầu:
+    ứng dụng "OGK Phụ huynh" mở dashboard qua http://127.0.0.1 (chỉ loopback),
+    cookie gắn cờ Secure sẽ bị trình duyệt bỏ qua ở đó; qua mạng (https) vẫn Secure."""
+    if secure is None:
+        secure = USE_HTTPS
     max_age = SESSION_HOURS * 3600
     response.set_cookie(
-        SESSION_COOKIE, raw_token, max_age=max_age, httponly=True, secure=USE_HTTPS, samesite="lax", path="/"
+        SESSION_COOKIE, raw_token, max_age=max_age, httponly=True, secure=secure, samesite="lax", path="/"
     )
     # CSRF cookie KHÔNG HttpOnly: JS đọc để gửi lại qua header (double-submit)
     response.set_cookie(
-        CSRF_COOKIE, csrf_token, max_age=max_age, httponly=False, secure=USE_HTTPS, samesite="lax", path="/"
+        CSRF_COOKIE, csrf_token, max_age=max_age, httponly=False, secure=secure, samesite="lax", path="/"
     )
+
+
+def is_loopback_request(request) -> bool:
+    """Yêu cầu đến thẳng từ chính máy chạy server (không qua proxy)."""
+    import ipaddress
+
+    host = request.client.host if request.client else ""
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host in ("localhost", "testclient")
 
 
 def clear_session_cookies(response) -> None:

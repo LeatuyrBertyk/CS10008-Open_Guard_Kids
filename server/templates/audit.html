@@ -9,7 +9,7 @@
         kèm giá trị cũ và mới. Không ai sửa hay xóa được dòng nhật ký.</p>
     {% else %}
     <h1>Nhật ký thay đổi</h1>
-    <p class="subtitle">Ai làm gì, lúc nào, từ địa chỉ IP nào, giá trị cũ → mới (spec F4). Con xem được nhật ký này
+    <p class="subtitle">Ai làm gì, lúc nào, từ địa chỉ IP nào, giá trị cũ → mới. Con xem được nhật ký này
         (không kèm địa chỉ IP).</p>
     <div class="card inline-form">
         <label>Trẻ: <select id="child"><option value="">Tất cả</option></select></label>
@@ -39,23 +39,98 @@ const ACTION_VI = {
     update_policy: "Đổi luật", lock_device: "Khóa máy từ xa", unlock_device: "Mở khóa máy",
     add_time: "Cộng thêm 15 phút", respond_request: "Trả lời yêu cầu", delete_all_data: "Xóa toàn bộ dữ liệu",
     retention_purge: "Tự xóa dữ liệu cũ", create_task: "Giao nhiệm vụ", cancel_task: "Hủy nhiệm vụ",
+    login_failed: "Đăng nhập sai mật khẩu", login_failed_otp: "Đăng nhập sai mã xác thực 2 lớp",
     totp_enabled: "Bật xác thực 2 lớp", totp_disabled: "Tắt xác thực 2 lớp",
+    totp_reset_local: "Tắt xác thực 2 lớp trên máy chủ (mất điện thoại)",
     clock_tamper: "Cảnh báo: đồng hồ máy bị chỉnh", policy_tampered: "Cảnh báo: luật trên máy bị sửa",
     offline_fail_closed: "Máy mất kết nối quá lâu → khóa an toàn", local_data_deleted: "Dữ liệu trên máy bị xóa",
     tray_unavailable: "Không hiện được biểu tượng → agent tự dừng",
     tray_restarted: "Biểu tượng khay bị tắt → đã tự chạy lại",
     child_account_admin: "Cảnh báo: tài khoản dùng máy có quyền Administrator",
 };
+const REQUEST_VI = { extra_time: "xin thêm giờ", report_false_block: "báo bị chặn nhầm",
+    unlock: "xin mở khóa máy", task_done: "báo làm xong nhiệm vụ" };
+const TASK_STATUS_VI = { open: "đang làm", submitted: "con đã báo xong, chờ duyệt", done: "đã hoàn thành",
+    cancelled: "đã hủy" };
+const n = v => Number(v) || 0;
+const secs = s => { s = Math.abs(n(s)); return s >= 3600 ? `${Math.round(s / 360) / 10} giờ` : s >= 60 ? `${Math.round(s / 60)} phút` : `${s} giây`; };
+const counts = (d, labels) => labels.filter(([k]) => n(d[k]) > 0).map(([k, l]) => `${n(d[k])} ${l}`).join(", ");
+// Lệnh tới máy của con: gửi tức thì (WebSocket) hay chờ máy kết nối lại
+const delivery = d => d.realtime_sent === true ? "đã gửi tới máy ngay"
+    : d.realtime_sent === false ? "máy chưa kết nối — lệnh sẽ tới khi máy bật lại" : "";
+
+// Mỗi loại việc → câu tiếng Việt. Không in khóa kỹ thuật (expires_at, command_id...).
+const DETAIL_VI = {
+    create_child: d => d.birth_year ? `Năm sinh ${d.birth_year}` : "",
+    create_child_viewer: d => d.viewer ? `Tên đăng nhập của con: ${d.viewer}` : "",
+    create_enroll_code: d => [d.expires_at ? `Mã dùng 1 lần, hết hạn lúc ${OGK.formatDate(d.expires_at)}` : "",
+        d.consent ? "Phụ huynh xác nhận đồng ý ghép máy cho con (theo Nghị định 13/2023 về bảo vệ dữ liệu cá nhân)" : ""],
+    device_enroll: d => [d.hostname ? `Tên máy: ${d.hostname}` : ""],
+    device_reenroll: d => [d.hostname ? `Tên máy: ${d.hostname}` : "",
+        (d.revoked_stale_devices || []).length ? "Thay cho lần ghép cũ của chính máy này" : ""],
+    remove_device: d => d.hostname ? `Tên máy: ${d.hostname}` : "",
+    lock_device: d => [n(d.grace_seconds) > 0 ? `Báo trước cho con ${secs(d.grace_seconds)} rồi khóa` : "Khóa ngay, không báo trước",
+        delivery(d)],
+    unlock_device: d => [d.via_request ? "Đồng ý yêu cầu mở khóa của con" : "", delivery(d)],
+    add_time: d => [`+${n(d.minutes) || 15} phút cho hôm nay`, delivery(d)],
+    respond_request: d => {
+        const what = REQUEST_VI[d.type] || "yêu cầu";
+        const extra = d.approved && n(d.grant_minutes) > 0 ? ` (+${n(d.grant_minutes)} phút)` : "";
+        return `${d.approved ? "Đồng ý" : "Từ chối"}: con ${what}${extra}`;
+    },
+    create_task: d => [d.title ? `“${d.title}”` : "", n(d.reward_minutes) ? `thưởng ${n(d.reward_minutes)} phút khi hoàn thành` : ""],
+    cancel_task: d => d.old_status ? `Nhiệm vụ lúc hủy: ${TASK_STATUS_VI[d.old_status] || d.old_status}` : "",
+    delete_all_data: d => {
+        const c = counts(d, [["events_deleted", "sự kiện"], ["requests_deleted", "yêu cầu"], ["devices_deleted", "máy"],
+            ["viewer_accounts_deleted", "tài khoản xem"], ["audit_logs_deleted", "dòng nhật ký"]]);
+        return [`Đã xóa ${c || "hồ sơ"} trên máy chủ`, d.ws_pushed ? "đã yêu cầu máy của con xóa dữ liệu trên máy" : ""];
+    },
+    retention_purge: d => {
+        const c = counts(d, [["events_deleted", "sự kiện"], ["requests_deleted", "yêu cầu"],
+            ["daily_usage_deleted", "bản ghi thời gian dùng"], ["audit_logs_deleted", "dòng nhật ký"]]);
+        return `Tự xóa dữ liệu cũ hơn ${n(d.retention_days) || 90} ngày` + (c ? `: ${c}` : " (không có gì cần xóa)");
+    },
+    clock_tamper: d => n(d.rollback_seconds) ? `Đồng hồ bị lùi ${secs(d.rollback_seconds)} — thời gian đã dùng không bị trừ lại`
+        : n(d.jump_seconds) ? `Đồng hồ máy lệch ${secs(d.jump_seconds)} so với máy chủ` : "",
+    policy_tampered: d => d.reason ? `Lý do: ${d.reason}` : "",
+    offline_fail_closed: d => n(d.days) ? `Không kết nối được máy chủ quá ${n(d.days)} ngày` : "",
+    local_data_deleted: d => n(d.events_deleted) ? `${n(d.events_deleted)} sự kiện chưa gửi đã bị xóa` : "",
+    tray_unavailable: d => d.reason ? `Lý do: ${d.reason}` : "",
+    tray_restarted: d => n(d.attempt) ? `Lần chạy lại thứ ${n(d.attempt)}` : "",
+    child_account_admin: d => d.user ? `Tài khoản Windows: ${d.user}` : "",
+};
+// Khóa nội bộ không có ý nghĩa với người đọc
+const HIDDEN = new Set(["changes", "command_id", "realtime_sent", "policy_version", "child_id", "device_ids",
+    "task_id", "request_id", "via_request", "enroll_code_created_by", "revoked_stale_devices", "agent_ts",
+    "ws_pushed", "cutoff", "timestamp", "source", "by"]);
+
+// "system" = máy chủ tự làm (vd máy con ghép bằng mã của bố mẹ); "agent:N" = phần mềm trên máy con
+function who(u) {
+    if (!u || u === "system") return "Hệ thống";
+    if (u.startsWith("agent:")) return "Máy của con";
+    return u;
+}
+
 function detailsHtml(it) {
     const d = it.details || {};
+    const parts = [];
     const ch = d.changes;
-    if (ch && typeof ch === "object" && Object.keys(ch).length) {
-        return "<ul>" + Object.entries(ch).map(([k, v]) =>
+    if (ch && typeof ch === "object") {
+        const real = OGK.realChanges(ch);
+        parts.push(real.length ? "<ul>" + real.map(([k, v]) =>
             `<li><b>${esc(OGK.FIELD_VI[k] || k)}</b>: <span class="diff-old">${esc(OGK.fmtPolicyValue(k, v.old))}</span> → <span class="diff-new">${esc(OGK.fmtPolicyValue(k, v.new))}</span></li>`
-        ).join("") + "</ul>";
+        ).join("") + "</ul>" : `<span class="muted">Lưu lại luật, không có thay đổi thực tế</span>`);
+        if (d.via_request) parts.push(`<span class="muted">Do duyệt yêu cầu của con</span>`);
+        return parts.join("");
     }
-    const keep = Object.entries(d).filter(([k]) => !["changes", "command_id", "realtime_sent"].includes(k));
-    return keep.length ? `<span class="muted">${keep.map(([k, v]) => `${esc(k)}: ${esc(typeof v === "object" ? JSON.stringify(v) : v)}`).join(" · ")}</span>` : "";
+    const fn = DETAIL_VI[it.action];
+    if (fn) {
+        const lines = [].concat(fn(d)).filter(Boolean);
+        return lines.length ? `<span class="muted">${lines.map(esc).join(" · ")}</span>` : "";
+    }
+    // Loại việc chưa có câu riêng: chỉ hiện giá trị đơn giản, không in khóa kỹ thuật
+    const keep = Object.entries(d).filter(([k, v]) => !HIDDEN.has(k) && v !== null && typeof v !== "object");
+    return keep.length ? `<span class="muted">${keep.map(([k, v]) => esc(OGK.FIELD_VI[k] ? `${OGK.FIELD_VI[k]}: ${v}` : v)).join(" · ")}</span>` : "";
 }
 
 async function load() {
@@ -66,11 +141,11 @@ async function load() {
     try {
         const r = await OGK.json("/api/audit?" + q);
         const items = r.items || [];
-        box.innerHTML = items.length ? `<table class="data-table"><thead><tr><th>Lúc</th><th>Ai</th><th>Việc</th>
-            <th>Chi tiết (cũ → mới)</th>${IS_CHILD ? "" : "<th>IP</th>"}</tr></thead><tbody>` +
-            items.map(it => `<tr><td>${OGK.formatDate(it.timestamp)}</td><td>${esc(it.username)}</td>
-                <td>${esc(ACTION_VI[it.action] || it.action)}<br><span class="muted">${esc(it.target || "")}</span></td>
-                <td>${detailsHtml(it)}</td>${IS_CHILD ? "" : `<td>${esc(it.ip_address || "")}</td>`}</tr>`).join("") +
+        box.innerHTML = items.length ? `<table class="data-table stack-mobile"><thead><tr><th>Lúc</th><th>Ai</th><th>Việc</th>
+            <th>Chi tiết</th>${IS_CHILD ? "" : "<th>IP</th>"}</tr></thead><tbody>` +
+            items.map(it => `<tr><td data-label="Lúc">${OGK.formatDate(it.timestamp)}</td><td data-label="Ai">${esc(who(it.username))}</td>
+                <td data-label="Việc">${esc(ACTION_VI[it.action] || it.action)}<br><span class="muted">${esc(it.target_label || "")}</span></td>
+                <td data-label="Chi tiết">${detailsHtml(it)}</td>${IS_CHILD ? "" : `<td data-label="IP">${esc(it.ip_address || "")}</td>`}</tr>`).join("") +
             "</tbody></table>" : `<p class="empty-state">Chưa có thay đổi nào.</p>`;
         const pi = r.page_info;
         document.getElementById("pageinfo").textContent = `Trang ${pi.page}/${Math.max(1, pi.total_pages)} · ${pi.total} dòng`;

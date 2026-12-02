@@ -29,7 +29,7 @@
     <div class="grid-2">
         <div class="card"><h3>Top 10 ứng dụng (phút)</h3><div id="chart-apps"></div></div>
         <div class="card"><h3>Top 10 tên miền (lượt truy cập)</h3><div id="chart-domains"></div>
-            <p class="muted">Chỉ lưu tên miền chính (eTLD+1), không lưu URL đầy đủ hay tiêu đề trang.</p></div>
+            <p class="muted">Chỉ lưu tên miền chính (vd youtube.com), không lưu địa chỉ trang hay tiêu đề trang con đã xem.</p></div>
     </div>
 
     <div class="card">
@@ -75,11 +75,11 @@
             <form id="edit-form" class="inline-form">
                 <label>Tên gọi<br><input id="e-name" required maxlength="64"></label>
                 <label>Năm sinh<br><input id="e-year" type="number" min="1990" max="2100"></label>
-                <button class="btn-small primary" type="submit">Lưu</button>
+                <button class="btn-primary" type="submit">Lưu</button>
             </form>
             <hr>
             <h4>Xóa toàn bộ dữ liệu của con tôi</h4>
-            <p class="muted">Xóa trên server (sự kiện, yêu cầu, luật, thiết bị, hồ sơ) và gửi lệnh xóa
+            <p class="muted">Xóa trên máy chủ (sự kiện, yêu cầu, luật, thiết bị, hồ sơ) và gửi lệnh xóa
                 bộ đệm trên máy con. Không thể hoàn tác.</p>
             <button class="btn-danger" id="btn-delete">Xóa toàn bộ dữ liệu</button>
         </div>
@@ -92,6 +92,9 @@
 const CHILD_ID = Number(document.querySelector(".detail-page").dataset.childId);
 const esc = OGK.escapeHtml;
 let childName = "";
+let profileDirty = false;  // bố mẹ đang gõ trong ô Hồ sơ → lần tự làm mới không ghi đè
+let loadedOnce = false;
+document.getElementById("edit-form").addEventListener("input", () => { profileDirty = true; });
 
 const REQ_TYPE = { extra_time: "Xin thêm giờ", report_false_block: "Báo chặn nhầm", unlock: "Xin chưa khóa / mở khóa",
                    task_done: "Đã làm xong nhiệm vụ" };
@@ -114,7 +117,7 @@ function renderDevices(devs) {
             rồi mở <b>Ghép đôi OGK</b> (Start menu) trên máy của con và nhập mã.</p>`;
         return;
     }
-    box.innerHTML = `<table class="data-table"><thead><tr><th>Máy</th><th>Trạng thái</th><th>Hôm nay</th>
+    box.innerHTML = `<table class="data-table stack-mobile"><thead><tr><th>Máy</th><th>Trạng thái</th><th>Hôm nay</th>
         <th>Hạn mức</th><th>Thao tác</th></tr></thead><tbody>` + devs.map(d => {
         const p = d.policy || {};
         const quota = p.weekday_max_minutes != null
@@ -122,14 +125,14 @@ function renderDevices(devs) {
               + (p.granted_minutes_today ? ` (+${p.granted_minutes_today} phút hôm nay)` : "")
             : "—";
         return `<tr>
-            <td><b>${esc(d.hostname)}</b><br><span class="muted">${esc(d.os_version || "")}</span></td>
-            <td>${d.is_online ? '<span class="status-badge badge-online">trực tuyến</span>' : '<span class="status-badge badge-offline">ngoại tuyến</span>'}
+            <td data-label="Máy"><b>${esc(d.hostname)}</b><br><span class="muted">${esc(d.os_version || "")}</span></td>
+            <td data-label="Trạng thái">${d.is_online ? '<span class="status-badge badge-online">trực tuyến</span>' : '<span class="status-badge badge-offline">ngoại tuyến</span>'}
                 ${d.is_locked ? '<span class="status-badge badge-rejected">đang khóa</span>'
                   : d.lock_pending ? '<span class="status-badge badge-pending">sắp khóa</span>' : ""}
                 <br><span class="muted">${OGK.formatDate(d.last_seen)}</span></td>
-            <td>${OGK.minutes(d.usage_today)}</td>
-            <td>${esc(quota)}</td>
-            <td class="actions">
+            <td data-label="Hôm nay">${OGK.minutes(d.usage_today)}</td>
+            <td data-label="Hạn mức">${esc(quota)}</td>
+            <td class="actions" data-label="Thao tác">
                 <button class="btn-small danger" data-act="lock" data-grace="60" data-id="${d.id}"
                         title="Con được báo trước 60 giây để lưu bài, có thể xin bố mẹ chưa khóa">Khóa máy (báo trước 60s)</button>
                 <button class="btn-small danger" data-act="lock" data-grace="0" data-id="${d.id}"
@@ -155,13 +158,15 @@ function unlockButton(d) {
 function renderRequests(reqs) {
     const box = document.getElementById("requests");
     if (!reqs.length) { box.innerHTML = `<p class="muted">Chưa có yêu cầu nào.</p>`; return; }
-    box.innerHTML = `<table class="data-table"><thead><tr><th>Lúc</th><th>Loại</th><th>Lý do của con</th>
+    box.innerHTML = `<table class="data-table stack-mobile"><thead><tr><th>Lúc</th><th>Loại</th><th>Lý do của con</th>
         <th>Trạng thái</th><th>Phản hồi</th></tr></thead><tbody>` + reqs.map(r => {
         const st = REQ_STATUS[r.status] || [r.status, ""];
-        return `<tr><td>${OGK.formatDate(r.created_at)}</td><td>${esc(REQ_TYPE[r.request_type] || r.request_type)}
+        if (r.by_parent) return `<tr><td data-label="Lúc">${OGK.formatDate(r.created_at)}</td><td data-label="Loại">Bố mẹ cộng thêm giờ (+${r.grant_minutes}′)</td>
+            <td data-label="Lý do"></td><td data-label="Trạng thái"><span class="status-badge badge-approved">Đã cộng</span></td><td data-label="Phản hồi"></td></tr>`;
+        return `<tr><td data-label="Lúc">${OGK.formatDate(r.created_at)}</td><td data-label="Loại">${esc(REQ_TYPE[r.request_type] || r.request_type)}
             ${r.request_type === "extra_time" || r.request_type === "task_done" ? ` (${r.extra_minutes}′)` : ""}</td>
-            <td>${esc(r.reason)}</td><td><span class="status-badge ${st[1]}">${esc(st[0])}</span></td>
-            <td>${esc(r.parent_response || "")}</td></tr>`;
+            <td data-label="Lý do">${esc(r.reason)}</td><td data-label="Trạng thái"><span class="status-badge ${st[1]}">${esc(st[0])}</span></td>
+            <td data-label="Phản hồi">${esc(r.parent_response || "")}</td></tr>`;
     }).join("") + "</tbody></table>";
 }
 
@@ -172,8 +177,10 @@ async function load() {
         childName = r.child_name;
         document.getElementById("child-title").textContent =
             r.child_name + (r.birth_year ? ` (${new Date().getFullYear() - r.birth_year} tuổi)` : "");
-        document.getElementById("e-name").value = r.child_name;
-        document.getElementById("e-year").value = r.birth_year || "";
+        if (!profileDirty) {
+            document.getElementById("e-name").value = r.child_name;
+            document.getElementById("e-year").value = r.birth_year || "";
+        }
 
         const avg = r.period_days ? Math.round(r.total_minutes / r.period_days) : 0;
         document.getElementById("stats").innerHTML =
@@ -206,8 +213,14 @@ async function load() {
         renderDevices(r.devices);
         renderRequests(r.requests || []);
         loadTasks();
+        loadedOnce = true;
     } catch (e) {
-        document.getElementById("child-title").textContent = "Không tải được: " + e.message;
+        if (!loadedOnce) {
+            document.querySelector(".detail-page").innerHTML = `<a href="/dashboard" class="back-link">← Về trang chủ</a>
+                <div class="notice warn">Không mở được hồ sơ trẻ: ${esc(e.message)}</div>`;
+        } else {
+            OGK.toast("Không làm mới được: " + e.message, "err");
+        }
     }
 }
 
@@ -215,12 +228,12 @@ async function loadTasks() {
     const box = document.getElementById("tasks");
     try {
         const items = (await OGK.json(`/api/children/${CHILD_ID}/tasks`)).items || [];
-        box.innerHTML = items.length ? `<table class="data-table"><thead><tr><th>Nhiệm vụ</th><th>Thưởng</th>
+        box.innerHTML = items.length ? `<table class="data-table stack-mobile"><thead><tr><th>Nhiệm vụ</th><th>Thưởng</th>
             <th>Trạng thái</th><th></th></tr></thead><tbody>` + items.map(t => {
                 const st = TASK_STATUS[t.status] || [t.status, ""];
-                return `<tr><td>${esc(t.title)}</td><td>${Number(t.reward_minutes)} phút</td>
-                    <td><span class="status-badge ${st[1]}">${esc(st[0])}</span></td>
-                    <td>${t.status === "open" || t.status === "submitted"
+                return `<tr><td data-label="Nhiệm vụ">${esc(t.title)}</td><td data-label="Thưởng">${Number(t.reward_minutes)} phút</td>
+                    <td data-label="Trạng thái"><span class="status-badge ${st[1]}">${esc(st[0])}</span></td>
+                    <td data-label="">${t.status === "open" || t.status === "submitted"
                         ? `<button class="btn-small danger" data-task="${t.id}">Hủy</button>` : ""}</td></tr>`;
             }).join("") + "</tbody></table>"
             : `<p class="muted">Chưa giao nhiệm vụ nào.</p>`;
@@ -270,14 +283,42 @@ document.getElementById("devices").addEventListener("click", async e => {
     } catch (err) { OGK.toast(err.message, "err"); }
 });
 
+// Một dòng "nhãn: giá trị [Chép]" trong ô ghép đôi
+function copyRow(label, value) {
+    return `<div class="copy-row"><span class="muted">${esc(label)}</span>
+        <code class="copy-value">${esc(value)}</code>
+        <button type="button" class="btn-small" data-copy="${esc(value)}">Chép</button></div>`;
+}
+
+document.getElementById("enroll-box").addEventListener("click", async e => {
+    const b = e.target.closest("button[data-copy]");
+    if (!b) return;
+    try { await navigator.clipboard.writeText(b.dataset.copy); OGK.toast("Đã chép"); }
+    catch { OGK.toast("Không chép được — hãy bôi đen rồi Ctrl+C", "err"); }
+});
+
 document.getElementById("btn-enroll").addEventListener("click", async () => {
     try {
         const r = await OGK.json(`/api/devices/enroll-codes?child_id=${CHILD_ID}`, { method: "POST" });
+        // Địa chỉ + SHA-256 lấy từ server (không dùng location.origin: trong ứng dụng
+        // OGK Phụ huynh trang mở qua 127.0.0.1 — máy con không dùng được địa chỉ đó)
+        let info = { server_urls: [], cert_fingerprint: null };
+        try { info = await OGK.json("/api/server-info"); } catch { /* giữ mặc định */ }
+        // Không tìm được IP LAN (máy tạm mất Wi-Fi/LAN): chỉ dùng location.origin khi đang
+        // mở qua địa chỉ mạng thật; qua 127.0.0.1/localhost thì báo lỗi thay vì hiện địa chỉ sai
+        const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+        const urls = (info.server_urls || []).length ? info.server_urls : (loopback ? [] : [location.origin]);
+        const urlRow = urls.length ? copyRow("Địa chỉ server", urls[0])
+            : `<div class="notice warn">Chưa tìm thấy địa chỉ mạng nội bộ của máy này — hãy kiểm tra Wi-Fi/LAN rồi bấm tạo mã lại.</div>`;
         document.getElementById("enroll-box").innerHTML = `
             <div class="notice">Mã ghép đôi cho <b>${esc(r.child_name)}</b> (dùng 1 lần, hết hạn sau ${r.ttl_minutes} phút):
             <div class="code-box">${esc(r.code)}</div>
             Trên máy của con: cài <b>OGK-Setup.exe</b> (nếu chưa cài), mở <b>Ghép đôi OGK</b> trong Start menu,
-            nhập địa chỉ <code>${esc(location.origin)}</code> và mã trên, rồi bấm <b>Bắt đầu bảo vệ</b>.
+            nhập các thông tin dưới đây rồi bấm <b>Bắt đầu bảo vệ</b>:
+            ${copyRow("Mã ghép đôi", r.code)}
+            ${urlRow}
+            ${info.cert_fingerprint ? copyRow("SHA-256", info.cert_fingerprint) : ""}
+            ${urls.length > 1 ? `<span class="muted">Máy này có nhiều địa chỉ mạng; nếu máy con không kết nối được, thử: ${urls.slice(1).map(esc).join(", ")}</span><br>` : ""}
             <br><span class="muted">Ghép lại máy đã có cho cùng hồ sơ trẻ thì giữ nguyên luật và lịch sử, không tạo thêm máy mới.</span>
             <br><span class="muted">Sau khi ghép, máy con sẽ hiện thông báo và biểu tượng ở khay hệ thống — hãy cho con biết.</span></div>`;
     } catch (err) { OGK.toast(err.message, "err"); }
@@ -301,6 +342,7 @@ document.getElementById("edit-form").addEventListener("submit", async e => {
         await OGK.json(`/api/children/${CHILD_ID}`, { method: "PATCH", body: {
             name: document.getElementById("e-name").value.trim(), birth_year: y ? Number(y) : null } });
         OGK.toast("Đã lưu hồ sơ");
+        profileDirty = false;
         load();
     } catch (err) { OGK.toast(err.message, "err"); }
 });
@@ -317,6 +359,6 @@ document.getElementById("btn-delete").addEventListener("click", async () => {
 });
 
 load();
-setInterval(load, 60000);
+setInterval(() => { if (document.getElementById("child-title")) load(); }, 60000);
 </script>
 {% endblock %}

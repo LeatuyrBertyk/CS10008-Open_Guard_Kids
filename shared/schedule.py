@@ -76,6 +76,12 @@ def normalize_schedule(raw) -> dict:
     return out
 
 
+def compact_schedule(raw) -> dict:
+    """Dạng chuẩn để LƯU và SO SÁNH: bỏ các ngày toàn '1' (thiếu ngày = cả ngày
+    được dùng), nên {} và "7 ngày toàn 1" là một — nhật ký không ghi thay đổi giả."""
+    return {d: v for d, v in normalize_schedule(raw).items() if v != ALL_ALLOWED}
+
+
 def slot_index(now: datetime) -> int:
     return (now.hour * 60 + now.minute) // SLOT_MINUTES
 

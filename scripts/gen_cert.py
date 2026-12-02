@@ -5,32 +5,19 @@
 
 Agent ghép đôi với chứng chỉ đã chốt (spec F5 — chống MITM trong LAN):
     python -m agent.enroll --code <MÃ> --server https://192.168.1.10:8443 --pin <SHA256>
+
+Ứng dụng "OGK Phụ huynh" tự tạo chứng chỉ (cùng hàm server/certs.py: generate)
+nên không cần chạy tệp này khi dùng bộ cài.
 """
 
 import argparse
-import datetime as dt
-import ipaddress
-import socket
 import sys
 from pathlib import Path
 
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
-
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
-
-def _lan_ip():
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("10.255.255.255", 1))  # không gửi gói nào, chỉ chọn card mạng
-        ip = s.getsockname()[0]
-        s.close()
-        return ip
-    except OSError:
-        return None
+from server.certs import generate, lan_ip  # noqa: E402
 
 
 def main(argv=None) -> int:
@@ -40,55 +27,11 @@ def main(argv=None) -> int:
     ap.add_argument("--days", type=int, default=365)
     a = ap.parse_args(argv)
 
-    names = ["localhost", "127.0.0.1", socket.gethostname()]
-    lan = _lan_ip()
-    if lan:
-        names.append(lan)
-    names += a.host
-    san, seen = [], set()
-    for n in names:
-        if not n or n in seen:
-            continue
-        seen.add(n)
-        try:
-            san.append(x509.IPAddress(ipaddress.ip_address(n)))
-        except ValueError:
-            san.append(x509.DNSName(n))
-
-    key = ec.generate_private_key(ec.SECP256R1())
-    subject = x509.Name(
-        [
-            x509.NameAttribute(NameOID.COUNTRY_NAME, "VN"),
-            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "OGK Parental Control"),
-            x509.NameAttribute(NameOID.COMMON_NAME, names[0]),
-        ]
-    )
-    now = dt.datetime.now(dt.timezone.utc)
-    cert = (
-        x509.CertificateBuilder()
-        .subject_name(subject)
-        .issuer_name(subject)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - dt.timedelta(minutes=5))
-        .not_valid_after(now + dt.timedelta(days=a.days))
-        .add_extension(x509.SubjectAlternativeName(san), critical=False)
-        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-        .sign(key, hashes.SHA256())
-    )
-
+    fp, names = generate(a.out, a.host, a.days)
     out = Path(a.out)
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "key.pem").write_bytes(
-        key.private_bytes(
-            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
-        )
-    )
-    (out / "cert.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    fp = cert.fingerprint(hashes.SHA256()).hex()
-
+    lan = lan_ip()
     print(f"Đã tạo {out / 'cert.pem'} và {out / 'key.pem'} (hạn {a.days} ngày)")
-    print("SAN:", ", ".join(n for n in seen))
+    print("SAN:", ", ".join(names))
     print("\nDấu vân tay SHA-256 (dùng cho --pin khi ghép đôi agent):")
     print("  " + fp)
     print("\nChạy server HTTPS:  set OGK_USE_HTTPS=true  &&  python -m server.main")

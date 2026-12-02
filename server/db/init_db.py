@@ -124,6 +124,42 @@ def add_missing_columns() -> None:
         conn.close()
 
 
+def encrypt_legacy_audit_details() -> int:
+    """Mã hóa AES-GCM các dòng audit_log.details còn dạng JSON rõ (DB trước bản sửa L13).
+
+    Nhật ký từng chép tên máy, tên nhiệm vụ, tên con (cũ → mới) ở dạng rõ trong khi
+    cột gốc đã mã hóa (F5). Chạy mỗi lần khởi động, chỉ đụng dòng chưa có tiền tố
+    "enc:v1:" nên chạy lại không sao. Trả về số dòng đã mã hóa."""
+    import json
+
+    from server.crypto_fields import encrypt_str, is_encrypted
+
+    conn = sqlite3.connect(str(_db_path()))
+    try:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='audit_log'").fetchone():
+            return 0
+        rows = conn.execute(
+            "SELECT id, details FROM audit_log WHERE details IS NOT NULL AND details NOT LIKE 'enc:v1:%'"
+        ).fetchall()
+        done = 0
+        for row_id, raw in rows:
+            if is_encrypted(raw):
+                continue
+            try:
+                value = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+            except ValueError:
+                value = raw  # không phải JSON: giữ nguyên chuỗi, vẫn mã hóa
+            new = None if value is None else encrypt_str(json.dumps(value, ensure_ascii=False))
+            conn.execute("UPDATE audit_log SET details = ? WHERE id = ?", (new, row_id))
+            done += 1
+        conn.commit()
+        if done:
+            print(f"      (migration) mã hóa AES-GCM {done} dòng audit_log.details cũ")
+        return done
+    finally:
+        conn.close()
+
+
 def ensure_schema() -> bool:
     """Đảm bảo lược đồ DB khớp phiên bản mã (gọi cả khi server khởi động).
 
@@ -134,6 +170,7 @@ def ensure_schema() -> bool:
     Base.metadata.create_all(bind=_engine())
     add_missing_columns()
     ensure_autoincrement()
+    encrypt_legacy_audit_details()
     return reset
 
 

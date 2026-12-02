@@ -24,6 +24,7 @@ import requests
 
 from shared.classification import CATEGORY_LABELS_VI
 from shared.constants import LOCAL_IPC_HOST, LOCAL_IPC_PORT
+from shared.schedule import compact_schedule
 
 logger = logging.getLogger("ogk.agent.tray")
 
@@ -86,6 +87,17 @@ ACTION_VI = {
     "create_child": "thêm hồ sơ của con",
     "create_enroll_code": "tạo mã ghép đôi",
     "retention_purge": "tự xóa dữ liệu cũ (quá hạn lưu)",
+    "totp_enabled": "bật xác thực hai lớp cho tài khoản",
+    "totp_disabled": "tắt xác thực hai lớp cho tài khoản",
+    "totp_reset_local": "tắt xác thực hai lớp trên máy chủ",
+    "register": "tạo tài khoản phụ huynh",
+    "change_password": "đổi mật khẩu",
+}
+REQUEST_VI = {
+    "extra_time": "xin thêm giờ",
+    "report_false_block": "báo bị chặn nhầm",
+    "unlock": "xin mở khóa máy",
+    "task_done": "báo làm xong nhiệm vụ",
 }
 FIELD_VI = {
     "max_minutes_per_day": "giờ ngày thường",
@@ -99,6 +111,13 @@ FIELD_VI = {
     "blocked_categories": "nhóm nội dung bị chặn",
     "safesearch_enabled": "tìm kiếm an toàn",
     "blocked_app_hashes": "mã nhận diện ứng dụng",
+    "allowed_app_hashes": "mã nhận diện ứng dụng được phép",
+    "app_allowlist_mode": "chỉ dùng ứng dụng được phép",
+    "allowed_apps": "ứng dụng được phép",
+    "category_budgets": "thời gian riêng cho từng nhóm",
+    "quota_exempt_categories": "nhóm không tính vào giờ dùng máy",
+    "name": "tên",
+    "birth_year": "năm sinh",
 }
 
 
@@ -161,56 +180,15 @@ def create_icon_image(color: str = BLUE):
     return img
 
 
-_NOTIFY_ICON_KEY = r"Control Panel\NotifyIconSettings"
-
-
-def promote_tray_icon(exe_path: str) -> int:
-    """NT1: Windows 11 mặc định GIẤU biểu tượng khay mới vào mục "^". Đặt
-    IsPromoted=1 (HKCU — tài khoản của chính trẻ, cùng chỗ với cài đặt
-    "Other system tray icons") cho biểu tượng của OGK để nó luôn hiện trên
-    thanh tác vụ. Trả về số mục đã ghim; không có registry thì trả 0."""
-    try:
-        import winreg
-    except ImportError:
-        return 0
-    exe = exe_path.replace("/", "\\").lower()
-    tail = "\\" + "\\".join(
-        exe.split("\\")[-2:]
-    )  # "\ogk\ogk.exe" (Explorer có thể ghi dạng {GUID}\OGK\OGK.exe)
-    done = 0
-    try:
-        root = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _NOTIFY_ICON_KEY)
-    except OSError:
-        return 0
-    with root:
-        i = 0
-        while True:
-            try:
-                name = winreg.EnumKey(root, i)
-            except OSError:
-                break
-            i += 1
-            try:
-                with winreg.OpenKey(root, name, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as k:
-                    path = str(winreg.QueryValueEx(k, "ExecutablePath")[0]).lower()
-                    if path != exe and not path.endswith(tail):
-                        continue
-                    try:
-                        if winreg.QueryValueEx(k, "IsPromoted")[0] == 1:
-                            done += 1
-                            continue
-                    except OSError:
-                        pass
-                    winreg.SetValueEx(k, "IsPromoted", 0, winreg.REG_DWORD, 1)
-                    done += 1
-            except OSError:
-                continue
-    return done
+# NT1: ghim biểu tượng khay (dùng chung với ứng dụng OGK Phụ huynh)
+from shared.win_tray import promote_tray_icon  # noqa: E402,F401
 
 
 def _fmt_minutes(m) -> str:
     m = int(round(float(m or 0)))
-    return f"{m // 60} giờ {m % 60} phút" if m >= 60 else f"{m} phút"
+    if m < 60:
+        return f"{m} phút"
+    return f"{m // 60} giờ" + (f" {m % 60} phút" if m % 60 else "")
 
 
 # ==========================================
@@ -768,7 +746,8 @@ class LockCountdown:
         if quota:
             app._label(body, "Con đã dùng hết thời gian dùng máy hôm nay.", bold=True)
         else:
-            app._label(body, f"Bố mẹ ('{pending.get('by') or 'bố mẹ'}') vừa bấm khóa máy.", bold=True)
+            by = pending.get("by")
+            app._label(body, "Bố mẹ vừa khóa máy từ xa" + (f" (tài khoản '{by}')." if by else "."), bold=True)
         self.count = app._label(body, "", size=26, bold=True, fg=RED)
         app._label(
             body,
@@ -1012,8 +991,33 @@ class LockOverlay:
         app._button(
             row, "Hôm nay em đã dùng gì", lambda: self._lower_then(lambda: app._open_info(TAB_TODAY)), GREY
         )
-        self._compact_until = 0.0  # đang thu nhỏ để con dùng trình duyệt khẩn cấp
+        # Danh mục cấm #2: khóa máy không ngăn người có quyền quản trị gỡ OGK.
+        # Windows hỏi mật khẩu Administrator (UAC) — trẻ dùng tài khoản Standard
+        # không gỡ được, bố mẹ thì gỡ được ngay cả khi máy đang khóa.
+        from agent.uninstaller import UninstallerMatcher
+
+        self._uninstaller = UninstallerMatcher()
+        if self._uninstaller.available():
+            urow = tk.Frame(box, bg="#111827")
+            urow.pack(pady=(14, 0))
+            tk.Button(
+                urow,
+                text="Gỡ cài đặt OGK (cần mật khẩu quản trị của bố mẹ)",
+                command=self._start_uninstall,
+                fg="#9ca3af",
+                bg="#111827",
+                activebackground="#1f2937",
+                activeforeground="white",
+                relief="flat",
+                bd=0,
+                cursor="hand2",
+                font=("Segoe UI", 9, "underline"),
+            ).pack()
+        self._compact_until = 0.0  # đang thu nhỏ để con dùng trình duyệt khẩn cấp / bộ gỡ
         self._grace_until = 0.0  # vài giây cho trình duyệt kịp mở cửa sổ
+        self._compact_for = ""  # "browser" | "uninstall"
+        self._uninstall_until = 0.0  # chờ người lớn nhập mật khẩu UAC
+        self._uninstaller_seen = 0.0
         self.update(st)
         self.win.after(self.GUARD_MS, self._guard)
 
@@ -1048,6 +1052,22 @@ class LockOverlay:
             now = time.monotonic()
             compact = now < self._compact_until
             kind = self._foreground_kind()
+            if kind == "uninstaller":
+                # Bộ gỡ của OGK (đã qua UAC) đang ở trước: nhường chỗ cho nó
+                self._uninstaller_seen = now
+                if not compact or self._compact_for != "uninstall":
+                    self._compact("uninstall")
+                self.win.after(self.GUARD_MS, self._guard)
+                return
+            if (
+                compact
+                and self._compact_for == "uninstall"
+                and now >= self._uninstall_until
+                and now - self._uninstaller_seen > self.UNINSTALL_IDLE
+            ):
+                # Bấm "Gỡ cài đặt" rồi hủy UAC / đóng bộ gỡ → phủ lại toàn màn hình
+                self._fullscreen()
+                compact = False
             # Lúc thu nhỏ CHỈ được dùng trình duyệt khẩn cấp: chuyển sang bất kỳ
             # cửa sổ nào khác (File Explorer, Settings, Task Manager, desktop...)
             # → màn khóa phủ toàn màn hình lại ngay (chống lợi dụng nút trình duyệt)
@@ -1063,7 +1083,7 @@ class LockOverlay:
 
     def _foreground_kind(self) -> str:
         """'ok' (OGK / trợ năng / UAC / chưa rõ), 'browser' (trình duyệt khẩn cấp
-        cài cho cả máy) hoặc 'foreign' (mọi cửa sổ khác)."""
+        cài cho cả máy), 'uninstaller' (bộ gỡ cài đặt của OGK) hoặc 'foreign'."""
         import os
 
         pid = _foreground_pid()
@@ -1083,6 +1103,15 @@ class LockOverlay:
         base = name[:-4] if name.endswith(".exe") else name
         if base in self._KEEP_FOREGROUND:
             return "ok"
+        from agent.uninstaller import UNINSTALLER_NAMES_RE
+
+        if UNINSTALLER_NAMES_RE.match(name):
+            # Đọc được exe → so SHA-256 với bộ gỡ thật. KHÔNG đọc được → tiến trình
+            # đã nâng quyền admin (của tài khoản khác) mà trẻ không tự tạo được:
+            # tin vào tên. Bản giả do trẻ chạy luôn đọc được exe → bị so mã băm.
+            matcher = getattr(self, "_uninstaller", None)
+            if exe is None or (matcher is not None and matcher.matches(exe)):
+                return "uninstaller"
         from shared.allowlist import is_emergency_browser
 
         return "browser" if is_emergency_browser(name, exe) else "foreign"
@@ -1106,6 +1135,26 @@ class LockOverlay:
 
     COMPACT_SECONDS = 10 * 60
     BROWSER_START_GRACE = 6  # giây chờ trình duyệt hiện cửa sổ
+    UNINSTALL_WAIT = 90  # giây chờ người lớn nhập mật khẩu quản trị (UAC)
+    UNINSTALL_IDLE = 8  # bộ gỡ đã đóng / không còn ở trước bao lâu thì phủ lại
+
+    def _start_uninstall(self):
+        """Chạy bộ gỡ của OGK. Windows hỏi mật khẩu Administrator (UAC); đúng mật
+        khẩu thì bộ gỡ hiện lên trên màn khóa đã thu nhỏ."""
+        import os
+
+        from agent.uninstaller import find_uninstaller
+
+        path = find_uninstaller()
+        if path is None:
+            return
+        try:
+            os.startfile(str(path))  # type: ignore[attr-defined]  # ShellExecute → UAC
+        except OSError as e:
+            logger.info(f"Không chạy được bộ gỡ (có thể đã hủy UAC): {e}")
+            return
+        self._uninstall_until = time.monotonic() + self.UNINSTALL_WAIT
+        self._compact("uninstall")
 
     def _open_web(self, url):
         """NT6: mở trình duyệt khi máy khóa. Agent chỉ cho trình duyệt cài cho cả
@@ -1121,9 +1170,11 @@ class LockOverlay:
             return
         self._compact()
 
-    def _compact(self):
+    def _compact(self, purpose: str = "browser"):
         """Thu màn khóa thành dải nhỏ trên cùng màn hình (tối đa 10 phút) để con
-        dùng trình duyệt khẩn cấp. Rời trình duyệt là màn khóa phủ lại ngay."""
+        dùng trình duyệt khẩn cấp / người lớn dùng bộ gỡ. Rời sang cửa sổ khác là
+        màn khóa phủ lại ngay."""
+        self._compact_for = purpose
         self._compact_until = time.monotonic() + self.COMPACT_SECONDS
         self._grace_until = time.monotonic() + self.BROWSER_START_GRACE
         try:
@@ -1141,6 +1192,7 @@ class LockOverlay:
 
     def _fullscreen(self):
         self._compact_until = 0.0
+        self._compact_for = ""
         try:
             if self.win.winfo_exists():
                 self.win.attributes("-fullscreen", True)
@@ -1346,7 +1398,12 @@ class InfoWindow:
         lines = [
             f"• Ngày thường: {_fmt_minutes(p.get('weekday_max_minutes') or p.get('max_minutes_per_day') or 0)}"
             f" — Cuối tuần: {_fmt_minutes(p.get('weekend_max_minutes') or p.get('weekday_max_minutes') or 0)}",
-            f"• Giờ đi ngủ: {p.get('bedtime_start') or 'không đặt'} – {p.get('bedtime_end') or ''}",
+            "• Giờ đi ngủ: "
+            + (
+                f"{p['bedtime_start']} – {p['bedtime_end']}"
+                if p.get("bedtime_start") and p.get("bedtime_end")
+                else "không đặt"
+            ),
             f"• Nhóm nội dung bị chặn: {cats}",
             f"• Ứng dụng bị chặn: {', '.join(p.get('blocked_apps') or []) or 'không có'}",
             f"• Trang web bị chặn thêm: {', '.join(p.get('blocked_domains') or []) or 'không có'}",
@@ -1380,8 +1437,7 @@ class InfoWindow:
         if p.get("updated_by"):
             self._l(
                 f,
-                f"Luật do phụ huynh '{p['updated_by']}' cập nhật lúc "
-                f"{(p.get('updated_at') or '')[:16].replace('T', ' ')} (UTC).",
+                f"Luật do phụ huynh '{p['updated_by']}' cập nhật lúc {_local_time(p.get('updated_at'))}.",
                 size=9,
                 fg=GREY,
             )
@@ -1429,9 +1485,9 @@ class InfoWindow:
                     wraplength=480,
                 ).pack(side="left", fill="x", expand=True)
 
-    def _bars(self, f, rows, value_key, unit_fmt, color=BLUE, max_rows=8):
-        rows = [r for r in rows if r.get(value_key)][:max_rows]
-        if not rows:
+    def _bars(self, f, rows, value_key, unit_fmt, color=BLUE, max_rows=8, keep_zero=False):
+        rows = [r for r in rows if keep_zero or r.get(value_key)][:max_rows]
+        if not rows or not any(r.get(value_key) for r in rows):
             self._l(f, "(chưa có dữ liệu)", fg=GREY, size=10)
             return
         c = tk.Canvas(f, height=26 * len(rows) + 4, bg="white", highlightthickness=0)
@@ -1479,9 +1535,12 @@ class InfoWindow:
             f"7 ngày qua: {_fmt_minutes(s.get('total_minutes'))} — bị chặn {s.get('blocked_count', 0)} lần.",
             bold=True,
         )
-        daily = [{"name": d["date"][5:], "minutes": d["minutes"]} for d in (s.get("daily") or [])[-7:]]
+        daily = [
+            {"name": f"{d['date'][8:10]}/{d['date'][5:7]}", "minutes": d["minutes"]}
+            for d in (s.get("daily") or [])[-7:]
+        ]
         self._l(f, "Mỗi ngày:", size=10)
-        self._bars(f, daily, "minutes", _fmt_minutes, BLUE, 7)
+        self._bars(f, daily, "minutes", _fmt_minutes, BLUE, 7, keep_zero=True)
         self._l(f, "Ứng dụng dùng nhiều nhất:", size=10)
         self._bars(f, s.get("top_apps") or [], "minutes", _fmt_minutes, ORANGE, 5)
         self._l(f, "(Bố mẹ xem đúng các số liệu này — không hơn.)", size=9, fg=GREY)
@@ -1495,17 +1554,42 @@ class InfoWindow:
         box = tk.Text(f, font=("Segoe UI", 10), wrap="word", height=22, relief="flat", bg="#f9fafb")
         box.pack(fill="both", expand=True)
         for e in items[:30]:
-            ts = str(e.get("timestamp", ""))[:16].replace("T", " ")
-            who = e.get("username") or "?"
-            who = "Phần mềm trên máy" if who.startswith("agent:") else who
+            ts = _local_time(e.get("timestamp"))
+            who = e.get("username") or ""
+            who = (
+                "Phần mềm trên máy"
+                if who.startswith("agent:")
+                else ("Hệ thống" if who in ("", "system") else who)
+            )
             line = f"[{ts}] {who}: {ACTION_VI.get(e.get('action'), e.get('action'))}"
-            changes = (e.get("details") or {}).get("changes") or {}
+            if e.get("target_label"):
+                line += f" ({e['target_label']})"
+            d = e.get("details") or {}
+            changes = d.get("changes") or {}
             if isinstance(changes, dict) and changes:
                 parts = []
-                for k, v in list(changes.items())[:4]:
-                    if isinstance(v, dict) and "old" in v:
-                        parts.append(f"{FIELD_VI.get(k, k)}: {_short(v.get('old'))} → {_short(v.get('new'))}")
-                line += "\n      " + "; ".join(parts)
+                for k, v in changes.items():
+                    if not (isinstance(v, dict) and "old" in v):
+                        continue
+                    if k == "schedule":
+                        if compact_schedule(v.get("old") or {}) != compact_schedule(v.get("new") or {}):
+                            parts.append(f"{FIELD_VI[k]}: đã đổi")
+                    elif k not in ("blocked_app_hashes", "allowed_app_hashes"):
+                        parts.append(
+                            f"{FIELD_VI.get(k, k)}: {_short(v.get('old'), k)} → {_short(v.get('new'), k)}"
+                        )
+                if parts:
+                    line += "\n      " + "; ".join(parts)
+            elif e.get("action") == "respond_request" and "approved" in d:
+                what = REQUEST_VI.get(d.get("type"), "yêu cầu")
+                extra = (
+                    f" (+{d['grant_minutes']} phút)" if d.get("approved") and d.get("grant_minutes") else ""
+                )
+                line += f"\n      {'Đồng ý' if d.get('approved') else 'Chưa đồng ý'}: con {what}{extra}"
+            elif e.get("action") == "create_task" and d.get("title"):
+                line += f"\n      “{d['title']}” — thưởng {d.get('reward_minutes')} phút"
+            elif e.get("action") == "add_time":
+                line += f"\n      +{d.get('minutes') or 15} phút cho hôm nay"
             box.insert("end", line + "\n")
         box.config(state="disabled")
 
@@ -1515,6 +1599,9 @@ class InfoWindow:
             "• Đếm thời gian con dùng máy (không tính lúc con không chạm máy quá 5 phút hoặc khóa màn hình).",
             "• Ghi TÊN ứng dụng và TÊN trang web con mở, cùng thời lượng.",
             "• Chặn ứng dụng/trang web theo luật bố mẹ đặt, và luôn nói rõ lý do.",
+            "• Đặt DNS của máy về bộ lọc của OGK, và tắt QUIC + DNS mã hóa trong Edge/Chrome "
+            "(nên trình duyệt ghi 'do tổ chức của bạn quản lý') để bộ lọc web chặn được ngay. "
+            "Gỡ OGK là mọi thứ trở lại như cũ.",
         ]:
             self._l(f, ln, size=10)
         self._l(f, "Phần mềm KHÔNG làm:", size=12, bold=True)
@@ -1539,12 +1626,34 @@ class InfoWindow:
         )
 
 
-def _short(v) -> str:
+def _local_time(iso) -> str:
+    """Server lưu giờ UTC (không kèm múi giờ) → giờ trên máy của con, 'dd/mm HH:MM'."""
+    from datetime import datetime, timezone
+
+    try:
+        dt = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return str(iso or "?")[:16].replace("T", " ")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone().strftime("%d/%m %H:%M")
+
+
+def _short(v, field: str = "") -> str:
+    """Giá trị cũ/mới trong nhật ký → chữ dễ hiểu cho trẻ (không in khóa tiếng Anh)."""
+    if field in ("blocked_categories", "quota_exempt_categories") and isinstance(v, list):
+        v = [CATEGORY_LABELS_VI.get(c, c) for c in v]
+    if field == "category_budgets" and isinstance(v, dict):
+        return ", ".join(f"{CATEGORY_LABELS_VI.get(c, c)} {m} phút" for c, m in v.items()) or "(không)"
+    if isinstance(v, bool):
+        return "bật" if v else "tắt"
     if isinstance(v, list):
         return ", ".join(map(str, v[:4])) + ("…" if len(v) > 4 else "") if v else "(trống)"
     if isinstance(v, dict):
-        return "(lịch tuần)"
-    return "(trống)" if v in (None, "") else str(v)
+        return "(lịch tuần)" if field == "schedule" else ("(đã đổi)" if v else "(trống)")
+    if v in (None, ""):
+        return "(trống)"
+    return f"{v} phút" if "minutes" in field and isinstance(v, int) else str(v)
 
 
 # Tương thích tên cũ

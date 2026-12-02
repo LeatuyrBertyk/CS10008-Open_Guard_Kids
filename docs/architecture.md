@@ -74,7 +74,9 @@ Máy của trẻ không cần Python. PyInstaller (onedir, `packaging/ogk.spec`)
 | `service.py` | `AgentCore`: nối mọi module, áp dụng luật đã ký, xử lý lệnh, watchdog khay (F5), Windows Service (pywin32) |
 | `screentime.py` | Đếm giờ **chỉ khi trẻ đang dùng** (màn hình không khóa; quãng không thao tác quá 5 phút bị trừ trọn vẹn, kể cả 5 phút đầu đã tạm tính — sai số ≤ ±30 giây/giờ). Hạn mức ngày thường/cuối tuần, lịch 7×48, giờ ngủ, cảnh báo 10/5/1 phút, 60 giây ân hạn (Tray hiện đếm ngược), phát hiện lùi đồng hồ |
 | `app_controller.py` | Chặn ứng dụng theo tên, SHA-256 và nhóm; đo thời gian app ở cửa sổ trước; không diệt tiến trình SYSTEM hay tiến trình của chính agent. Khi **khóa máy** hoặc ở **chế độ danh sách cho phép**, chỉ đóng ứng dụng có cửa sổ hiển thị; không đụng thành phần Windows/driver trong `%SystemRoot%`, tiến trình nền (driver touchpad, WebView2, bộ gõ) và server OGK chạy cùng máy (demo). Tiến trình không dừng được chỉ thử một lần |
-| `dns_proxy.py` | Lọc DNS theo thứ tự: canary DoH → allowlist → miễn chặn của phụ huynh → điểm cuối DoH → khóa → danh sách chặn → nhóm → SafeSearch (CNAME). Upstream là DNS gốc của mạng |
+| `dns_proxy.py` | Lọc DNS theo thứ tự: canary DoH → allowlist → miễn chặn của phụ huynh → điểm cuối DoH → khóa → danh sách chặn → nhóm → SafeSearch (CNAME). Upstream là DNS gốc của mạng. TTL trả lời ≤ 60 giây; nhớ IP vừa phân giải (RAM, 15 phút) để khi luật chặn thêm hoặc máy bị khóa thì cắt kết nối đang mở tới đó |
+| `conn_reset.py` | Áp luật chặn **ngay** với trang đang mở: xóa bộ đệm DNS Windows, cắt kết nối TCP cổng 80/443 tới IP của tên miền vừa bị chặn (`SetTcpEntry` DELETE_TCB) |
+| `browser_policy.py` | Bản cài: đặt chính sách Edge/Chrome `QuicAllowed=0`, `DnsOverHttpsMode=off` (HKLM\SOFTWARE\Policies); dừng service/gỡ cài thì trả lại giá trị cũ |
 | `heartbeat.py`, `ws_client.py`, `client.py` | Liên lạc với server; chốt chứng chỉ SHA-256; làm mới token |
 | `events.py`, `local_cache.py` | Hàng đợi sự kiện, cảnh báo, thống kê "hôm nay" |
 | `activity.py`, `lock_state.py`, `notifications.py` | Đo hoạt động người dùng, mô hình lý do khóa, lịch sử thông báo chặn |

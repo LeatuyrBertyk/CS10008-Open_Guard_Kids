@@ -61,14 +61,17 @@ body {
     gap: 24px;
     box-shadow: var(--shadow);
 }
-.nav-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 18px; }
+/* nowrap: mục menu nhiều chữ ("Yêu cầu của con") không bị bẻ thành 2–3 dòng ở cửa sổ 1280px */
+.nav-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 18px; white-space: nowrap; }
 .brand-icon { font-size: 24px; }
 .nav-links { list-style: none; display: flex; gap: 16px; flex: 1; }
-.nav-links a { color: var(--text); text-decoration: none; padding: 6px 12px; border-radius: 4px; }
+.nav-links a { color: var(--text); text-decoration: none; padding: 6px 12px; border-radius: 4px; white-space: nowrap; display: inline-block; }
 .nav-links a:hover { background: var(--bg); }
-.nav-user { display: flex; align-items: center; gap: 12px; }
+.nav-user { display: flex; align-items: center; gap: 12px; white-space: nowrap; min-width: 0; }
+/* Tên đăng nhập rất dài: cắt bằng "…" thay vì đẩy nút Đăng xuất ra ngoài màn hình */
+.nav-user > span { overflow: hidden; text-overflow: ellipsis; max-width: 16em; }
 .btn-logout {
-    color: var(--danger); text-decoration: none; padding: 4px 8px; border: 1px solid var(--danger); border-radius: 4px; font-size: 14px;
+    color: var(--danger); text-decoration: none; padding: 4px 8px; border: 1px solid var(--danger); border-radius: 4px; font-size: 14px; white-space: nowrap;
 }
 .btn-logout:hover { background: var(--danger); color: white; }
 
@@ -81,7 +84,8 @@ body {
     box-shadow: var(--shadow); max-width: 400px; width: 100%;
 }
 .login-card h1 { text-align: center; margin-bottom: 8px; }
-.subtitle { text-align: center; color: var(--text-muted); margin-bottom: 24px; font-size: 14px; }
+.subtitle { text-align: left; color: var(--text-muted); margin-bottom: 24px; font-size: 14px; }
+.login-card .subtitle { text-align: center; }
 .login-hint { text-align: center; margin-top: 16px; font-size: 13px; color: var(--text-muted); }
 .error-msg { background: #fde7e7; color: var(--danger); padding: 10px; border-radius: 4px; margin-bottom: 16px; }
 
@@ -243,6 +247,8 @@ textarea { font-family: "Consolas", "Monaco", monospace; resize: vertical; }
 .inline-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
 .inline-form input, .inline-form select { padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text); }
 .code-box { font-family: Consolas, monospace; font-size: 26px; letter-spacing: 4px; font-weight: 700; padding: 8px 14px; background: var(--bg); border-radius: 6px; display: inline-block; }
+/* Trong khung thông báo: mã đứng riêng một dòng, không dính câu hướng dẫn phía sau */
+.notice .code-box { display: block; width: fit-content; margin: 8px 0; }
 .chip { display: inline-block; padding: 2px 10px; border-radius: 12px; background: var(--bg); border: 1px solid var(--border); font-size: 13px; margin: 2px; }
 .diff-old { color: var(--danger); text-decoration: line-through; }
 .diff-new { color: var(--success); font-weight: 600; }
@@ -278,3 +284,69 @@ a:visited { color: var(--primary); }
 
 /* Nút bị tắt (vd "Mở khóa" khi máy không khóa) */
 button:disabled, .btn-small:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* Ô ghép đôi: nhãn + giá trị + nút Chép (địa chỉ server, SHA-256) */
+.copy-row { display: flex; align-items: center; gap: 8px; margin: 6px 0; flex-wrap: wrap; }
+.copy-row .muted { min-width: 110px; }
+.copy-value { font-family: Consolas, monospace; word-break: break-all; background: var(--bg); padding: 3px 6px; border-radius: 4px; flex: 1 1 260px; }
+
+/* Bật xác thực hai lớp: các bước + mã QR (nền trắng để camera quét được cả ở giao diện tối) */
+.totp-steps { margin: 10px 0 8px 20px; padding: 0; }
+.totp-steps li { margin-bottom: 12px; line-height: 1.5; }
+.totp-qr { display: block; width: 200px; height: 200px; margin: 10px 0; padding: 8px; background: #fff; border: 1px solid var(--border); border-radius: var(--radius); image-rendering: pixelated; }
+.totp-manual { margin-top: 6px; font-size: 13px; color: var(--text-muted); }
+.totp-manual summary { cursor: pointer; color: var(--primary); }
+.totp-manual .code-box { font-size: 18px; letter-spacing: 2px; margin: 6px 0; }
+
+/* Soát giao diện: liên kết dạng nút không gạch chân, ô nhập cùng chiều cao, nút không xuống dòng giữa chữ */
+a.btn-primary, a.btn-small, a.btn-danger { text-decoration: none; display: inline-block; }
+a.btn-primary:visited { color: #fff; }
+.btn-small { white-space: nowrap; display: inline-block; margin: 2px 0; }
+.inline-form input, .inline-form select, .inline-form button { height: 36px; box-sizing: border-box; }
+.inline-form button { padding-top: 0; padding-bottom: 0; }
+.device-grid { margin-bottom: 18px; }
+.card hr { border: 0; border-top: 1px solid var(--border); margin: 18px 0 12px; }
+.request-context { padding-left: 18px; margin: 6px 0; }
+.request-card-parent { opacity: .85; border-left: 3px solid var(--success); }
+
+/* Máy tính bảng / cửa sổ hẹp (≤ 1024px): menu không còn đủ chỗ trên một dòng (L9: 641–920px bị cuộn
+   ngang, cắt nút "Đăng xuất") → xuống 2 hàng: logo + tài khoản ở trên, các mục ở dưới */
+@media (max-width: 1024px) {
+    .navbar { flex-wrap: wrap; gap: 8px 16px; }
+    .nav-brand { flex: 1; }
+    .nav-links { order: 3; flex-basis: 100%; padding: 0; margin: 0; overflow-x: auto; }
+}
+/* Rộng hơn 1024px mà vẫn chật (tên đăng nhập dài, phóng to chữ): cho xuống dòng thay vì tràn ngang */
+@media (min-width: 1025px) {
+    .navbar { flex-wrap: wrap; }
+    .nav-user { margin-left: auto; }
+}
+
+/* Điện thoại: thanh menu xuống 2 hàng (logo + tài khoản / các mục), không cắt chữ */
+@media (max-width: 640px) {
+    .navbar { flex-wrap: wrap; padding: 10px 14px; gap: 8px 12px; }
+    .nav-brand { font-size: 16px; flex: 1; }
+    .nav-user { gap: 8px; font-size: 13px; }
+    .nav-links { order: 3; flex-basis: 100%; gap: 4px; padding: 0; margin: 0; overflow-x: auto; }
+    .nav-links a { white-space: nowrap; display: inline-block; }
+    .container { padding-left: 14px; padding-right: 14px; }
+}
+@media (max-width: 640px) {
+    /* Bảng rộng: cuộn ngang thay vì bóp chữ thành từng từ một dòng */
+    .data-table { display: block; overflow-x: auto; white-space: normal; }
+    /* Nhật ký: mỗi dòng thành một thẻ */
+    .data-table.stack-mobile { display: table; }
+    .stack-mobile thead { display: none; }
+    .stack-mobile tr { display: block; padding: 10px 0; border-bottom: 1px solid var(--border); }
+    /* nhãn cột đặt bên trái, nội dung ô giữ bố cục thường (chữ, <br>, nút xuống dòng tự nhiên) */
+    .stack-mobile td { display: block; position: relative; padding: 3px 4px 3px 84px; border: 0; min-height: 22px; }
+    .stack-mobile td::before { content: attr(data-label); position: absolute; left: 4px; top: 5px; width: 74px;
+        color: var(--text-muted); font-size: 12px; }
+    .stack-mobile td.actions .btn-small { margin: 2px 2px 2px 0; }
+    .stack-mobile td:empty, .stack-mobile td:has(> :empty:only-child) { display: none; }
+}
+
+/* Ô chọn ngoài form (Khoảng ngày, Thiết bị...) theo màu giao diện — không để nền trắng trong chế độ tối */
+select { background: var(--card-bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; }
+/* Lịch tuần: ô đủ lớn để chạm trên điện thoại — khung ngoài cuộn ngang */
+.sched-grid { min-width: 760px; }

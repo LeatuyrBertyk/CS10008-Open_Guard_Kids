@@ -43,7 +43,7 @@ Dashboard không bao giờ hiển thị URL, tiêu đề trang hay nội dung; c
 | Nhóm nội dung | Giáo dục, Giải trí, Mạng xã hội, Trò chơi, Không phù hợp lứa tuổi, Chưa phân loại. Danh sách cụ thể ở [CLASSIFICATION.md](CLASSIFICATION.md) |
 | SafeSearch | Ép Google, Bing, DuckDuckGo và YouTube dùng chế độ an toàn |
 | Ứng dụng bị chặn | Tên tiến trình (`steam` hoặc `steam.exe`). Có thể chặn thêm theo **mã SHA-256** của file, mỗi dòng `tên=sha256`, để vẫn chặn được khi con đổi tên file. Lấy mã bằng `certutil -hashfile file.exe SHA256` |
-| Tên miền | "Chặn thêm" (áp dụng cho mọi tên miền con) và "Luôn cho phép" (ưu tiên hơn nhóm bị chặn) |
+| Tên miền | "Chặn thêm" (áp dụng cho mọi tên miền con) và "Luôn cho phép" (ưu tiên hơn nhóm bị chặn). **Trang web nhập ở đây**, không nhập vào ô ứng dụng: lỡ gõ `youtube.com` vào ô "Ứng dụng bị chặn" thì trang tự chuyển sang ô này. Chặn có hiệu lực ngay, kể cả tab đang mở (lần đầu sau khi cài, mở lại Edge/Chrome một lần) |
 | Ngân sách theo nhóm | Số phút mỗi ngày riêng cho từng nhóm ứng dụng, ví dụ Trò chơi 45 phút. Bộ đếm riêng, độc lập với hạn mức tổng: hết 45 phút thì trò chơi bị dừng (kèm lý do), ứng dụng khác vẫn dùng được |
 | Không trừ vào hạn mức tổng | Nhóm được dùng không giới hạn trong hạn mức ngày, ví dụ Giáo dục (mặc định): thời gian dùng Word, GeoGebra... không trừ vào số phút của con |
 | Chế độ danh sách cho phép | Tích ô này thì **chỉ** các ứng dụng trong danh sách "Ứng dụng được phép" chạy được (cộng thành phần Windows và công cụ trợ năng). Có thể ghim mã SHA-256 cho từng tên để con không đổi tên game thành tên ứng dụng được phép. Nếu con cần trình duyệt để học, nhớ thêm `msedge.exe` |

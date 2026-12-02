@@ -91,3 +91,25 @@ def domain_matches(domain: str, rule: str) -> bool:
     if not d or not r:
         return False
     return d == r or d.endswith("." + r)
+
+
+# Đuôi tên miền hay gặp — để nhận ra phụ huynh gõ NHẦM tên miền vào ô "ứng dụng"
+# (vd "youtube.com" thay vì "steam.exe"). Không dùng "mọi chuỗi có dấu chấm"
+# vì tên tiến trình cũng có thể có dấu chấm.
+_COMMON_TLDS = frozenset(
+    "com net org vn io tv gg me edu gov info co app dev xyz us uk jp kr cn ru de fr au sg in ai ly to fm cc"
+    " site online store live fun club top".split()
+)
+
+
+def looks_like_domain(text: str) -> bool:
+    """'youtube.com', 'https://www.tiktok.com/@x', 'zingmp3.vn' → True;
+    'steam.exe', 'steam', 'notepad++' → False."""
+    t = (text or "").strip().lower()
+    if not t or t.endswith(".exe"):
+        return False
+    if "://" in t:
+        return True
+    host = t.split("/", 1)[0].split(":", 1)[0].rstrip(".")
+    labels = host.split(".")
+    return len(labels) >= 2 and all(labels) and labels[-1] in _COMMON_TLDS

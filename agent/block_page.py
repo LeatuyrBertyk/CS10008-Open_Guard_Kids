@@ -20,6 +20,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Optional, Tuple
 
+from agent.notifications import local_time_text
 from shared.domains import normalize_domain
 
 logger = logging.getLogger("ogk.agent.block_page")
@@ -92,7 +93,7 @@ class BlockPageServer:
             domain=html.escape(domain),
             reason=html.escape(reason or "Trang nằm ngoài danh sách bố mẹ cho phép"),
             owner=html.escape(owner or "bố mẹ"),
-            updated=html.escape(f" (cập nhật {updated})" if updated else ""),
+            updated=html.escape(f" (cập nhật lúc {local_time_text(updated)})" if updated else ""),
         )
 
     def start(self) -> bool:

@@ -622,6 +622,7 @@ async def remote_add_time(
         parent_response=f"Cộng thêm {ADD_TIME_MINUTES} phút",
         grant_minutes=ADD_TIME_MINUTES,
         created_at=now,
+        context={"by_parent": True},  # bố mẹ tự cộng, không phải con xin
     )
     db.add(grant)
     db.commit()

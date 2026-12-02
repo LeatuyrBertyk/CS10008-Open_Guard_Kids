@@ -123,6 +123,16 @@ async def create_request(
         duration_sec=extra_minutes * 60 if request_type in GRANT_TYPES else 0,
     )
 
+    # Ứng dụng "OGK Phụ huynh" (nếu server chạy trong app): hiện thông báo ngay
+    from server.services import parent_notify
+
+    parent_notify.request_created(
+        device,
+        request_type,
+        reason,
+        minutes=extra_minutes,
+        subject=(context or {}).get("domain") or (context or {}).get("app") or (task.title if task else None),
+    )
     return {
         "id": req.id,
         "status": "pending",
@@ -187,6 +197,7 @@ def list_requests(
                 "device_hostname": device.hostname if device else "?",
                 "child_name": child.name if child else "?",
                 "context": r.context,
+                "by_parent": event_service.is_parent_grant(r),
             }
         )
     return PageResponse(

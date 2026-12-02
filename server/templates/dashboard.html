@@ -20,8 +20,9 @@
 
     <div class="card" id="security-card">
         <h3>Bảo mật tài khoản — xác thực hai lớp (TOTP)</h3>
-        <p class="muted">Khi bật, đăng nhập cần thêm mã 6 số từ ứng dụng xác thực trên điện thoại
-            (Google Authenticator, Microsoft Authenticator, Aegis...). Người biết mật khẩu cũng không vào được.</p>
+        <p class="muted">Không bắt buộc, nhưng nên bật. Khi bật, đăng nhập cần thêm mã 6 số từ ứng dụng xác thực
+            trên điện thoại (Google Authenticator, Microsoft Authenticator...): người biết mật khẩu cũng không
+            vào được. Cài đặt: bấm nút dưới đây rồi quét mã QR bằng điện thoại.</p>
         <div id="totp-box"><p class="loading">Đang tải...</p></div>
     </div>
 </div>
@@ -104,14 +105,32 @@ async function renderTotp() {
             try {
                 const r = await OGK.json("/api/auth/totp/setup", { method: "POST" });
                 const grouped = r.secret.match(/.{1,4}/g).join(" ");
+                document.getElementById("totp-setup").style.display = "none";
+                // Mã QR do server tạo (data:image/svg+xml) — không gửi bí mật cho dịch vụ bên ngoài
+                const qr = r.qr_svg && r.qr_svg.startsWith("data:image/svg+xml")
+                    ? `<img class="totp-qr" src="${esc(r.qr_svg)}" alt="Mã QR để thêm tài khoản OGK vào ứng dụng xác thực">`
+                    : "";
                 document.getElementById("totp-step").innerHTML = `
-                    <ol><li>Trong ứng dụng xác thực, chọn "Nhập khóa thiết lập" và nhập khóa:
-                        <div class="code-box">${esc(grouped)}</div>
-                        (hoặc mở liên kết <code style="word-break:break-all">${esc(r.otpauth_uri)}</code>)</li>
-                    <li>Nhập mã 6 số ứng dụng hiện ra để xác nhận:</li></ol>
-                    <form id="totp-on" class="inline-form">
-                        <input id="on-code" inputmode="numeric" maxlength="7" required style="width:7em">
-                        <button class="btn-primary" type="submit">Xác nhận và bật</button></form>`;
+                    <ol class="totp-steps">
+                        <li>Trên điện thoại, cài <b>Google Authenticator</b> hoặc <b>Microsoft Authenticator</b>
+                            (miễn phí trên CH Play / App Store).</li>
+                        <li>Mở ứng dụng, bấm <b>+</b> → <b>Quét mã QR</b> rồi đưa camera vào mã dưới đây:
+                            ${qr}
+                            <details class="totp-manual"><summary>Không quét được? Nhập khóa bằng tay</summary>
+                                Trong ứng dụng chọn <b>Nhập khóa thiết lập</b> (Enter a setup key),
+                                tên tài khoản: <b>OGK</b>, khóa:
+                                <div class="code-box">${esc(grouped)}</div>
+                                Loại: <b>Dựa trên thời gian</b> (Time based).</details></li>
+                        <li>Ứng dụng hiện một mã <b>6 số</b> (đổi mỗi 30 giây). Nhập mã đó vào đây để xác nhận:
+                            <form id="totp-on" class="inline-form" style="margin-top:6px">
+                                <input id="on-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7"
+                                    required placeholder="123456" style="width:8em">
+                                <button class="btn-primary" type="submit">Xác nhận và bật</button></form></li>
+                    </ol>
+                    <p class="muted">Từ lần sau, đăng nhập sẽ hỏi thêm mã 6 số này.
+                        Mất điện thoại: trên máy tính cài OGK Phụ huynh, chuột phải biểu tượng khiên xanh lá
+                        → <b>Tắt xác thực hai lớp (mất điện thoại)</b>.</p>`;
+                document.getElementById("on-code").focus();
                 document.getElementById("totp-on").onsubmit = async e => {
                     e.preventDefault();
                     try {

@@ -22,6 +22,11 @@ DNS gốc (upstream): máy chủ DNS sẵn có của mạng (router/nhà mạng 
 cấu hình Windows hoặc `dns_upstream` trong config), tức là y như khi không
 cài phần mềm — KHÔNG gửi truy vấn tới dịch vụ bên thứ ba do OGK chọn.
 
+Hiệu lực ngay (kể cả trang đang mở): câu trả lời được cho phép có TTL tối đa
+60 giây (trình duyệt không nhớ IP lâu); proxy nhớ IP vừa phân giải (chỉ trong
+RAM, 15 phút) — khi luật chặn thêm tên miền hoặc máy bị khóa, xóa bộ đệm DNS
+và cắt kết nối đang mở tới các IP đó (agent/conn_reset.py).
+
 Nhật ký (NT2): chỉ tên miền ĐĂNG KÝ (eTLD+1) qua sự kiện domain_query
 (khử trùng 10 phút) / blocked_domain; không URL, không nội dung.
 
@@ -32,7 +37,9 @@ import logging
 import os
 import re
 import socket
-from typing import Callable, List, Optional, Tuple
+import threading
+import time
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 try:
     from dnslib import AAAA, CNAME, QTYPE, RCODE, RR, A, DNSRecord
@@ -56,6 +63,25 @@ from shared.domains import domain_matches, normalize_domain
 logger = logging.getLogger("ogk.agent.dns_proxy")
 
 ALLOW, BLOCK, NXDOMAIN, SAFESEARCH = "allow", "block", "nxdomain", "safesearch"
+
+MAX_TTL = 60  # giây: trình duyệt hỏi lại DNS ít nhất mỗi phút → luật mới có hiệu lực nhanh
+RECENT_SECONDS = 15 * 60
+RECENT_MAX = 2000
+
+
+def clamp_ttl(record, max_ttl: int = MAX_TTL):
+    """Giới hạn TTL mọi bản ghi trả lời (sửa tại chỗ, trả lại chính record)."""
+    for section in (record.rr, record.auth, record.ar):
+        for rr in section:
+            if rr.ttl > max_ttl:
+                rr.ttl = max_ttl
+    return record
+
+
+def answer_ips(record) -> Set[str]:
+    """Địa chỉ IPv4/IPv6 trong phần trả lời."""
+    return {str(rr.rdata) for rr in record.rr if rr.rtype in (QTYPE.A, QTYPE.AAAA)}
+
 
 _GOOGLE_RE = re.compile(r"^(www\.)?google\.[a-z]{2,3}(\.[a-z]{2})?$")
 _SAFESEARCH_EXACT = {
@@ -128,10 +154,15 @@ class FilteringResolver(BaseResolver if BaseResolver else object):
         upstream_host: Optional[str] = None,
         upstream_port: int = DNS_UPSTREAM_PORT,
         on_block: Optional[Callable[[str, str], None]] = None,
+        on_stale: Optional[Callable[[List[str], Set[str]], None]] = None,
     ):
         if BaseResolver:
             super().__init__()
         self.event_queue = event_queue
+        # gọi khi luật mới chặn tên miền mà máy vừa phân giải (cắt kết nối đang mở)
+        self.on_stale = on_stale
+        self._recent: Dict[str, Tuple[Set[str], float]] = {}
+        self._recent_lock = threading.Lock()
         self.upstream_host = upstream_host or DNS_UPSTREAM_HOST
         self.upstream_port = upstream_port
         self.on_block = on_block
@@ -181,6 +212,7 @@ class FilteringResolver(BaseResolver if BaseResolver else object):
         self._safesearch = bool(safesearch)
         self._rule_owner = updated_by
         self._rule_updated_at = updated_at
+        self._enforce_now()
         logger.info(
             f"Luật web: chặn {len(self._blocked_domains)} tên miền, cho phép "
             f"{len(self._allowed_domains_extra)}, nhóm {sorted(self._blocked_categories)}, "
@@ -188,8 +220,62 @@ class FilteringResolver(BaseResolver if BaseResolver else object):
         )
 
     def set_locked(self, locked: bool, reason: str = ""):
+        was = self._is_locked
         self._is_locked = bool(locked)
         self._lock_reason = reason or ""
+        if self._is_locked and not was:
+            self._enforce_now()
+
+    # ==========================================
+    # Hiệu lực ngay với trang đang mở
+    # ==========================================
+    def _remember(self, qname: str, record) -> None:
+        ips = answer_ips(record)
+        d = normalize_domain(qname)
+        if not ips or not d:
+            return
+        now = time.monotonic()
+        with self._recent_lock:
+            old = self._recent.get(d)
+            if old and old[1] > now:
+                ips = ips | old[0]
+            self._recent[d] = (ips, now + RECENT_SECONDS)
+            if len(self._recent) > RECENT_MAX:
+                for k in [k for k, (_, exp) in self._recent.items() if exp <= now]:
+                    del self._recent[k]
+                while len(self._recent) > RECENT_MAX:
+                    del self._recent[min(self._recent, key=lambda k: self._recent[k][1])]
+
+    def stale_targets(self) -> Tuple[List[str], Set[str]]:
+        """Tên miền vừa phân giải (còn hạn) mà luật HIỆN TẠI chặn + IP của chúng.
+        Lấy ra là xóa khỏi bảng nhớ: mỗi tên miền chỉ bị cắt kết nối một lần."""
+        now = time.monotonic()
+        with self._recent_lock:
+            items = list(self._recent.items())
+        domains, ips = [], set()
+        for d, (addrs, exp) in items:
+            if exp <= now:
+                continue
+            if self.decide(d)[0] in (BLOCK, NXDOMAIN):
+                domains.append(d)
+                ips |= addrs
+        with self._recent_lock:
+            for d, (_, exp) in items:
+                if exp <= now or d in domains:
+                    self._recent.pop(d, None)
+        # IP còn dùng chung với tên miền được phép (máy chủ CDN chung) vẫn cắt:
+        # trình duyệt tự kết nối lại cho trang được phép, chỉ trang bị chặn hỏng.
+        return sorted(domains), ips
+
+    def _enforce_now(self) -> None:
+        if not self.on_stale:
+            return
+        try:
+            domains, ips = self.stale_targets()
+            if domains:
+                self.on_stale(domains, ips)
+        except Exception as e:
+            logger.debug(f"Không áp ngay được luật chặn: {e}")
 
     # ==========================================
     # Quyết định (thuần, dễ test)
@@ -251,11 +337,13 @@ class FilteringResolver(BaseResolver if BaseResolver else object):
 
         if action == SAFESEARCH:
             target = safesearch_target(qname)
-            reply.add_answer(RR(request.q.qname, QTYPE.CNAME, rdata=CNAME(target + "."), ttl=300))
+            reply.add_answer(RR(request.q.qname, QTYPE.CNAME, rdata=CNAME(target + "."), ttl=MAX_TTL))
             up = self._query_upstream(DNSRecord.question(target, QTYPE[qtype]))
             if up:
                 for rr in up.rr:
                     reply.add_answer(rr)
+            clamp_ttl(reply)
+            self._remember(qname, reply)
             self._record_query(qname, qtype)
             return reply
 
@@ -263,6 +351,8 @@ class FilteringResolver(BaseResolver if BaseResolver else object):
         if up is None:
             reply.header.rcode = RCODE.SERVFAIL
             return reply
+        clamp_ttl(up)
+        self._remember(qname, up)
         self._record_query(qname, qtype)
         return up
 
@@ -312,8 +402,10 @@ class DNSProxy:
     def __init__(self, event_queue, on_block: Optional[Callable[[str, str], None]] = None):
         if not DNSRecord or not DNSServer:
             raise ImportError("Cần cài 'dnslib' để chạy DNS proxy: pip install dnslib")
+        from agent.conn_reset import enforce_async
+
         self.resolver = FilteringResolver(
-            event_queue, upstream_host=resolve_upstream_host(), on_block=on_block
+            event_queue, upstream_host=resolve_upstream_host(), on_block=on_block, on_stale=enforce_async
         )
         self.servers: list = []
         self.block_page = None

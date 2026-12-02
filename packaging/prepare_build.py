@@ -6,6 +6,8 @@ Tạo trong build/packaging/:
                       — một nguồn duy nhất với cửa sổ ghép đôi)
   - ogk.iss           bản sao packaging/ogk.iss có BOM UTF-8 (Inno Setup cần BOM để
                       đọc đúng tiếng Việt)
+  - ogk_parent.ico    biểu tượng khiên XANH LÁ của ứng dụng OGK Phụ huynh
+  - ogk_parent.iss    bản sao packaging/ogk_parent.iss có BOM
 """
 
 import sys
@@ -28,7 +30,7 @@ bị trên dashboard để thu hồi quyền truy cập.
 """
 
 
-def make_icon(path: Path):
+def make_icon(path: Path, outer: str = "#2c7be5", inner_color: str = "#4f95ee"):
     from PIL import Image, ImageDraw
 
     size = 256
@@ -36,9 +38,9 @@ def make_icon(path: Path):
     d = ImageDraw.Draw(img)
     s = size / 64
     shield = [(32, 4), (58, 14), (54, 42), (32, 60), (10, 42), (6, 14)]
-    d.polygon([(x * s, y * s) for x, y in shield], fill="#2c7be5")
+    d.polygon([(x * s, y * s) for x, y in shield], fill=outer)
     inner = [(32, 12), (50, 19), (47, 40), (32, 52), (17, 40), (14, 19)]
-    d.polygon([(x * s, y * s) for x, y in inner], fill="#4f95ee")
+    d.polygon([(x * s, y * s) for x, y in inner], fill=inner_color)
     try:
         from PIL import ImageFont
 
@@ -62,8 +64,10 @@ def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     make_icon(OUT / "ogk.ico")
     make_license(OUT / "DIEU_KHOAN.txt")
-    iss = (ROOT / "packaging" / "ogk.iss").read_text(encoding="utf-8")
-    (OUT / "ogk.iss").write_text(iss, encoding="utf-8-sig")
+    make_icon(OUT / "ogk_parent.ico", "#2f9e44", "#51b968")
+    for name in ("ogk.iss", "ogk_parent.iss"):
+        iss = (ROOT / "packaging" / name).read_text(encoding="utf-8")
+        (OUT / name).write_text(iss, encoding="utf-8-sig")
     print(f"Đã tạo tài nguyên build trong {OUT}")
     return 0
 

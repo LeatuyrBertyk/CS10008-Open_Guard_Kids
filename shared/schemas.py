@@ -303,6 +303,7 @@ class AuditLogEntry(_Base):
     username: str  # maps from AuditLog.username
     action: str  # "login", "update_policy", "respond_request", ...
     target: Optional[str]  # mô tả đối tượng bị tác động
+    target_label: Optional[str] = None  # tên dễ đọc: "Máy PC-AN của Bé An" (trang nhật ký)
     details: Optional[dict]
     ip_address: Optional[str]
     timestamp: datetime

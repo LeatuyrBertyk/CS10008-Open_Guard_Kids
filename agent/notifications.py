@@ -18,6 +18,21 @@ MAX_LINES = 100
 DEDUP_SECONDS = 30
 
 
+def local_time_text(iso: Optional[str]) -> str:
+    """Giờ server (UTC, ISO) → giờ trên máy của con, dạng '00:40 02/12/2026'."""
+    from datetime import timezone
+
+    if not iso:
+        return ""
+    try:
+        dt = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return str(iso)[:16].replace("T", " ")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone().strftime("%H:%M %d/%m/%Y")
+
+
 def _path() -> Path:
     from agent.config import data_dir
 
@@ -62,7 +77,7 @@ def add(
         if rule_owner:
             who = f"Luật do phụ huynh '{rule_owner}' đặt"
             if rule_updated_at:
-                who += f" (cập nhật {rule_updated_at[:16].replace('T', ' ')} UTC)"
+                who += f" (cập nhật lúc {local_time_text(rule_updated_at)})"
         else:
             who = "Luật do bố mẹ đặt"
         entry = {

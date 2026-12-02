@@ -109,6 +109,7 @@ async function load() {
         document.getElementById("rules").innerHTML = (r.devices || []).map(rulesHtml).join("") || `<p class="muted">Chưa có máy nào.</p>`;
         const reqs = r.requests || [];
         document.getElementById("requests").innerHTML = reqs.length ? "<ul>" + reqs.map(q =>
+            q.by_parent ? `<li>${OGK.formatDate(q.created_at)} — bố mẹ cộng thêm ${q.grant_minutes} phút cho em</li>` :
             `<li>${OGK.formatDate(q.created_at)} — ${q.request_type === "extra_time" ? `xin thêm ${q.extra_minutes} phút` : q.request_type === "task_done" ? `báo xong nhiệm vụ (+${q.extra_minutes} phút)` : q.request_type === "unlock" ? "xin chưa khóa / mở khóa máy" : "báo bị chặn nhầm"}:
              “${esc(q.reason)}” → <b>${esc(ST_VI[q.status] || q.status)}</b>${q.parent_response ? ` — bố mẹ nhắn: “${esc(q.parent_response)}”` : ""}</li>`).join("") + "</ul>"
             : `<p class="muted">Em chưa gửi yêu cầu nào.</p>`;

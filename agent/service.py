@@ -246,6 +246,12 @@ class AgentCore:
                         resolver.upstream_host = upstream
                 except Exception as e:
                     self.logger.error(f"Không bật được lọc DNS: {e}")
+                try:  # tắt QUIC + DoH của Edge/Chrome (chỉ bản cài; xem agent/browser_policy.py)
+                    from agent import browser_policy
+
+                    browser_policy.apply()
+                except Exception as e:
+                    self.logger.error(f"Không đặt được chính sách trình duyệt: {e}")
             self.stopped.wait(DNS_GUARD_SECONDS)
 
     def _release_dns(self):
@@ -256,6 +262,12 @@ class AgentCore:
                     self.dns_manager.restore()
                 except Exception as e:
                     self.logger.error(f"Không trả được DNS gốc: {e}")
+                try:
+                    from agent import browser_policy
+
+                    browser_policy.remove()
+                except Exception as e:
+                    self.logger.error(f"Không trả được chính sách trình duyệt: {e}")
 
     def _ws_thread(self):
         import asyncio

@@ -35,7 +35,7 @@ Phần mềm KHÔNG: đọc tin nhắn/email/tài liệu, ghi phím, chụp màn
 
 Chỉ tiếp tục nếu bạn là phụ huynh/người giám hộ hợp pháp, đây là máy của
 trẻ do bạn giám hộ, và trẻ đã được cho biết. Theo Nghị định 13/2023/NĐ-CP
-(Điều 20), trẻ từ đủ 7 tuổi cũng cần được hỏi ý kiến (xem docs/LEGAL_USE.md)."""
+(Điều 20), trẻ từ đủ 7 tuổi cũng cần được hỏi ý kiến."""
 
 # = ENROLL_CODE_LENGTH của server (tests/server/test_enroll_core.py kiểm tra).
 # Chỉ kiểm hình dạng (8 chữ/số); mã đúng hay sai do server quyết định.
@@ -96,7 +96,7 @@ def validate_server(url: str, allow_http: bool = False) -> str:
             INSECURE_HTTP,
             f"{url} là HTTP không mã hóa tới máy khác: token sẽ đi dạng rõ trong mạng LAN "
             "(spec F5 yêu cầu TLS 1.2+ và chốt chứng chỉ). Hãy dùng https:// kèm dấu vân tay "
-            "chứng chỉ (python scripts/gen_cert.py). Chỉ trong phòng lab mới cho phép http.",
+            "chứng chỉ (chép từ OGK Phụ huynh → Ghép máy của con). Chỉ trong phòng lab mới cho phép http.",
         )
     return url
 
@@ -284,7 +284,10 @@ def main():
     parser = argparse.ArgumentParser(description="Ghép đôi máy với OGK Server")
     parser.add_argument("--code", "-c", required=True, help="Mã 8 ký tự từ dashboard (hạn 10 phút)")
     parser.add_argument("--server", help="URL server, vd https://192.168.1.10:8443")
-    parser.add_argument("--pin", help="SHA-256 chứng chỉ server (in ra bởi scripts/gen_cert.py)")
+    parser.add_argument(
+        "--pin",
+        help="SHA-256 chứng chỉ server (OGK Phụ huynh → Ghép máy của con; server chạy từ mã nguồn: scripts/gen_cert.py in ra)",
+    )
     parser.add_argument(
         "--yes", "-y", action="store_true", help="Đã đọc và đồng ý điều kiện sử dụng (không hỏi lại)"
     )

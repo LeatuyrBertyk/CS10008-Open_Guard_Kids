@@ -288,3 +288,173 @@ def test_dns_proxy_port_busy_message(monkeypatch, caplog):
     assert len(proxy.servers) == 1 and proxy.servers[0].tcp  # TCP vẫn được thử
     msg = caplog.text
     assert "Administrator" not in msg and "chương trình khác" in msg
+
+
+# ==========================================
+# 6. Nhật ký ghi "Lịch tuần: cả tuần được dùng → cả tuần được dùng" (02/12/2026)
+# ==========================================
+def test_compact_schedule():
+    from shared.schedule import ALL_ALLOWED, compact_schedule
+
+    assert compact_schedule({}) == {}
+    assert compact_schedule({d: ALL_ALLOWED for d in ("mon", "tue", "sun")}) == {}
+    tue = "0" * 16 + "1" * 32
+    assert compact_schedule({"mon": ALL_ALLOWED, "tue": tue}) == {"tue": tue}
+
+
+def test_saving_all_allowed_schedule_is_not_a_change(client, temp_db):
+    from shared.schedule import ALL_ALLOWED, DAYS
+
+    h, _cid, did, _ = _setup_child_device(client, temp_db)
+    v0 = client.put(f"/api/policies/{did}", json={}, headers=h).json()["policy_version"]
+    full = {d: ALL_ALLOWED for d in DAYS}  # trang sửa luật luôn gửi đủ 7 ngày
+    p = client.put(f"/api/policies/{did}", json={"schedule": full}, headers=h).json()
+    assert p["policy_version"] == v0 and p["schedule"] == {}
+
+    # đổi thật một ô → có thay đổi, tăng phiên bản
+    mon = "0" + ALL_ALLOWED[1:]
+    p = client.put(f"/api/policies/{did}", json={"schedule": {**full, "mon": mon}}, headers=h).json()
+    assert p["policy_version"] == v0 + 1 and p["schedule"] == {"mon": mon}
+
+    # mở lại thứ Hai (gửi toàn '1') → về rỗng
+    p = client.put(f"/api/policies/{did}", json={"schedule": full}, headers=h).json()
+    assert p["schedule"] == {} and p["policy_version"] == v0 + 2
+
+
+# ==========================================
+# 7. Phụ huynh gõ "youtube.com" vào ô "Ứng dụng bị chặn" → trang web vẫn mở (02/12/2026)
+# ==========================================
+def test_looks_like_domain():
+    from shared.domains import looks_like_domain
+
+    for t in ("youtube.com", "www.tiktok.com", "https://m.facebook.com/x", "zingmp3.vn", "roblox.com/"):
+        assert looks_like_domain(t), t
+    for t in ("steam.exe", "steam", "notepad++", "minecraft.exe", "", "javaw"):
+        assert not looks_like_domain(t), t
+
+
+def test_domain_in_blocked_apps_is_rejected(client, temp_db):
+    h, _cid, did, _ = _setup_child_device(client, temp_db)
+    for field in ("blocked_apps", "allowed_apps"):
+        r = client.put(f"/api/policies/{did}", json={field: ["steam.exe", "youtube.com"]}, headers=h)
+        assert r.status_code == 400 and "Tên miền" in r.json()["detail"], r.text
+    r = client.put(
+        f"/api/policies/{did}",
+        json={"blocked_apps": ["steam.exe"], "blocked_domains": ["youtube.com"]},
+        headers=h,
+    )
+    assert r.status_code == 200 and r.json()["blocked_domains"] == ["youtube.com"]
+
+
+# ==========================================
+# 8. L11: trang của hồ sơ trẻ không tồn tại / của phụ huynh khác trả 200 (02/12/2026)
+# ==========================================
+def test_child_pages_404_for_missing_or_foreign_child(client, temp_db):
+    html = {"Accept": "text/html"}
+    h, cid, did, _ = _setup_child_device(client, temp_db)  # hồ sơ của "pa"
+    for path in (f"/child/{cid}", f"/child/{cid}/policy", f"/child/{cid}/policy?device_id={did}"):
+        assert client.get(path, headers=html).status_code == 200, path
+
+    for path in ("/child/9999", "/child/9999/policy"):
+        r = client.get(path, headers=html)
+        assert r.status_code == 404 and "Không tìm thấy trang" in r.text, path
+
+    # phụ huynh khác: 404 giống hệt hồ sơ không tồn tại (không lộ là có hồ sơ — IDOR)
+    client.post("/api/auth/logout", headers=h)
+    client.cookies.clear()
+    _mk_user(temp_db[0], "pb")
+    _login(client, "pb")
+    for path in (f"/child/{cid}", f"/child/{cid}/policy"):
+        r = client.get(path, headers=html)
+        assert r.status_code == 404 and "Không tìm thấy trang" in r.text, path
+    # API vẫn trả JSON như cũ
+    r = client.get(f"/api/children/{cid}")
+    assert r.status_code in (403, 404) and r.headers["content-type"].startswith("application/json")
+
+    # chưa đăng nhập: vẫn chuyển về /login
+    client.cookies.clear()
+    r = client.get("/child/9999", headers=html, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == "/login"
+
+
+# ==========================================
+# 9. L13: audit_log.details chép bản rõ tên máy / nhiệm vụ / tên con (02/12/2026)
+#    trong khi cột gốc đã mã hóa AES-GCM (spec F5)
+# ==========================================
+def test_audit_details_encrypted_at_rest(client, temp_db):
+    import json
+
+    from sqlalchemy import text
+
+    h, cid, _did, _ = _setup_child_device(client, temp_db)  # ghép đôi máy "PC-BIN"
+    r = client.post(
+        f"/api/children/{cid}/tasks", json={"title": "Doc sach Tieng Anh", "reward_minutes": 10}, headers=h
+    )
+    assert r.status_code == 200, r.text
+    assert client.patch(f"/api/children/{cid}", json={"name": "Binh Minh"}, headers=h).status_code == 200
+
+    with temp_db[1].connect() as conn:
+        rows = [r[0] for r in conn.execute(text("SELECT details FROM audit_log WHERE details IS NOT NULL"))]
+    assert rows and all(r.startswith("enc:v1:") for r in rows), rows[:3]
+    blob = " ".join(rows)
+    for secret in ("PC-BIN", "Doc sach", "Binh Minh", '"Bin"'):
+        assert secret not in blob
+
+    # Phụ huynh vẫn đọc được chi tiết rõ qua API (giải mã khi đọc)
+    items = client.get("/api/audit?page_size=100").json()["items"]
+    dump = json.dumps([i["details"] for i in items], ensure_ascii=False)
+    assert "Doc sach Tieng Anh" in dump and "Binh Minh" in dump
+
+
+def test_legacy_plain_audit_details_encrypted_on_startup(temp_db):
+    import json
+
+    from sqlalchemy import text
+
+    from server.db import init_db
+    from server.db.models import AuditLog
+
+    S, engine = temp_db
+    with engine.begin() as conn:
+        for action, details in (("device_enroll", json.dumps({"hostname": "MAY-CU-RO"})), ("logout", None)):
+            conn.execute(
+                text(
+                    "INSERT INTO audit_log (username, action, target, details, timestamp) "
+                    "VALUES ('pa', :a, 'device:1', :d, '2026-12-01 00:00:00')"
+                ),
+                {"a": action, "d": details},
+            )
+    # Trước khi chuyển: dòng cũ dạng rõ vẫn đọc được qua ORM
+    db = S()
+    try:
+        assert db.query(AuditLog).filter_by(action="device_enroll").one().details == {"hostname": "MAY-CU-RO"}
+    finally:
+        db.close()
+
+    assert init_db.encrypt_legacy_audit_details() == 1
+    assert init_db.encrypt_legacy_audit_details() == 0  # chạy lại không đụng dòng đã mã hóa
+    with engine.connect() as conn:
+        raw = conn.execute(text("SELECT details FROM audit_log WHERE action='device_enroll'")).scalar()
+        empty = conn.execute(text("SELECT details FROM audit_log WHERE action='logout'")).scalar()
+    assert raw.startswith("enc:v1:") and "MAY-CU-RO" not in raw and empty is None
+    db = S()
+    try:
+        assert db.query(AuditLog).filter_by(action="device_enroll").one().details == {"hostname": "MAY-CU-RO"}
+    finally:
+        db.close()
+
+
+# ==========================================
+# 10. L15: thông báo khóa tài khoản in giờ UTC (lệch 7 tiếng với giờ VN)
+# ==========================================
+def test_lockout_message_says_minutes_not_utc(client, temp_db, monkeypatch):
+    from server.rate_limiter import limiter
+
+    monkeypatch.setattr(limiter, "enabled", False)
+    _mk_user(temp_db[0], "pa")
+    for _ in range(5):
+        client.post("/api/auth/login", data={"username": "pa", "password": "sai-mat-khau"})
+    r = client.post("/api/auth/login", data={"username": "pa", "password": PW})
+    detail = r.json()["detail"]
+    assert r.status_code == 423 and "UTC" not in detail
+    assert "15 phút" in detail or "14 phút" in detail, detail

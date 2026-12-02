@@ -86,6 +86,9 @@ def push_alert(
         details=details,
         ip_address=get_client_ip(request),
     )
+    from server.services import parent_notify
+
+    parent_notify.alert_received(device, kind)
     return {"ok": True}
 
 

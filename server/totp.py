@@ -68,3 +68,15 @@ def provisioning_uri(secret: str, username: str) -> str:
         f"otpauth://totp/{label}?secret={secret}&issuer={quote(ISSUER)}"
         f"&algorithm=SHA1&digits={DIGITS}&period={STEP_SECONDS}"
     )
+
+
+def qr_svg_data_uri(uri: str) -> Optional[str]:
+    """Mã QR (SVG, data URI) của otpauth:// để quét bằng ứng dụng xác thực.
+
+    Tạo NGAY trên server (thư viện segno, thuần Python) — không gửi bí mật TOTP
+    cho dịch vụ tạo QR bên ngoài. Thiếu segno → None (trang vẫn cho nhập khóa tay)."""
+    try:
+        import segno
+    except ImportError:
+        return None
+    return segno.make(uri, error="m", micro=False).svg_data_uri(scale=5, border=3, dark="#111827")

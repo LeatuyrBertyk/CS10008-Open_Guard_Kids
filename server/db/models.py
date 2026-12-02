@@ -467,7 +467,9 @@ class AuditLog(Base):
     username = Column(String(64), nullable=False)  # lưu cả khi user bị xóa
     action = Column(String(64), nullable=False)  # 'login', 'update_policy', ...
     target = Column(String(255), nullable=True)  # mô tả đối tượng (vd "device:5")
-    details = Column(JSON, nullable=True)  # chi tiết bổ sung
+    # Chi tiết (giá trị cũ → mới, tên máy, tên nhiệm vụ...): AES-GCM như cột gốc (F5).
+    # Dòng cũ dạng JSON rõ vẫn đọc được; init_db.encrypt_legacy_audit_details() mã hóa lại.
+    details = Column(EncryptedJSON(), nullable=True)
     ip_address = Column(String(45), nullable=True)
     timestamp = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
 

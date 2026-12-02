@@ -4,7 +4,8 @@
 {% block content %}
 <div class="requests-page">
     <h1>📬 Yêu cầu từ con</h1>
-    <p class="muted">Theo nguyên tắc NT3: mọi yêu cầu phải được ghi nhận và có phản hồi.</p>
+    <p class="muted">Con gửi yêu cầu từ biểu tượng OGK trên máy của con. Mỗi yêu cầu đều cần bố mẹ trả lời
+        (đồng ý hoặc từ chối kèm lời nhắn) — con sẽ nhận được ngay.</p>
 
     <div class="filter-tabs">
         <button class="tab-btn active" data-status="pending">⏳ Chờ phản hồi</button>
@@ -19,8 +20,8 @@
 
 <!-- Modal phản hồi -->
 <div id="respond-modal" class="modal" style="display:none;">
-    <div class="modal-content">
-        <h2>Phản hồi yêu cầu</h2>
+    <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <h2 id="modal-title">Phản hồi yêu cầu</h2>
         <p id="modal-reason"></p>
         <form id="respond-form">
             <input type="hidden" id="modal-request-id">
@@ -49,7 +50,7 @@ function ctxHtml(c) {
     if (!c || typeof c !== "object") return "";
     const rows = Object.entries(c).filter(([k]) => CTX_VI[k])
         .map(([k, v]) => `<li>${CTX_VI[k]}: <b>${esc(k === "blocked_at" ? OGK.formatDate(v) : v)}</b></li>`);
-    return rows.length ? `<ul class="muted">${rows.join("")}</ul>` : "";
+    return rows.length ? `<ul class="muted request-context">${rows.join("")}</ul>` : "";
 }
 
 async function loadRequests() {
@@ -64,6 +65,15 @@ async function loadRequests() {
         const typeLabel = { extra_time: "⏰ Xin thêm giờ", report_false_block: "🚫 Báo chặn nhầm",
                             unlock: "🔓 Xin chưa khóa / mở khóa máy",
                             task_done: "🏅 Con đã làm xong nhiệm vụ" }[r.request_type] || r.request_type;
+        if (r.by_parent) return `
+        <div class="request-card request-card-parent">
+            <div class="request-header">
+                <strong>➕ Bố mẹ cộng thêm giờ</strong>
+                <span class="request-time">${OGK.formatDate(r.created_at)}</span>
+            </div>
+            <div class="request-body"><p><strong>${esc(r.child_name)}</strong> trên <em>${esc(r.device_hostname)}</em>:
+                cộng thêm <strong>${r.grant_minutes}</strong> phút cho hôm nay.</p></div>
+        </div>`;
         const badge = { pending: '<span class="status-badge badge-pending">Đang chờ</span>',
                         approved: '<span class="status-badge badge-approved">Đã duyệt</span>',
                         rejected: '<span class="status-badge badge-rejected">Từ chối</span>' }[r.status] || "";
@@ -100,7 +110,17 @@ document.getElementById("requests-list").addEventListener("click", e => {
     document.getElementById("fb-note").style.display = btn.dataset.type === "report_false_block" ? "" : "none";
     document.getElementById("unlock-note").style.display = btn.dataset.type === "unlock" ? "" : "none";
     document.getElementById("grant-minutes").value = btn.dataset.minutes;
+    // Mỗi lần mở: mặc định "Duyệt", lời nhắn trống (không giữ lựa chọn của yêu cầu trước)
+    document.querySelector('input[name="decision"][value="approve"]').checked = true;
+    document.getElementById("response-msg").value = "";
     document.getElementById("respond-modal").style.display = "flex";
+    document.getElementById("response-msg").focus();
+});
+
+function closeModal() { document.getElementById("respond-modal").style.display = "none"; }
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeModal(); });
+document.getElementById("respond-modal").addEventListener("click", e => {
+    if (e.target.id === "respond-modal") closeModal();  // bấm ra vùng tối bên ngoài
 });
 
 document.querySelectorAll(".tab-btn").forEach(btn => {
@@ -114,9 +134,7 @@ document.querySelectorAll(".tab-btn").forEach(btn => {
     });
 });
 
-document.getElementById("modal-cancel").addEventListener("click", () => {
-    document.getElementById("respond-modal").style.display = "none";
-});
+document.getElementById("modal-cancel").addEventListener("click", closeModal);
 
 document.getElementById("respond-form").addEventListener("submit", async e => {
     e.preventDefault();
