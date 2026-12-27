@@ -1,0 +1,22 @@
+# Bộ kiểm thử F2: 20 tên miền giáo dục KHÔNG được chặn (0 chặn nhầm)
+# với chính sách mặc định 6–11 tuổi.
+olm.vn
+hocmai.vn
+vietjack.com
+loigiaihay.com
+www.khanacademy.org
+vi.wikipedia.org
+www.duolingo.com
+scratch.mit.edu
+code.org
+quizlet.com
+kahoot.com
+www.geogebra.org
+www.desmos.com
+dictionary.cambridge.org
+www.nasa.gov
+www.hcmus.edu.vn
+moet.gov.vn
+classroom.google.com
+www.britannica.com
+vndoc.com

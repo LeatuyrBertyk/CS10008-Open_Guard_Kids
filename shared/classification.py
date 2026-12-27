@@ -441,32 +441,32 @@ def table_size() -> int:
 
 
 def to_markdown() -> str:
-    """Bảng phân loại dạng Markdown (nộp kèm báo cáo)."""
+    """Bảng phân loại dạng Markdown chuẩn học thuật (nộp kèm báo cáo)."""
     lines = [
-        "# Bảng phân loại nội dung (spec F2)",
+        "# Bảng phân loại nội dung và điểm cuối DoH {#sec-classification-table}",
         "",
-        "> Sinh tự động: `python -m shared.classification --markdown > docs/CLASSIFICATION.md`",
+        "> Nguồn sinh dữ liệu chuẩn: `python -m shared.classification --markdown > docs/CLASSIFICATION.md`",
         "",
-        f"Tổng số mục: **{table_size()}** "
-        f"({len(DOMAIN_CATEGORIES)} tên miền, {len(APP_CATEGORIES)} ứng dụng, "
-        f"{len(DOH_ENDPOINTS)} điểm cuối DoH).",
+        f"Hệ thống phân loại sẵn {table_size()} mục gồm "
+        f"{len(DOMAIN_CATEGORIES)} tên miền, {len(APP_CATEGORIES)} ứng dụng "
+        f"và {len(DOH_ENDPOINTS)} điểm cuối DNS-over-HTTPS.",
         "",
-        "Nhóm *Không phù hợp lứa tuổi* chỉ gồm tên miền **mô phỏng** dưới TLD dành riêng "
-        "`.example` (RFC 2606) — không có tên miền nội dung người lớn thật.",
+        "Nhóm Không phù hợp lứa tuổi chỉ gồm các tên miền mô phỏng dưới hậu tố "
+        "`.example` dành riêng theo chuẩn RFC 2606 và không chứa tên miền nội dung người lớn thật.",
         "",
-        "## Chính sách mặc định theo độ tuổi",
+        "## 1. Chính sách mặc định theo độ tuổi {#sec-default-age-policies}",
         "",
         "| Độ tuổi | Nhóm bị chặn | Ghi chú |",
         "|---|---|---|",
-        "| 6–11 | "
+        "| 6-11 | "
         + ", ".join(CATEGORY_LABELS_VI[c] for c in DEFAULT_BLOCKED_CATEGORIES_6_11)
-        + " | Mạng xã hội yêu cầu ≥ 13 tuổi theo điều khoản; trò chơi tính vào hạn mức; SafeSearch bật |",
-        "| 12–15 | "
+        + r" | Mạng xã hội yêu cầu $\ge 13$ tuổi theo điều khoản; trò chơi tính vào hạn mức; SafeSearch bật |",
+        "| 12-15 | "
         + ", ".join(CATEGORY_LABELS_VI[c] for c in DEFAULT_BLOCKED_CATEGORIES_12_15)
         + " | SafeSearch bật |",
-        "| Mọi lứa tuổi | (không chặn) Giáo dục, danh sách miễn chặn NT6 | Luôn được phép |",
+        "| Mọi lứa tuổi | Không chặn: Giáo dục và danh sách miễn chặn NT6 | Luôn được phép |",
         "",
-        "## Tên miền",
+        f"## 2. Danh mục {len(DOMAIN_CATEGORIES)} tên miền phân loại sẵn {{#sec-classified-domains}}",
         "",
         "| # | Tên miền (gồm mọi tên miền con) | Nhóm |",
         "|---|---|---|",
@@ -477,13 +477,25 @@ def to_markdown() -> str:
             if c == cat:
                 n += 1
                 lines.append(f"| {n} | `{d}` | {CATEGORY_LABELS_VI[c]} |")
-    lines += ["", "## Ứng dụng (tên tiến trình)", "", "| # | Tiến trình | Nhóm |", "|---|---|---|"]
+    lines += [
+        "",
+        f"## 3. Danh mục {len(APP_CATEGORIES)} ứng dụng phân loại sẵn {{#sec-classified-apps}}",
+        "",
+        "| # | Tiến trình | Nhóm |",
+        "|---|---|---|",
+    ]
     for i, (a, c) in enumerate(sorted(APP_CATEGORIES.items()), 1):
         lines.append(f"| {i} | `{a}.exe` | {CATEGORY_LABELS_VI[c]} |")
-    lines += ["", "## Điểm cuối DNS-over-HTTPS (luôn chặn)", "", "| # | Tên miền |", "|---|---|"]
+    lines += [
+        "",
+        f"## 4. Danh mục {len(DOH_ENDPOINTS)} điểm cuối DNS-over-HTTPS luôn chặn {{#sec-blocked-doh-endpoints}}",
+        "",
+        "| # | Tên miền |",
+        "|---|---|",
+    ]
     for i, d in enumerate(DOH_ENDPOINTS, 1):
         lines.append(f"| {i} | `{d}` |")
-    lines += ["", f"Miền canary `{DOH_CANARY_DOMAIN}` được trả NXDOMAIN để Firefox tự tắt DoH.", ""]
+    lines += ["", f"Miền canary `{DOH_CANARY_DOMAIN}` được trả `NXDOMAIN` để Firefox tự tắt DoH.", ""]
     return "\n".join(lines)
 
 

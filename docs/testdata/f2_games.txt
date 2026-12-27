@@ -1,0 +1,10 @@
+# Bộ kiểm thử F2 (phụ lục đề bài): 7 tên miền TRÒ CHƠI TRỰC TUYẾN.
+# Chính sách mặc định 6–11 tuổi KHÔNG chặn hẳn trò chơi mà tính vào ngân sách
+# thời gian theo nhóm: cả 7 phải được nhận diện đúng nhóm 'Trò chơi'.
+www.roblox.com
+www.minecraft.net
+store.epicgames.com
+poki.com
+www.crazygames.com
+lienquan.garena.vn
+www.chess.com
