@@ -1,0 +1,543 @@
+{% extends "base.html" %}
+{% block title %}Sửa luật - OGK{% endblock %}
+
+{% block content %}
+<div class="policy-edit" data-child-id="{{ child_id }}" data-device-id="{{ device_id }}" data-game-apps="{{ (game_apps or [])|join(',') }}">
+    <a href="/child/{{ child_id }}" class="back-link"><svg class="ico ico-sm" aria-hidden="true"><use href="/static/icons.svg#back"></use></svg>Về trang của con</a>
+    <h1 id="title">Sửa luật</h1>
+    <p class="subtitle">Mọi thay đổi được ghi vào nhật ký (ai, lúc nào, giá trị cũ → mới) và con xem được.
+        Máy của con nhận luật mới ngay nếu đang bật; nếu đang tắt thì nhận khi bật lại.</p>
+
+    <div class="card">
+        <label>Thiết bị: <select id="device"></select></label>
+        <label style="margin-left:16px"><input type="checkbox" id="apply-all"> Áp dụng cho mọi máy của con</label>
+    </div>
+
+    <form id="policy-form">
+        <div class="card">
+            <h3>Hạn mức thời gian (phút / ngày)</h3>
+            <div class="inline-form">
+                <label>Ngày thường (T2–T6)<br><input type="number" id="wd" min="0" max="1440" required></label>
+                <label>Cuối tuần (T7, CN)<br><input type="number" id="we" min="0" max="1440" placeholder="như ngày thường"></label>
+            </div>
+            <p class="muted">Cảnh báo cho con trước 10, 5 và 1 phút. Hết giờ thì có 60 giây để lưu bài rồi máy khóa.
+                Thời gian chỉ được tính khi con thực sự dùng máy (không tính lúc rảnh tay quá 5 phút hoặc màn hình khóa).</p>
+        </div>
+
+        <div class="card" id="school-card">
+            <h3>Trang web của trường (vào được cả khi máy khóa)</h3>
+            <label for="school-url">Địa chỉ trang học / nộp bài của con</label>
+            <input type="text" id="school-url" maxlength="300" style="width:100%" placeholder="vd: thcs-abc.hcm.edu.vn hoặc https://azota.vn">
+            <p class="muted">Màn hình khóa có nút <b>"Mở trang web của trường"</b>: con mở được trang này (và các trang con của nó)
+                cả khi hết giờ, giờ ngủ hay bố mẹ khóa máy. Để trống thì nút chỉ mở trình duyệt; con vẫn vào được trang có đuôi .edu.vn.</p>
+        </div>
+
+        <div class="card">
+            <h3>Ngân sách theo nhóm ứng dụng và trang web (phút / ngày)</h3>
+            <p class="muted">Bộ đếm riêng cho từng nhóm, độc lập với hạn mức tổng. Để trống = không giới hạn riêng.
+                Ứng dụng và trang web của nhóm (vd xem youtube.com trong Edge là Giải trí) dùng chung số phút này.
+                Hết ngân sách nhóm thì ứng dụng của nhóm bị dừng và trang của nhóm bị chặn (kèm lý do); nhóm khác vẫn dùng được.
+                Riêng nhóm Chưa phân loại chỉ dừng ứng dụng. Trang trong ô "Luôn cho phép" không bị tính và không bị chặn.
+                Con có thể xin thêm giờ cho nhóm; số phút bố mẹ cho chỉ dùng trong ngày.</p>
+            <div class="inline-form" id="budgets"></div>
+            <p>Ứng dụng không trừ vào hạn mức tổng (vd học tập không giới hạn; trang web vẫn trừ):</p>
+            <div id="exempt"></div>
+            <hr>
+            <h4>Giới hạn riêng từng ứng dụng (phút / ngày)</h4>
+            <p class="muted">Mỗi ứng dụng một bộ đếm riêng, cộng dồn mọi lần mở trong ngày. Hết giờ thì chỉ ứng dụng đó bị dừng;
+                ứng dụng khác vẫn dùng được cho tới khi hết ngân sách nhóm hoặc hạn mức tổng. Con được báo trước 5 phút.</p>
+            <label for="app-budgets">Mỗi dòng <code>tên=phút</code>, vd <code>robloxplayerbeta=60</code> (tối đa 50 ứng dụng)</label>
+            <textarea id="app-budgets" rows="4" style="width:100%" placeholder="robloxplayerbeta=60&#10;steam=60"></textarea>
+            <div class="inline-form" style="margin-top:8px">
+                <button type="button" class="btn-small" id="tpl-147">Áp mẫu Nghị định 147</button>
+                <span class="muted">Trò chơi tổng 180 phút/ngày, mỗi trò chơi 60 phút/ngày. Chỉ điền vào ô, bấm <b>Lưu luật</b> mới áp dụng.</span>
+            </div>
+            <p class="muted">Theo Nghị định 147/2024/NĐ-CP (hiệu lực từ 25/12/2024), nhà cung cấp trò chơi điện tử phải giới hạn
+                người dưới 18 tuổi chơi không quá 60 phút mỗi trò chơi và 180 phút tất cả trò chơi trong một ngày.
+                Mẫu này áp cùng mức đó trên máy của con, kể cả với trò chơi không tự giới hạn.</p>
+        </div>
+
+        <div class="card">
+            <h3>Giờ đi ngủ</h3>
+            <div class="inline-form">
+                <label>Từ<br><input type="time" id="bed-start"></label>
+                <label>Đến<br><input type="time" id="bed-end"></label>
+                <button type="button" class="btn-small" id="bed-clear">Bỏ giờ ngủ</button>
+            </div>
+            <p class="muted">Ví dụ 21:30 → 06:30 (qua đêm). Trong giờ ngủ máy bị khóa, vẫn hiện số khẩn cấp.</p>
+        </div>
+
+        <div class="card">
+            <h3>Lịch dùng máy trong tuần (ô 30 phút)</h3>
+            <p class="muted">Bấm vào ô (hoặc kéo chuột qua nhiều ô) để đổi. Trên điện thoại: chạm từng ô, vuốt ngang để xem cả ngày.
+                <span class="sched-legend"><span style="background:#7fd3a6"></span>được dùng
+                <span style="background:#ef9a9a"></span>bị chặn</span></p>
+            <div style="overflow-x:auto"><div class="sched-grid" id="grid"></div></div>
+            <div class="inline-form" style="margin-top:8px">
+                <button type="button" class="btn-small" id="g-all">Cho phép tất cả</button>
+                <button type="button" class="btn-small" id="g-school">Chặn giờ học (T2–T6, 7:00–11:30, 13:30–16:30)</button>
+                <button type="button" class="btn-small" id="g-copy">Chép lịch T2 sang T3–T6</button>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3>Nhóm nội dung bị chặn</h3>
+            <div id="cats"></div>
+            <p><label><input type="checkbox" id="safesearch"> Bật SafeSearch (Google, Bing, DuckDuckGo, YouTube chế độ hạn chế)</label></p>
+            <p class="muted">Trang giáo dục và số khẩn cấp luôn được phép.</p>
+            <hr>
+            <h4>Trang web thuộc nhóm nào?</h4>
+            <p class="muted">Gõ tên trang để xem nhóm của nó, hoặc tự xếp trang vào nhóm khác (gồm mọi tên miền con).
+                Nhóm của trang web chỉ dùng để chặn: OGK không đếm phút cho từng trang.</p>
+            <div class="inline-form">
+                <label>Tên trang<br><input type="text" id="site-q" maxlength="300" placeholder="vd: slither.io" autocomplete="off"></label>
+                <button type="button" class="btn-small" id="site-look">Xem nhóm</button>
+            </div>
+            <div id="site-result" role="status"></div>
+            <div id="site-own"></div>
+            <details class="site-lists" id="site-lists"><summary>Xem các trang và ứng dụng trong từng nhóm</summary><div data-lists></div></details>
+        </div>
+
+        <div class="grid-2">
+            <div class="card">
+                <h3>Ứng dụng bị chặn</h3>
+                <label>Tên tiến trình (mỗi dòng một, vd: <code>steam.exe</code>)<br>
+                    <textarea id="apps" rows="6" style="width:100%" placeholder="steam.exe&#10;minecraft.exe"></textarea></label>
+                <p class="muted">Muốn chặn trang web (vd youtube.com)? Nhập vào ô <b>Tên miền</b> bên cạnh.</p>
+                <label>Mã băm SHA-256 của file .exe (chặn cả khi đổi tên file) — mỗi dòng <code>tên=sha256</code><br>
+                    <textarea id="hashes" rows="3" style="width:100%" placeholder="game.exe=3f5a…(64 ký tự hex)"></textarea></label>
+                <p class="muted">Lấy mã băm trên máy: <code>certutil -hashfile đường_dẫn.exe SHA256</code></p>
+                <hr>
+                <p><label><input type="checkbox" id="allow-mode"> <b>Chế độ danh sách cho phép:</b> chỉ chạy được
+                    các ứng dụng dưới đây (cộng thành phần Windows, trợ năng)</label></p>
+                <label>Ứng dụng được phép (mỗi dòng một)<br>
+                    <textarea id="allowed-apps" rows="4" style="width:100%" placeholder="winword.exe&#10;geogebra.exe&#10;msedge.exe"></textarea></label>
+                <label>Mã băm SHA-256 được phép (tên=sha256). Nếu một tên có mã băm ở đây thì tệp phải khớp
+                    mã băm (đổi tên game thành winword.exe không qua được)<br>
+                    <textarea id="allowed-hashes" rows="2" style="width:100%"></textarea></label>
+            </div>
+            <div class="card">
+                <h3>Tên miền</h3>
+                <label>Chặn thêm (mỗi dòng một, gồm mọi tên miền con)<br>
+                    <textarea id="domains" rows="4" style="width:100%" placeholder="youtube.com&#10;tiktok.com"></textarea></label>
+                <label>Luôn cho phép (ưu tiên hơn nhóm bị chặn)<br>
+                    <textarea id="allowed" rows="4" style="width:100%"></textarea></label>
+                <p class="muted">Lúc máy khóa thì các trang "Luôn cho phép" cũng đóng. Trang web của trường (mở được cả khi máy khóa)
+                    nhập ở thẻ riêng phía trên.</p>
+            </div>
+        </div>
+
+        <div class="card">
+            <button class="btn-primary" type="submit">Lưu luật</button>
+            <span id="save-status" class="save-status"></span>
+            <div id="changes"></div>
+        </div>
+    </form>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const root = document.querySelector(".policy-edit");
+const CHILD_ID = Number(root.dataset.childId);
+let deviceId = Number(root.dataset.deviceId) || 0;
+let devices = [];
+const esc = OGK.escapeHtml;
+
+const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+const DAY_VI = { mon: "T2", tue: "T3", wed: "T4", thu: "T5", fri: "T6", sat: "T7", sun: "CN" };
+const CATS = [["education", "Giáo dục"], ["entertainment", "Giải trí"], ["social", "Mạng xã hội"],
+              ["games", "Trò chơi"], ["inappropriate", "Không phù hợp lứa tuổi"], ["unclassified", "Chưa phân loại"]];
+let sched = {};  // {day: [true=được dùng,...48]}
+
+document.getElementById("cats").innerHTML = CATS.map(([k, v]) =>
+    `<label class="chip"><input type="checkbox" name="cat" value="${k}"> ${v}</label>`).join(" ");
+const BUDGET_CATS = CATS.filter(([k]) => k !== "inappropriate");
+document.getElementById("budgets").innerHTML = BUDGET_CATS.map(([k, v]) =>
+    `<label>${v}<br><input type="number" min="0" max="1440" data-budget="${k}" placeholder="không giới hạn" style="width:9em"></label>`).join("");
+document.getElementById("exempt").innerHTML = BUDGET_CATS.map(([k, v]) =>
+    `<label class="chip"><input type="checkbox" name="exempt" value="${k}"> ${v}</label>`).join(" ");
+
+function buildGrid() {
+    const g = document.getElementById("grid");
+    let html = `<div></div>`;
+    for (let i = 0; i < 48; i++) html += `<div class="hdr">${i % 4 === 0 ? (i / 2) + "h" : ""}</div>`;
+    DAYS.forEach(d => {
+        html += `<div class="day">${DAY_VI[d]}</div>`;
+        for (let i = 0; i < 48; i++) {
+            const h = String(Math.floor(i / 2)).padStart(2, "0") + ":" + (i % 2 ? "30" : "00");
+            html += `<div class="cell" data-d="${d}" data-i="${i}" title="${DAY_VI[d]} ${h}"></div>`;
+        }
+    });
+    g.innerHTML = html;
+}
+
+function paint() {
+    document.querySelectorAll("#grid .cell").forEach(c => {
+        c.classList.toggle("on", sched[c.dataset.d][Number(c.dataset.i)]);
+    });
+}
+
+let dragVal = null;
+const gridEl = document.getElementById("grid");
+gridEl.addEventListener("mousedown", e => {
+    const c = e.target.closest(".cell"); if (!c) return;
+    e.preventDefault();
+    dragVal = !sched[c.dataset.d][Number(c.dataset.i)];
+    sched[c.dataset.d][Number(c.dataset.i)] = dragVal; paint();
+});
+gridEl.addEventListener("mouseover", e => {
+    const c = e.target.closest(".cell"); if (!c || dragVal === null) return;
+    sched[c.dataset.d][Number(c.dataset.i)] = dragVal; paint();
+});
+document.addEventListener("mouseup", () => { dragVal = null; });
+
+document.getElementById("g-all").onclick = () => { DAYS.forEach(d => sched[d] = Array(48).fill(true)); paint(); };
+document.getElementById("g-copy").onclick = () => {
+    ["tue", "wed", "thu", "fri"].forEach(d => sched[d] = sched.mon.slice()); paint();
+};
+document.getElementById("g-school").onclick = () => {
+    ["mon", "tue", "wed", "thu", "fri"].forEach(d => {
+        for (let i = 14; i < 23; i++) sched[d][i] = false;   // 7:00–11:30
+        for (let i = 27; i < 33; i++) sched[d][i] = false;   // 13:30–16:30
+    });
+    paint();
+};
+document.getElementById("bed-clear").onclick = () => {
+    document.getElementById("bed-start").value = ""; document.getElementById("bed-end").value = "";
+};
+
+const lines = s => s.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+
+// Phiên bản luật đang hiện trên form; 0 = chưa tải xong (lưu lúc này sẽ bị server từ chối)
+let loadedVersion = 0;
+
+function fill(p) {
+    loadedVersion = p.policy_version;
+    document.getElementById("wd").value = p.weekday_max_minutes ?? p.max_minutes_per_day ?? 120;
+    document.getElementById("we").value = p.weekend_max_minutes ?? "";
+    document.getElementById("bed-start").value = p.bedtime_start || "";
+    document.getElementById("bed-end").value = p.bedtime_end || "";
+    document.getElementById("apps").value = (p.blocked_apps || []).join("\n");
+    document.getElementById("hashes").value = Object.entries(p.blocked_app_hashes || {}).map(([k, v]) => `${k}=${v}`).join("\n");
+    document.getElementById("domains").value = (p.blocked_domains || []).join("\n");
+    document.getElementById("allowed").value = (p.allowed_domains || []).join("\n");
+    siteGroups = { ...(p.domain_categories || {}) };
+    showSiteGroups();
+    document.getElementById("school-url").value = p.school_url || "";
+    document.getElementById("safesearch").checked = !!p.safesearch_enabled;
+    document.getElementById("allow-mode").checked = !!p.app_allowlist_mode;
+    document.getElementById("allowed-apps").value = (p.allowed_apps || []).join("\n");
+    document.getElementById("allowed-hashes").value = Object.entries(p.allowed_app_hashes || {}).map(([k, v]) => `${k}=${v}`).join("\n");
+    document.querySelectorAll("[data-budget]").forEach(i => {
+        const m = (p.category_budgets || {})[i.dataset.budget]; i.value = m == null ? "" : m;
+    });
+    document.getElementById("app-budgets").value = Object.entries(p.app_budgets || {}).map(([k, v]) => `${k}=${v}`).join("\n");
+    const ex = new Set(p.quota_exempt_categories || []);
+    document.querySelectorAll('input[name="exempt"]').forEach(c => c.checked = ex.has(c.value));
+    const cats = new Set(p.blocked_categories || []);
+    document.querySelectorAll('input[name="cat"]').forEach(c => c.checked = cats.has(c.value));
+    DAYS.forEach(d => {
+        const bits = (p.schedule || {})[d];
+        sched[d] = (typeof bits === "string" && bits.length === 48)
+            ? bits.split("").map(b => b === "1") : Array(48).fill(true);
+    });
+    paint();
+    document.getElementById("changes").innerHTML = p.updated_at
+        ? `<p class="muted">Phiên bản luật ${p.policy_version} — sửa lần cuối ${OGK.formatDate(p.updated_at)}${p.updated_by ? " bởi " + esc(p.updated_by) : ""}</p>` : "";
+}
+
+async function loadPolicy() {
+    try { fill(await OGK.json(`/api/devices/${deviceId}/policy`)); }
+    catch (e) { OGK.toast(e.message, "err"); }
+}
+
+function parseHashes(id = "hashes") {
+    const out = {};
+    lines(document.getElementById(id).value).forEach(l => {
+        const i = l.lastIndexOf("=");
+        const name = i > 0 ? l.slice(0, i).trim() : "";
+        const h = (i > 0 ? l.slice(i + 1) : l).trim().toLowerCase();
+        out[name || h.slice(0, 12)] = h;
+    });
+    return out;
+}
+
+// Tên miền gõ nhầm vào ô ứng dụng (vd youtube.com) → chuyển sang ô tên miền tương ứng
+const TLD = new Set("com net org vn io tv gg me edu gov info co app dev xyz us uk jp kr cn ru de fr au sg in ai ly to fm cc site online store live fun club top".split(" "));
+function looksLikeDomain(t) {
+    t = t.trim().toLowerCase();
+    if (!t || t.endsWith(".exe")) return false;
+    if (t.includes("://")) return true;
+    const labels = t.split("/")[0].split(":")[0].replace(/\.$/, "").split(".");
+    return labels.length >= 2 && labels.every(Boolean) && TLD.has(labels[labels.length - 1]);
+}
+function moveDomains(fromId, toId) {
+    const box = document.getElementById(fromId), dst = document.getElementById(toId);
+    const all = lines(box.value), wrong = all.filter(looksLikeDomain);
+    if (!wrong.length) return [];
+    const hosts = wrong.map(t => t.trim().toLowerCase().replace(/^[a-z]+:\/\//, "").split("/")[0].replace(/^www\./, ""));
+    const have = new Set(lines(dst.value).map(h => h.toLowerCase()));
+    dst.value = [...lines(dst.value), ...hosts.filter(h => !have.has(h))].join("\n");
+    box.value = all.filter(t => !looksLikeDomain(t)).join("\n");
+    return hosts;
+}
+
+// Dòng thiếu "tên=phút" (vd "discord", "steam=") — server coi số phút trống là "bỏ mục",
+// nên phải báo ngay trên form, không để dòng đó lặng lẽ biến mất (AG2)
+function badAppBudgetLines() {
+    return lines(document.getElementById("app-budgets").value).filter(l => {
+        const i = l.lastIndexOf("=");
+        return i <= 0 || !l.slice(0, i).trim() || !l.slice(i + 1).trim();
+    });
+}
+
+// "youtube" (thiếu đuôi) hay "192.168.1.1" không chặn được gì: báo trước khi lưu.
+// Cùng quy tắc với server (shared/domains.clean_domain)
+function badDomainLines(id) {
+    return lines(document.getElementById(id).value).filter(l => {
+        const labels = l.toLowerCase().replace(/^[a-z]+:\/\//, "").split(/[/?#\\]/)[0].split("@").pop()
+            .split(":")[0].replace(/\.$/, "").replace(/^[*.]+/, "").replace(/^www\./, "").split(".");
+        return labels.length < 2 || !labels.every(x => /^[\p{L}\p{M}\p{N}-]+$/u.test(x) && !/^-|-$/.test(x))
+            || /^\d+$/.test(labels[labels.length - 1]);
+    });
+}
+
+// Hai dòng cùng tên (Steam=60 và steam.exe=90): chỉ dòng cuối được lưu → báo để bố mẹ sửa
+function duplicateNames(id) {
+    const seen = new Set(), dup = new Set();
+    lines(document.getElementById(id).value).forEach(l => {
+        const i = l.lastIndexOf("=");
+        const name = (i > 0 ? l.slice(0, i) : "").trim().toLowerCase().replace(/\.exe$/, "");
+        if (name && seen.has(name)) dup.add(name);
+        seen.add(name);
+    });
+    return [...dup];
+}
+
+// "tên=phút" mỗi dòng → {tên: phút}; giá trị không phải số giữ nguyên chuỗi để server báo lỗi rõ.
+// Dòng thiếu dấu "=" bị bỏ qua ở đây — badAppBudgetLines() chặn chúng trước khi lưu.
+function parseAppBudgets() {
+    const out = {};
+    lines(document.getElementById("app-budgets").value).forEach(l => {
+        const i = l.lastIndexOf("=");
+        if (i <= 0) return;
+        const name = l.slice(0, i).trim(), v = l.slice(i + 1).trim();
+        if (name && v) out[name] = /^\d+$/.test(v) ? Number(v) : v;
+    });
+    return out;
+}
+
+// Mẫu Nghị định 147/2024: nhóm Trò chơi 180 phút; mỗi trò chơi OGK nhận diện được 60 phút
+// (mục đã có giữ mức thấp hơn nếu bố mẹ đặt chặt hơn)
+document.getElementById("tpl-147").onclick = () => {
+    const g = document.querySelector('[data-budget="games"]');
+    if (g.value === "" || Number(g.value) > 180) g.value = 180;
+    const cur = parseAppBudgets(), bad = badAppBudgetLines();
+    (root.dataset.gameApps || "").split(",").filter(Boolean).forEach(a => {
+        cur[a] = typeof cur[a] === "number" ? Math.min(cur[a], 60) : 60;
+    });
+    // giữ nguyên các dòng sai ở cuối để bố mẹ thấy và sửa (Lưu luật sẽ báo)
+    document.getElementById("app-budgets").value = [...Object.entries(cur).map(([k, v]) => `${k}=${v}`), ...bad].join("\n");
+    OGK.toast("Đã điền mẫu Nghị định 147 — bấm Lưu luật để áp dụng", "ok");
+};
+
+// ---------- Tra nhóm của trang web và tự xếp nhóm (chỉ lưu khi bấm Lưu luật) ----------
+let siteGroups = {};   // {tên miền: nhóm} bố mẹ tự xếp
+let siteInfo = null;   // trang vừa tra
+const catOptions = cur => CATS.map(([k, v]) => `<option value="${k}"${k === cur ? " selected" : ""}>${v}</option>`).join("");
+
+// Luật đang hiện trên form (kể cả phần chưa lưu), tên miền viết gọn để so
+function formRules() {
+    const hosts = id => lines(document.getElementById(id).value).map(h =>
+        h.toLowerCase().replace(/^[a-z]+:\/\//, "").split("/")[0].replace(/^[*.]+/, "").replace(/^www\./, ""));
+    return { domain_categories: siteGroups, allowed_domains: hosts("allowed"), blocked_domains: hosts("domains"),
+        school_url: document.getElementById("school-url").value.trim(),
+        blocked_categories: [...document.querySelectorAll('input[name="cat"]:checked')].map(c => c.value) };
+}
+
+function showSiteInfo() {
+    const box = document.getElementById("site-result");
+    if (!siteInfo) { box.innerHTML = ""; return; }
+    const s = OGK.siteStatus(siteInfo, formRules());
+    box.innerHTML = `<p><b>${esc(siteInfo.domain)}</b>: nhóm <b>${esc(s.label)}</b>${s.byParent ? " (bố mẹ xếp)" : ""}, ${esc(s.why)}.</p>`
+        + (siteInfo.always_open ? "" : `<div class="inline-form">
+            <label>Xếp vào nhóm khác<br><select id="site-cat">${catOptions(s.cat)}</select></label></div>`);
+}
+
+function showSiteGroups() {
+    const own = Object.entries(siteGroups).sort(([a], [b]) => a < b ? -1 : 1);
+    document.getElementById("site-own").innerHTML = !own.length ? "" : `<table class="data-table site-own">
+        <thead><tr><th>Trang tự xếp</th><th>Nhóm</th><th></th></tr></thead><tbody>` + own.map(([d, c]) =>
+        `<tr><td>${esc(d)}</td><td><select data-site="${esc(d)}" aria-label="Nhóm của ${esc(d)}">${catOptions(c)}</select></td>
+         <td><button type="button" class="btn-small" data-unset="${esc(d)}">Bỏ</button></td></tr>`).join("") + "</tbody></table>";
+    showSiteInfo();
+}
+
+async function lookSite() {
+    try {
+        siteInfo = await OGK.json("/api/policies/site-group?domain=" + encodeURIComponent(document.getElementById("site-q").value));
+        showSiteInfo();
+    } catch (e) {
+        siteInfo = null;
+        document.getElementById("site-result").innerHTML = `<p class="muted">${esc(e.message)}</p>`;
+    }
+}
+document.getElementById("site-look").onclick = lookSite;
+document.getElementById("site-q").addEventListener("keydown", e => {
+    if (e.key === "Enter") { e.preventDefault(); lookSite(); }  // Enter là tra trang, không phải Lưu luật
+});
+document.getElementById("site-result").addEventListener("change", e => {
+    if (e.target.id !== "site-cat") return;
+    const cat = e.target.value, { [siteInfo.domain]: _, ...rest } = siteGroups;
+    // chọn lại đúng nhóm có sẵn = bỏ phần tự xếp
+    siteGroups = OGK.siteStatus(siteInfo, { domain_categories: rest }).cat === cat ? rest : { ...rest, [siteInfo.domain]: cat };
+    showSiteGroups();
+    document.getElementById("site-cat").focus();
+    OGK.toast(`${siteInfo.domain}: nhóm ${OGK.CAT_VI[cat]}. Bấm Lưu luật để áp dụng`, "ok");
+});
+document.getElementById("site-own").addEventListener("click", e => {
+    const d = e.target.dataset.unset;
+    if (d) { delete siteGroups[d]; showSiteGroups(); }
+});
+document.getElementById("site-own").addEventListener("change", e => {
+    const d = e.target.dataset.site;
+    if (d) { siteGroups[d] = e.target.value; showSiteInfo(); }
+});
+// Đổi nhóm bị chặn hay danh sách tên miền thì câu trả lời của trang vừa tra đổi theo
+["cats", "domains", "allowed", "school-url"].forEach(id =>
+    document.getElementById(id).addEventListener("change", showSiteInfo));
+OGK.siteGroupLists(document.getElementById("site-lists"), () => siteGroups);
+
+function payload() {
+    const we = document.getElementById("we").value;
+    const schedule = {};
+    DAYS.forEach(d => schedule[d] = sched[d].map(b => b ? "1" : "0").join(""));
+    return {
+        max_minutes_per_day: Number(document.getElementById("wd").value),
+        weekend_max_minutes_per_day: we === "" ? "" : Number(we),
+        bedtime_start: document.getElementById("bed-start").value,
+        bedtime_end: document.getElementById("bed-end").value,
+        blocked_apps: lines(document.getElementById("apps").value),
+        blocked_app_hashes: parseHashes(),
+        blocked_domains: lines(document.getElementById("domains").value).map(h => h.toLowerCase()),
+        allowed_domains: lines(document.getElementById("allowed").value).map(h => h.toLowerCase()),
+        domain_categories: siteGroups,
+        school_url: document.getElementById("school-url").value.trim(),
+        blocked_categories: [...document.querySelectorAll('input[name="cat"]:checked')].map(c => c.value),
+        safesearch_enabled: document.getElementById("safesearch").checked,
+        app_allowlist_mode: document.getElementById("allow-mode").checked,
+        allowed_apps: lines(document.getElementById("allowed-apps").value),
+        allowed_app_hashes: parseHashes("allowed-hashes"),
+        category_budgets: Object.fromEntries([...document.querySelectorAll("[data-budget]")]
+            .filter(i => i.value !== "").map(i => [i.dataset.budget, Number(i.value)])),
+        quota_exempt_categories: [...document.querySelectorAll('input[name="exempt"]:checked')].map(c => c.value),
+        app_budgets: parseAppBudgets(),
+        schedule,
+    };
+}
+
+document.getElementById("policy-form").addEventListener("submit", async e => {
+    e.preventDefault();
+    const st = document.getElementById("save-status");
+    const bs = document.getElementById("bed-start").value, be = document.getElementById("bed-end").value;
+    if ((bs && !be) || (!bs && be)) { OGK.toast("Cần nhập cả giờ bắt đầu và kết thúc giờ ngủ", "err"); return; }
+    if ([...Object.values(parseHashes()), ...Object.values(parseHashes("allowed-hashes"))].some(h => !/^[0-9a-f]{64}$/.test(h))) {
+        OGK.toast("Mã băm SHA-256 phải gồm đúng 64 ký tự hex (dạng tên=sha256)", "err"); return;
+    }
+    const badBudget = badAppBudgetLines();
+    if (badBudget.length) {
+        OGK.toast(`Giới hạn riêng từng ứng dụng: mỗi dòng phải có dạng tên=phút, vd steam=60 (dòng sai: ${badBudget.join(", ")})`, "err");
+        document.getElementById("app-budgets").focus();
+        return;
+    }
+    for (const [id, what] of [["app-budgets", "Giới hạn riêng từng ứng dụng"], ["hashes", "Mã băm bị chặn"],
+                              ["allowed-hashes", "Mã băm được phép"]]) {
+        const dup = duplicateNames(id);
+        if (!dup.length) continue;
+        OGK.toast(`${what}: tên “${dup.join(", ")}” có ở hai dòng — mỗi tên chỉ một dòng`, "err");
+        document.getElementById(id).focus();
+        return;
+    }
+    for (const [id, what] of [["domains", "Chặn thêm"], ["allowed", "Luôn cho phép"]]) {
+        const bad = badDomainLines(id);
+        if (!bad.length) continue;
+        OGK.toast(`Tên miền → ${what}: “${bad.join(", ")}” không phải tên miền — ghi đủ cả đuôi, vd youtube.com`, "err");
+        document.getElementById(id).focus();
+        return;
+    }
+    // G2: nói rõ ô đích — tên miền gõ ở ô chặn sang "Chặn thêm", ở ô được phép sang "Luôn cho phép"
+    const movedBlock = moveDomains("apps", "domains"), movedAllow = moveDomains("allowed-apps", "allowed");
+    const movedMsg = [movedBlock.length ? `${movedBlock.join(", ")} sang Tên miền → Chặn thêm` : "",
+                      movedAllow.length ? `${movedAllow.join(", ")} sang Tên miền → Luôn cho phép` : ""].filter(Boolean);
+    if (movedMsg.length) OGK.toast(`Đã chuyển ${movedMsg.join("; ")} (ô ứng dụng chỉ nhận tên chương trình như steam.exe)`, "ok");
+    const body = payload();
+    if (body.app_allowlist_mode && !body.allowed_apps.length && !Object.keys(body.allowed_app_hashes).length
+        && !confirm("Chế độ danh sách cho phép đang bật nhưng danh sách trống: con chỉ dùng được thành phần Windows. Tiếp tục?")) return;
+    // Máy đang sửa đi trước: luật của nó đã bị đổi ở nơi khác thì dừng, chưa ghi vào máy nào
+    const targets = [deviceId, ...(document.getElementById("apply-all").checked
+        ? devices.map(d => d.id).filter(id => id !== deviceId) : [])];
+    st.className = "save-status"; st.textContent = "Đang lưu...";
+    try {
+        let live = 0;
+        for (const id of targets) {
+            const r = await OGK.json(`/api/policies/${id}`, { method: "PUT",
+                body: id === deviceId ? { ...body, policy_version: loadedVersion } : body });
+            if (r.realtime_sent) live++;
+            if (id === deviceId) fill(r);
+        }
+        st.className = "save-status success";
+        st.textContent = `Đã lưu cho ${targets.length} máy` +
+            (live < targets.length ? ` (${targets.length - live} máy đang offline — sẽ nhận ở lần kết nối tới)` : " — đã đẩy tới máy ngay");
+        loadAuditDiff();
+    } catch (err) {
+        st.className = "save-status error"; st.textContent = err.message;
+        if (err.status === 409) {
+            st.insertAdjacentHTML("beforeend", ` <button type="button" class="btn-small" id="reload-policy">Tải luật mới nhất</button>`);
+            document.getElementById("reload-policy").onclick = async () => {
+                await loadPolicy();
+                st.className = "save-status"; st.textContent = "Đã tải luật mới nhất. Hãy sửa lại phần cần đổi rồi lưu.";
+            };
+        }
+    }
+});
+
+async function loadAuditDiff() {
+    try {
+        const r = await OGK.json(`/api/audit?child_id=${CHILD_ID}&page=1&page_size=1`);
+        const it = (r.items || [])[0];
+        const ch = it && it.details && it.details.changes;
+        const real = OGK.realChanges(ch);
+        if (!real.length) return;
+        document.getElementById("changes").insertAdjacentHTML("beforeend",
+            `<h4>Vừa thay đổi</h4><ul>` + real.map(([k, v]) =>
+                `<li><b>${esc(OGK.FIELD_VI[k] || k)}</b>: <span class="diff-old">${esc(OGK.fmtPolicyValue(k, v.old))}</span> → <span class="diff-new">${esc(OGK.fmtPolicyValue(k, v.new))}</span></li>`).join("") + "</ul>");
+    } catch (e) { /* không bắt buộc */ }
+}
+
+async function init() {
+    buildGrid();
+    try {
+        const c = await OGK.json(`/api/children/${CHILD_ID}?days=1&tz_offset_minutes=${OGK.tzOffset()}`);
+        devices = c.devices || [];
+        document.getElementById("title").textContent = "Sửa luật cho " + c.child_name;
+        if (!devices.length) {
+            document.getElementById("policy-form").innerHTML = `<p class="notice warn">Trẻ chưa có máy nào nên chưa có luật để sửa.
+                Hãy <a href="/child/${CHILD_ID}">tạo mã ghép đôi ở trang của trẻ</a> trước.</p>`;
+            document.getElementById("device").closest(".card").style.display = "none";
+            return;
+        }
+        if (!devices.some(d => d.id === deviceId)) deviceId = devices[0].id;
+        const sel = document.getElementById("device");
+        sel.innerHTML = devices.map(d => `<option value="${d.id}">${esc(d.hostname)}</option>`).join("");
+        sel.value = String(deviceId);
+        sel.onchange = () => { deviceId = Number(sel.value); loadedVersion = 0; loadPolicy(); };
+        loadPolicy();
+    } catch (e) {
+        root.innerHTML = `<a href="/dashboard" class="back-link"><svg class="ico ico-sm" aria-hidden="true"><use href="/static/icons.svg#back"></use></svg>Về tổng quan</a>
+            <div class="notice warn">Không mở được luật: ${esc(e.message)}</div>`;
+    }
+}
+init();
+</script>
+{% endblock %}

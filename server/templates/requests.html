@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+{% block title %}Yêu cầu - OGK{% endblock %}
+
+{% block content %}
+<div class="requests-page">
+    <h1>Yêu cầu của con</h1>
+    <p class="muted">Con gửi yêu cầu từ biểu tượng OGK trên máy của con. Mỗi yêu cầu đều cần bố mẹ trả lời
+        (đồng ý hoặc từ chối kèm lời nhắn) — con sẽ nhận được ngay.</p>
+
+    <div class="filter-tabs">
+        <button class="tab-btn active" data-status="pending">Chờ trả lời</button>
+        <button class="tab-btn" data-status="approved">Đã đồng ý</button>
+        <button class="tab-btn" data-status="rejected">Đã từ chối</button>
+        <button class="tab-btn" data-status="all">Tất cả</button>
+    </div>
+
+    <div id="loading">Đang tải...</div>
+    <div id="requests-list"></div>
+    <button type="button" id="load-more" class="btn-secondary" hidden>Xem thêm</button>
+</div>
+
+<!-- Modal phản hồi -->
+<div id="respond-modal" class="modal" style="display:none;">
+    <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <h2 id="modal-title">Phản hồi yêu cầu</h2>
+        <p id="modal-reason"></p>
+        <form id="respond-form">
+            <input type="hidden" id="modal-request-id">
+            <label><input type="radio" name="decision" value="approve" checked> Đồng ý</label>
+            <label><input type="radio" name="decision" value="reject"> Từ chối</label>
+            <label id="grant-row"><span id="grant-label">Cộng thêm (phút, chỉ hôm nay):</span> <input type="number" id="grant-minutes" min="1" max="240" value="15"></label>
+            <p id="fb-note" class="muted" style="display:none"></p>
+            <p id="unlock-note" class="muted" style="display:none">Duyệt = <b>hủy lệnh khóa</b> nếu máy đang đếm ngược, hoặc <b>mở khóa</b> nếu máy đã khóa (giống nút "Mở khóa").</p>
+            <label>Lời nhắn cho con: <textarea id="response-msg" required maxlength="500"></textarea></label>
+            <div class="modal-actions">
+                <button type="button" id="modal-cancel" class="btn-secondary">Hủy</button>
+                <button type="submit" class="btn-primary">Gửi phản hồi</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const esc = OGK.escapeHtml;
+let currentStatus = "pending";
+const CTX_VI = { domain: "Tên miền", app: "Ứng dụng", reason: "Lý do chặn", blocked_at: "Lúc bị chặn" };
+
+function ctxHtml(c) {
+    if (!c || typeof c !== "object") return "";
+    const rows = Object.entries(c).filter(([k]) => CTX_VI[k])
+        .map(([k, v]) => `<li>${CTX_VI[k]}: <b>${esc(k === "blocked_at" ? OGK.formatDate(v) : v)}</b></li>`);
+    return rows.length ? `<ul class="muted request-context">${rows.join("")}</ul>` : "";
+}
+
+const PAGE_SIZE = 50;
+let pagesShown = 1;  // bấm "Xem thêm" thì tăng; lần tự tải lại sau 30 giây vẫn giữ
+
+async function loadRequests() {
+    const list = document.getElementById("requests-list");
+    const more = document.getElementById("load-more");
+    const status = currentStatus;
+    let pages;
+    try {
+        pages = await Promise.all(Array.from({ length: pagesShown }, (_, i) =>
+            OGK.json(`/api/requests?status=${status}&page=${i + 1}&page_size=${PAGE_SIZE}`)));
+    } catch (e) {
+        more.hidden = true;
+        list.innerHTML = `<p class="error-msg" style="display:block">${esc(e.message)}</p>`;
+        return;
+    } finally { document.getElementById("loading").style.display = "none"; }
+    if (status !== currentStatus) return;  // bố mẹ đã sang tab khác trong lúc chờ
+    // Có yêu cầu mới giữa hai lượt hỏi thì một mục có thể nằm ở cả hai trang
+    const items = [...new Map(pages.flatMap(p => p.items || []).map(r => [r.id, r])).values()];
+    more.hidden = !pages[pages.length - 1].page_info.has_next;
+    if (!items.length) { list.innerHTML = "<p class='empty-state'>Không có yêu cầu nào.</p>"; return; }
+    list.innerHTML = items.map(r => {
+        const [tIcon, tText] = { extra_time: ["clock", "Xin thêm giờ"], report_false_block: ["block", "Báo chặn nhầm"],
+                            unlock: ["unlock", "Xin chưa khóa / mở khóa máy"],
+                            task_done: ["task", "Con đã làm xong nhiệm vụ"] }[r.request_type] || ["info", r.request_type];
+        const typeLabel = OGK.icon(tIcon, "ico ico-sm") + esc(tText);
+        if (r.by_parent) return `
+        <div class="request-card request-card-parent">
+            <div class="request-header">
+                <strong>${OGK.icon("plus", "ico ico-sm")}Bố mẹ cộng thêm giờ</strong>
+                <span class="request-time">${OGK.formatDate(r.created_at)}</span>
+            </div>
+            <div class="request-body"><p><strong>${esc(r.child_name)}</strong> trên <em>${esc(r.device_hostname)}</em>:
+                cộng thêm <strong>${r.grant_minutes}</strong> phút cho hôm nay.</p></div>
+        </div>`;
+        const badge = { pending: '<span class="status-badge badge-pending">Đang chờ</span>',
+                        approved: '<span class="status-badge badge-approved">Đã duyệt</span>',
+                        rejected: '<span class="status-badge badge-rejected">Từ chối</span>',
+                        expired: '<span class="status-badge badge-offline">Hết hạn</span>' }[r.status] || "";
+        return `
+        <div class="request-card">
+            <div class="request-header">
+                ${OGK.avatar(r.child_name, "avatar avatar-sm")}<strong>${typeLabel}</strong> ${badge}
+                <span class="request-time">${OGK.formatDate(r.created_at)}</span>
+            </div>
+            <div class="request-body">
+                <p><strong>${esc(r.child_name)}</strong> trên <em>${esc(r.device_hostname)}</em></p>
+                <p class="request-reason">“${esc(r.reason)}”</p>
+                ${r.request_type === "extra_time" ? `<p>Xin thêm: <strong>${r.extra_minutes}</strong> phút${r.grant_for
+                    ? ` cho riêng ${r.context.app ? "ứng dụng " : ""}<strong>${esc(r.grant_for)}</strong> (đã hết giờ riêng hôm nay; không cộng vào giờ dùng máy cả ngày)` : ""}</p>` : ""}
+                ${r.request_type === "task_done" ? `<p>Phút thưởng của nhiệm vụ: <strong>${r.extra_minutes}</strong> phút</p>` : ""}
+                ${ctxHtml(r.context)}
+                ${r.parent_response ? `<div class="request-response"><p><strong>Phản hồi:</strong> ${esc(r.parent_response)}</p>
+                    ${r.grant_minutes > 0 ? `<p>Cộng thêm: <strong>${r.grant_minutes}</strong> phút</p>` : ""}
+                    <p class="muted">${OGK.formatDate(r.responded_at)}</p></div>` : ""}
+            </div>
+            ${r.status === "pending" ? `<button class="btn-primary respond-btn" data-id="${r.id}"
+                data-type="${esc(r.request_type)}" data-minutes="${r.extra_minutes || 15}"
+                data-target="${esc(r.allow_target || "")}" data-app="${esc((r.context && r.context.app) || "")}" data-grant-for="${esc(r.grant_for || "")}"
+                data-reason="${esc(r.reason)}">Trả lời</button>` : ""}
+        </div>`;
+    }).join("");
+}
+
+document.getElementById("requests-list").addEventListener("click", e => {
+    const btn = e.target.closest(".respond-btn");
+    if (!btn) return;
+    const isTime = btn.dataset.type === "extra_time" || btn.dataset.type === "task_done";
+    document.getElementById("modal-request-id").value = btn.dataset.id;
+    document.getElementById("modal-reason").textContent = "Lý do của con: " + btn.dataset.reason;
+    document.getElementById("grant-row").style.display = isTime ? "" : "none";
+    // Xin thêm giờ cho riêng một ứng dụng / một nhóm: nói rõ phút cộng vào đâu (N1, 17/12)
+    document.getElementById("grant-label").textContent = btn.dataset.grantFor
+        ? `Cộng thêm cho ${btn.dataset.grantFor} (phút, chỉ hôm nay, không cộng vào giờ dùng máy cả ngày):`
+        : "Cộng thêm (phút, chỉ hôm nay):";
+    const fb = document.getElementById("fb-note");
+    fb.style.display = btn.dataset.type === "report_false_block" ? "" : "none";
+    // Nói trước đúng việc "Đồng ý" sẽ làm (W2b: trước đây chỉ mở đúng tên miền con trong popup)
+    fb.innerHTML = btn.dataset.target
+        ? `Đồng ý sẽ <b>mở trang ${esc(btn.dataset.target)}</b> (cả các trang con) trên máy đó: thêm vào "Luôn cho phép", bỏ khỏi "Chặn thêm". Có ghi nhật ký.`
+        : btn.dataset.app
+        ? `Đồng ý sẽ <b>bỏ chặn ứng dụng ${esc(btn.dataset.app)}</b> trên máy đó và thêm vào "Ứng dụng được phép". Có ghi nhật ký.`
+        : "Yêu cầu không ghi trang hay ứng dụng nào: Đồng ý chỉ gửi lời nhắn cho con, luật không đổi.";
+    document.getElementById("unlock-note").style.display = btn.dataset.type === "unlock" ? "" : "none";
+    document.getElementById("grant-minutes").value = btn.dataset.minutes;
+    document.getElementById("grant-minutes").disabled = !isTime;  // ô ẩn không được chặn việc gửi
+    // Mỗi lần mở: mặc định "Duyệt", lời nhắn trống (không giữ lựa chọn của yêu cầu trước)
+    document.querySelector('input[name="decision"][value="approve"]').checked = true;
+    document.getElementById("response-msg").value = "";
+    document.getElementById("respond-modal").style.display = "flex";
+    document.getElementById("response-msg").focus();
+});
+
+function closeModal() { document.getElementById("respond-modal").style.display = "none"; }
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeModal(); });
+document.getElementById("respond-modal").addEventListener("click", e => {
+    if (e.target.id === "respond-modal") closeModal();  // bấm ra vùng tối bên ngoài
+});
+
+document.querySelectorAll(".tab-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        currentStatus = btn.dataset.status;
+        pagesShown = 1;
+        document.getElementById("load-more").hidden = true;
+        document.getElementById("loading").style.display = "block";
+        document.getElementById("requests-list").innerHTML = "";
+        loadRequests();
+    });
+});
+
+document.getElementById("load-more").addEventListener("click", async e => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    pagesShown += 1;
+    try { await loadRequests(); } finally { btn.disabled = false; }
+});
+
+document.getElementById("modal-cancel").addEventListener("click", closeModal);
+
+// Từ chối thì không cần số phút: ô trống hay 0 không được chặn việc gửi
+document.querySelectorAll('input[name="decision"]').forEach(r => r.addEventListener("change", () => {
+    document.getElementById("grant-minutes").disabled =
+        r.value === "reject" || document.getElementById("grant-row").style.display === "none";
+}));
+
+document.getElementById("respond-form").addEventListener("submit", async e => {
+    e.preventDefault();
+    const id = document.getElementById("modal-request-id").value;
+    const approved = document.querySelector('input[name="decision"]:checked').value === "approve";
+    // Ô phút chỉ hiện với "xin thêm giờ" / "xong nhiệm vụ"; ẩn thì gửi 0 (W2b)
+    const grantShown = document.getElementById("grant-row").style.display !== "none";
+    try {
+        const r = await OGK.json(`/api/requests/${id}/respond`, { method: "POST", body: {
+            approved,
+            response_message: document.getElementById("response-msg").value.trim(),
+            grant_minutes: grantShown ? parseInt(document.getElementById("grant-minutes").value || "0", 10) : 0 } });
+        document.getElementById("respond-modal").style.display = "none";
+        document.getElementById("response-msg").value = "";
+        const sent = r.message || "Đã gửi phản hồi — con nhận được ngay trên máy";
+        OGK.toast(r.warning ? `${sent}. ${r.warning}` : sent, r.warning ? "err" : "ok");
+        loadRequests();
+    } catch (err) { OGK.toast(err.message, "err"); }
+});
+
+loadRequests();
+setInterval(loadRequests, 30000);
+</script>
+{% endblock %}

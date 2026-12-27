@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>{% block title %}OGK{% endblock %}</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2 3.5 5.4v6.2c0 5.2 3.5 9.3 8.5 10.4 5-1.1 8.5-5.2 8.5-10.4V5.4L12 2Z' fill='%23107c10'/%3E%3Cpath d='m8.3 12 2.5 2.5 4.9-5' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="/static/style.css?v={{ static_v }}">
+    {% block head_extra %}{% endblock %}
+</head>
+<body>
+{% set path = request.url.path if request else "" %}
+<div class="shell{% if not current_user %} no-rail{% endif %}">
+    {% if current_user %}
+    <aside class="rail" id="main-nav">
+        {% set is_child = current_user.role == "child_view" %}
+        <a class="rail-brand" href="{{ '/me' if is_child else '/dashboard' }}">
+            <svg class="ico" aria-hidden="true"><use href="/static/icons.svg#shield"></use></svg>
+            <span>OGK<small>{{ "Trang của con" if is_child else "Phụ huynh" }}</small></span>
+        </a>
+        <nav aria-label="Mục chính">
+            <ul class="rail-nav">
+                {% if is_child %}
+                <li><a class="rail-link" href="/me"{% if path == "/me" %} aria-current="page"{% endif %}>
+                    <span class="rail-ico"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#home"></use></svg></span>
+                    <span class="rail-label">Báo cáo của em</span></a></li>
+                <li><a class="rail-link" href="/audit"{% if path.startswith("/audit") %} aria-current="page"{% endif %}>
+                    <span class="rail-ico"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#history"></use></svg></span>
+                    <span class="rail-label">Bố mẹ đã thay đổi gì</span></a></li>
+                {% else %}
+                <li><a class="rail-link" href="/dashboard"{% if path == "/dashboard" or path.startswith("/child") %} aria-current="page"{% endif %}>
+                    <span class="rail-ico"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#home"></use></svg></span>
+                    <span class="rail-label">Tổng quan</span></a></li>
+                <li><a class="rail-link" href="/requests"{% if path.startswith("/requests") %} aria-current="page"{% endif %}>
+                    <span class="rail-ico"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#inbox"></use></svg></span>
+                    <span class="rail-label">Yêu cầu của con</span>
+                    <span class="rail-count" id="nav-pending" hidden aria-label="yêu cầu đang chờ"></span></a></li>
+                <li><a class="rail-link" href="/audit"{% if path.startswith("/audit") %} aria-current="page"{% endif %}>
+                    <span class="rail-ico"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#history"></use></svg></span>
+                    <span class="rail-label">Nhật ký thay đổi</span></a></li>
+                <li><a class="rail-link" href="/dashboard#security-card">
+                    <span class="rail-ico"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#key"></use></svg></span>
+                    <span class="rail-label">Tài khoản</span></a></li>
+                {% endif %}
+            </ul>
+        </nav>
+        <div class="rail-user">
+            <span class="avatar avatar-sm" style="--avatar:#616161" aria-hidden="true">{{ current_user.username[:1] | upper }}</span>
+            <span class="rail-user-text">
+                <span class="rail-user-name" title="{{ current_user.username }}">{{ current_user.username }}</span>
+                <span class="rail-user-role">{{ "Tài khoản chỉ xem" if is_child else "Phụ huynh" }}</span>
+            </span>
+            <button type="button" id="logout-btn" class="btn-logout" title="Đăng xuất" aria-label="Đăng xuất">
+                <svg class="ico" aria-hidden="true"><use href="/static/icons.svg#logout"></use></svg>
+            </button>
+        </div>
+    </aside>
+    {% endif %}
+
+    <div class="shell-main">
+        <main class="container">
+            {% block content %}{% endblock %}
+        </main>
+        <footer class="footer">
+            <p>OGK chạy trong nhà bạn, không gửi dữ liệu cho bên thứ ba. Chỉ dùng trên máy của chính con và con luôn được biết.</p>
+        </footer>
+    </div>
+</div>
+
+    <script src="/static/app.js?v={{ static_v }}"></script>
+    {% block scripts %}{% endblock %}
+</body>
+</html>

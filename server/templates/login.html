@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Đăng nhập - OGK{% endblock %}
+
+{% block content %}
+<div class="login-container">
+    <div class="login-card">
+        <div class="login-mark"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#shield"></use></svg><span>OGK</span></div>
+        <h1>Đăng nhập</h1>
+        <p class="subtitle">Công cụ đồng hành cùng con, không phải phần mềm theo dõi lén.</p>
+
+        <div id="error-msg" class="error-msg" style="display:none;" role="alert"></div>
+
+        <form id="login-form">
+            <div class="form-group">
+                <label for="username">Tên đăng nhập</label>
+                <input type="text" id="username" name="username" required autocomplete="username"
+                       autocapitalize="none" autocorrect="off" spellcheck="false">
+            </div>
+            <div class="form-group">
+                <label for="password">Mật khẩu</label>
+                <input type="password" id="password" name="password" required autocomplete="current-password">
+            </div>
+            <div class="form-group" id="otp-group" style="display:none">
+                <label for="otp">Mã xác thực hai lớp (6 số trong ứng dụng xác thực)</label>
+                <input type="text" id="otp" name="otp" inputmode="numeric" autocomplete="one-time-code"
+                       pattern="[0-9 ]{6,7}" maxlength="7">
+            </div>
+            <button type="submit" class="btn-primary">Đăng nhập</button>
+        </form>
+
+        <div class="login-hint">
+            <p>Chưa có tài khoản phụ huynh? <a href="/register">Đăng ký</a></p>
+            <p class="muted">Nhập sai 5 lần liên tiếp, tài khoản tạm khóa 15 phút.</p>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.getElementById("login-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const box = document.getElementById("error-msg");
+    const body = new URLSearchParams();
+    body.append("username", document.getElementById("username").value);
+    body.append("password", document.getElementById("password").value);
+    body.append("otp", document.getElementById("otp").value.trim());
+    try {
+        const resp = await fetch("/api/auth/login", { method: "POST", body, credentials: "same-origin" });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.headers.get("X-OGK-OTP-Required")) {
+            document.getElementById("otp-group").style.display = "";
+            document.getElementById("otp").focus();
+        }
+        if (!resp.ok) {
+            box.textContent = data.detail || "Đăng nhập thất bại";
+            box.style.display = "block";
+            return;
+        }
+        // Phiên nằm trong cookie HttpOnly do server đặt — không lưu token ở trình duyệt
+        location.href = data.role === "child_view" ? "/me" : "/dashboard";
+    } catch (err) {
+        box.textContent = "Lỗi kết nối: " + err.message;
+        box.style.display = "block";
+    }
+});
+</script>
+{% endblock %}
