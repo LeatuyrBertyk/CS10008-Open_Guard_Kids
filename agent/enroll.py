@@ -13,10 +13,12 @@ Lõi `enroll_device()` không có giao diện; CLI (`run_enrollment`) và GUI
 
 import argparse
 import re
+import socket
 import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlparse
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -28,6 +30,8 @@ from agent.client import ServerClient, normalize_fingerprint  # noqa: E402
 CONSENT_TEXT = """
 Phần mềm sẽ, trên máy này:
   + đếm thời gian dùng máy, ghi TÊN ứng dụng và TÊN MIỀN (vd youtube.com);
+  + khi phụ huynh đặt số phút cho một nhóm nội dung: xem trình duyệt đang mở
+    trang nào để tính phút, chỉ giữ TÊN MIỀN, bỏ ngay phần còn lại của địa chỉ;
   + chặn ứng dụng/trang web theo luật của phụ huynh và luôn báo lý do;
   + LUÔN hiện biểu tượng 🛡️ ở khay hệ thống (tự dừng nếu không hiện được).
 Phần mềm KHÔNG: đọc tin nhắn/email/tài liệu, ghi phím, chụp màn hình,
@@ -101,13 +105,11 @@ def validate_server(url: str, allow_http: bool = False) -> str:
     return url
 
 
-def _save_server(url: str, pin: Optional[str]) -> None:
-    """pin=None: giữ dấu vân tay cũ; pin='' : bỏ chốt chứng chỉ."""
-    updates = {"server_url": url}
-    if pin is not None:
-        updates["server_cert_sha256"] = normalize_fingerprint(pin)
+def _ensure_writable() -> None:
+    """Ghi lại đúng cấu hình đang có: biết ngay thư mục có ghi được không, TRƯỚC khi dùng
+    mất mã ghép đôi."""
     try:
-        agent_config.update_config(updates)
+        agent_config.update_config({})
     except PermissionError as e:
         raise _not_writable(e) from e
 
@@ -123,20 +125,52 @@ def _not_writable(e: Exception) -> EnrollError:
 def check_server(
     server: Optional[str] = None, pin: Optional[str] = None, allow_http: bool = False
 ) -> ServerClient:
-    """Kiểm tra URL, lưu vào config.json rồi thử kết nối (/api/health)."""
+    """Kiểm tra URL rồi thử kết nối (/api/health). KHÔNG lưu địa chỉ: gõ nhầm hay ghép không
+    thành thì máy đã ghép vẫn giữ server cũ (client.enroll() mới lưu).
+    pin=None: dấu vân tay đang lưu; pin='': không chốt chứng chỉ."""
     url = validate_server(server or agent_config.load_config().get("server_url"), allow_http)
     if pin and not valid_pin(pin):
         raise EnrollError(UNREACHABLE, "Dấu vân tay chứng chỉ phải là SHA-256 (64 ký tự hex).")
-    _save_server(url, pin)
-    client = ServerClient()
+    _ensure_writable()
+    client = ServerClient(url, pin)
     if not client.ping():
-        hint = " Kiểm tra dấu vân tay chứng chỉ có đúng không." if client.cert_pin else ""
         raise EnrollError(
             UNREACHABLE,
-            f"Không kết nối được tới server tại {client.base_url}. "
-            f"Server đã chạy chưa? Địa chỉ và cổng có đúng không?{hint}",
+            f"Không kết nối được tới server tại {client.base_url}.\n"
+            + _why_unreachable(client.base_url, bool(client.cert_pin)),
         )
     return client
+
+
+def _why_unreachable(url: str, pinned: bool) -> str:
+    """Nói đúng chỗ hỏng: máy này chưa có mạng, hai máy không thấy nhau, OGK chưa mở hay sai
+    chứng chỉ. Câu chung chung làm bố mẹ tưởng nhập sai (Wi-Fi quán cà phê, 25/12)."""
+    from agent.net_watch import ipv4_addresses
+
+    u = urlparse(url)
+    local = u.hostname in ("localhost", "127.0.0.1", "::1")
+    if not local and not ipv4_addresses():
+        return "Máy này chưa có mạng. Hãy nối Wi-Fi hoặc cắm dây mạng rồi thử lại."
+    try:
+        port = u.port or (443 if u.scheme == "https" else 80)
+        with socket.create_connection((u.hostname, port), timeout=3):
+            pass
+    except ConnectionRefusedError:
+        return (
+            "Tới được máy đó, nhưng OGK Phụ huynh chưa mở hoặc cổng bị sai (thường là 8000). "
+            "Hãy mở OGK Phụ huynh trên máy của bố mẹ rồi thử lại."
+        )
+    except OSError:
+        return (
+            "Hai máy chưa thấy nhau qua mạng. Xem lại địa chỉ trong OGK Phụ huynh → Ghép máy của con, "
+            "thử cả “Địa chỉ khác”, và cho hai máy vào cùng một Wi-Fi. Wi-Fi ở quán, trường học thường "
+            "chặn các máy thấy nhau: hãy phát Wi-Fi từ điện thoại cho cả hai máy."
+        )
+    what = "chứng chỉ không khớp dấu vân tay, hoặc đó không phải" if pinned else "đó không phải"
+    return (
+        f"Có máy trả lời ở địa chỉ này, nhưng {what} OGK của bố mẹ. "
+        "Hãy chép lại địa chỉ và dấu vân tay từ OGK Phụ huynh → Ghép máy của con."
+    )
 
 
 def _server_detail(e: Exception) -> str:
@@ -146,7 +180,7 @@ def _server_detail(e: Exception) -> str:
     if not m:
         return msg
     status, detail = int(m.group(1)), m.group(2)
-    if status == 429:
+    if status == 429 and not detail.startswith("Thử quá nhiều lần"):  # server cũ
         return "Thử ghép đôi quá nhiều lần. Hãy đợi một lúc rồi thử lại."
     return detail
 
@@ -162,6 +196,11 @@ def enroll_device(
             f"Mã ghép đôi gồm {CODE_LENGTH} ký tự chữ và số (xem trên dashboard).",
         )
     client = check_server(server, pin, allow_http)
+    from agent import config as agent_config
+
+    # Khóa ký luật là riêng cho từng (server, máy): khác khóa cũ = ghép sang nơi khác.
+    # Đọc TRƯỚC khi ghép vì client.enroll() thay thông tin cũ.
+    old_key = agent_config.load_credentials().get("policy_signing_key")
     try:
         data = client.enroll(code)
     except PermissionError as e:
@@ -169,6 +208,11 @@ def enroll_device(
     except Exception as e:
         import requests
 
+        if isinstance(e, requests.Timeout):
+            raise EnrollError(
+                UNREACHABLE,
+                "Máy của bố mẹ trả lời chậm. Hãy thử lại; nếu báo mã đã dùng thì tạo mã mới trên dashboard.",
+            ) from e
         if isinstance(e, requests.RequestException):
             raise EnrollError(UNREACHABLE, f"Mất kết nối tới server khi ghép đôi: {e}") from e
         raise EnrollError(ENROLL_FAILED, _server_detail(e)) from e
@@ -179,11 +223,16 @@ def enroll_device(
 
     try:
         cache = LocalCache()
-        cache.set_state("last_heartbeat_success_at", datetime.utcnow().isoformat())
-        cache.set_state("current_policy", data.get("policy") or {})
         # Đồng hồ tin cậy: mốc giờ + múi giờ của gia đình do server cấp (spec F1)
         clock.configure(cache)
         clock.on_server_time(data.get("server_time"), data.get("tz_offset_minutes"))
+        if agent_config.load_credentials().get("policy_signing_key") != old_key:
+            # Bộ đếm đang ở ngày sai thì kéo về hôm nay TRƯỚC khi bỏ hàng chờ, nếu không mất số phút đã dùng
+            cache.get_usage_today()
+            cache.get_today_activity()
+            cache.reset_for_new_pairing()  # gồm done_commands: mã lệnh của server mới đếm lại từ 1
+        cache.set_state("current_policy", data.get("policy") or {})
+        cache.set_state("last_heartbeat_success_at", clock.utc_now().isoformat())
     except PermissionError as e:
         raise _not_writable(e) from e
 

@@ -37,6 +37,8 @@ def _enable_sqlite_wal(dbapi_connection, connection_record):
     cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA synchronous=NORMAL")  # cân bằng tốc độ/an toàn
     cursor.execute("PRAGMA foreign_keys=ON")  # bật khóa ngoại
+    # F3: dòng đã xóa được ghi đè bằng số 0, không nằm lại trong tệp .db
+    cursor.execute("PRAGMA secure_delete=ON")
     cursor.close()
 
 

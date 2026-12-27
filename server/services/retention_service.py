@@ -1,15 +1,19 @@
 """Dịch vụ lưu trữ dữ liệu (spec F3: thời hạn lưu trữ 90 ngày).
 
-- purge_expired_data(): xóa sự kiện / audit cũ hơn DATA_RETENTION_DAYS
-  (chạy định kỳ + khi khởi động server).
+- purge_expired_data(): xóa sự kiện / audit cũ hơn DATA_RETENTION_DAYS, máy đã gỡ
+  quá chừng ấy ngày và bản sao lưu cũ (chạy định kỳ + khi khởi động server).
+- scrub_deleted_data(): sau khi xóa dữ liệu của trẻ, dọn dấu vết còn trong tệp .db.
 - delete_child_data(): "Xóa toàn bộ dữ liệu của con tôi" - xóa đồng thời
   sự kiện, yêu cầu, audit, device (+ policy) của 1 trẻ trên SERVER.
   (Agent local được purge qua lệnh WebSocket 'delete_local_data'.)
 """
 
 import logging
+import re
+import sqlite3
 from datetime import datetime, timedelta
-from typing import Any, Dict
+from pathlib import Path
+from typing import Any, Dict, Optional
 
 from sqlalchemy.orm import Session
 
@@ -30,6 +34,69 @@ from server.db.models import (
 from shared.constants import DATA_RETENTION_DAYS
 
 logger = logging.getLogger("ogk.server.retention")
+
+
+# Bản sao nguyên tệp .db mà init_db tạo lúc nâng cấp: <tên>.<loại>-YYYYmmdd-HHMMSS.db
+_BACKUP_SUFFIX = re.compile(r"\.(?:pre-autoinc|legacy)-(\d{8}-\d{6})\.db")
+
+
+def _db_file(db: Session) -> Optional[Path]:
+    """Tệp SQLite mà session này đang dùng (None nếu là DB trong RAM)."""
+    name = db.get_bind().url.database
+    return Path(name) if name and name != ":memory:" else None
+
+
+def purge_db_backups(db: Session, older_than: Optional[datetime] = None) -> int:
+    """Xóa bản sao lưu lúc nâng cấp: chúng chứa nguyên dữ liệu cũ của trẻ (F3).
+    older_than: chỉ xóa bản tạo trước mốc này; None = xóa hết."""
+    path = _db_file(db)
+    if path is None or not path.parent.is_dir():
+        return 0
+    n = 0
+    for f in path.parent.iterdir():
+        m = _BACKUP_SUFFIX.fullmatch(f.name[len(path.stem) :]) if f.name.startswith(path.stem) else None
+        if not m:
+            continue
+        try:
+            if older_than and datetime.strptime(m.group(1), "%Y%m%d-%H%M%S") >= older_than:
+                continue
+            f.unlink()
+            n += 1
+        except (OSError, ValueError) as e:
+            logger.warning(f"Không xóa được bản sao lưu {f.name}: {e}")
+    return n
+
+
+def scrub_deleted_data(db: Session) -> bool:
+    """Xóa dòng trong SQLite chỉ đánh dấu "trống": nội dung còn trong tệp .db và tệp
+    -wal. Dựng lại tệp (VACUUM), làm rỗng -wal và bỏ bản sao lưu, để "Xóa toàn bộ dữ
+    liệu của con tôi" là xóa thật. Gọi SAU khi đã commit."""
+    path = _db_file(db)
+    if path is None:
+        return True
+    db.commit()  # nhả khóa đọc của chính session này
+    purge_db_backups(db)
+    try:
+        conn = sqlite3.connect(str(path), timeout=10, isolation_level=None)
+        try:
+            conn.execute("VACUUM")
+            busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        logger.warning(f"Chưa dọn được tệp cơ sở dữ liệu sau khi xóa: {e}")
+        return False
+    return not busy
+
+
+def _purge_removed_devices(db: Session, cutoff: datetime) -> int:
+    """Máy đã gỡ trước `cutoff`: mọi số liệu của nó đã hết hạn, bỏ nốt bản ghi máy và luật."""
+    ids = [d.id for d in db.query(Device.id).filter(Device.is_active.is_(False), Device.revoked_at < cutoff)]
+    if not ids:
+        return 0
+    for model in (Event, DailyUsage, DeviceCommand, Request, Policy):
+        db.query(model).filter(model.device_id.in_(ids)).delete(synchronize_session=False)
+    return db.query(Device).filter(Device.id.in_(ids)).delete(synchronize_session=False)
 
 
 def purge_expired_data(
@@ -72,6 +139,8 @@ def purge_expired_data(
             {"status": "open", "request_id": None, "submitted_at": None}, synchronize_session=False
         )
     requests_deleted = db.query(Request).filter(Request.created_at < cutoff).delete(synchronize_session=False)
+    devices_deleted = _purge_removed_devices(db, cutoff)
+    purge_db_backups(db, older_than=cutoff)
     if commit:
         db.commit()
     else:
@@ -84,6 +153,7 @@ def purge_expired_data(
         "audit_logs_deleted": int(audit_deleted or 0),
         "requests_deleted": int(requests_deleted or 0),
         "daily_usage_deleted": int(usage_deleted or 0),
+        "removed_devices_deleted": int(devices_deleted or 0),
     }
     logger.info(f"Purge retention: {summary}")
     return summary

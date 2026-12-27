@@ -1,9 +1,61 @@
-"""Ghim biểu tượng khay ra thanh tác vụ Windows 11 (mặc định bị giấu vào mục "^").
+"""Phần dùng chung cho khay máy của con (agent/tray_ui.py) và ứng dụng OGK Phụ huynh.
 
-Dùng chung cho khay máy của con (agent/tray_ui.py, NT1) và ứng dụng OGK Phụ huynh.
+- promote_tray_icon: ghim biểu tượng ra thanh tác vụ Windows 11 (NT1; mặc định bị
+  giấu vào mục "^").
+- clip_notification: cắt thông báo cho vừa giới hạn của Windows.
+- log_ui_error: ghi lỗi giao diện mà không làm đầy log.
 """
 
+import logging
+import time
+
 _NOTIFY_ICON_KEY = r"Control Panel\NotifyIconSettings"
+
+# NOTIFYICONDATAW: szInfoTitle 64, szInfo 256 (đơn vị UTF-16, gồm ký tự kết thúc)
+NOTIFY_TITLE_MAX = 63
+NOTIFY_MESSAGE_MAX = 255
+
+
+def _clip_utf16(text: str, limit: int) -> str:
+    """Cắt theo đơn vị UTF-16 như Windows đếm (biểu tượng cảm xúc chiếm 2)."""
+
+    def units(s: str) -> int:
+        return sum(2 if ord(c) > 0xFFFF else 1 for c in s)
+
+    if units(text) <= limit:
+        return text
+    out, used = [], 0
+    for c in text:
+        used += 2 if ord(c) > 0xFFFF else 1
+        if used > limit - 1:
+            break
+        out.append(c)
+    return "".join(out).rstrip() + "…"
+
+
+def clip_notification(title, message) -> tuple:
+    """(tiêu đề, nội dung) vừa giới hạn. Dài hơn thì Windows báo lỗi và thông báo
+    KHÔNG hiện: câu trả lời của bố mẹ hay cảnh báo mất luôn mà không ai biết."""
+    return (
+        _clip_utf16(str(title or "OGK"), NOTIFY_TITLE_MAX),
+        _clip_utf16(str(message or " "), NOTIFY_MESSAGE_MAX),
+    )
+
+
+UI_ERROR_REPEAT_SECONDS = 300
+_ui_errors: dict = {}
+
+
+def log_ui_error(logger: logging.Logger, where: str, error: BaseException) -> None:
+    """Vòng giao diện chạy mỗi vài giây: cùng một lỗi chỉ ghi chi tiết 5 phút/lần."""
+    key = (where, type(error).__name__, str(error))
+    now = time.monotonic()
+    if now - _ui_errors.get(key, -1e9) < UI_ERROR_REPEAT_SECONDS:
+        return
+    if len(_ui_errors) > 200:
+        _ui_errors.clear()
+    _ui_errors[key] = now
+    logger.error(f"Lỗi giao diện ({where}) — bỏ qua phần này, khay vẫn chạy", exc_info=error)
 
 
 def promote_tray_icon(exe_path: str) -> int:

@@ -8,10 +8,12 @@ from datetime import date, datetime, timedelta
 from typing import List, Optional, Tuple
 
 from sqlalchemy import func
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from server.db.models import DailyUsage, Device, Event, Policy
 from server.db.models import Request as RequestModel
+from server.validation import clean_text
 from shared.constants import (
     DATA_RETENTION_DAYS,
     EVENT_APP_STOP,
@@ -49,7 +51,10 @@ def _parse_ts(v) -> Optional[datetime]:
         except ValueError:
             return None
         if dt.tzinfo is not None:
-            dt = (dt - dt.utcoffset()).replace(tzinfo=None)  # về UTC naive
+            try:
+                dt = (dt - dt.utcoffset()).replace(tzinfo=None)  # về UTC naive
+            except OverflowError:  # năm 1 / năm 9999
+                return None
         return dt
     return None
 
@@ -58,7 +63,7 @@ def normalize_event(ev: dict) -> Optional[dict]:
     """Chuẩn hóa 1 sự kiện từ agent về lược đồ spec. None = loại bỏ."""
     if not isinstance(ev, dict):
         return None
-    etype = ev.get("type") or ev.get("event_type") or ""
+    etype = str(ev.get("type") or ev.get("event_type") or "")
     etype = _LEGACY_TYPES.get(etype, etype)
     if etype not in EVENT_TYPES:
         return None
@@ -68,7 +73,7 @@ def normalize_event(ev: dict) -> Optional[dict]:
     subject = ev.get("subject")
     if subject is None:
         subject = ev.get("domain") if etype in _DOMAIN_TYPES else (ev.get("app_name") or ev.get("domain"))
-    subject = (str(subject).strip() if subject else None) or None
+    subject = (clean_text(str(subject)).strip() if subject else None) or None
     if subject and etype in _DOMAIN_TYPES:
         # NT2 / F3: chỉ tên miền cấp hai, không URL / không tên miền con
         subject = registrable_domain(subject) or None
@@ -76,7 +81,7 @@ def normalize_event(ev: dict) -> Optional[dict]:
         subject = subject[:255]
     try:
         duration = max(0, int(ev.get("duration_sec", ev.get("duration_seconds", 0)) or 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         duration = 0
     # Một sự kiện không thể dài hơn 1 ngày (agent chốt app_stop khi sang
     # ngày mới) → giá trị lớn hơn là dữ liệu hỏng, không đưa vào báo cáo.
@@ -93,7 +98,7 @@ def normalize_event(ev: dict) -> Optional[dict]:
         "ts": ts,
         "subject": subject,
         "duration_sec": duration,
-        "client_event_id": str(cid)[:64] if cid else None,
+        "client_event_id": clean_text(str(cid))[:64] if cid else None,
     }
 
 
@@ -182,15 +187,56 @@ def record_server_event(
 def upsert_daily_usage(db: Session, device: Device, day: str, minutes: int) -> None:
     """Lưu số phút dùng thực theo ngày (agent báo qua heartbeat)."""
     try:
-        date.fromisoformat(day)
+        d = date.fromisoformat(day)
     except (TypeError, ValueError):
         return
+    # Đồng hồ máy con sai (chưa kịp chỉnh theo server): không ghi số phút vào ngày tương lai.
+    # Cho phép "ngày mai" vì múi giờ hai bên có thể chưa khớp ở nhịp đầu.
+    if d > _local_today(family_tz_minutes()) + timedelta(days=1):
+        return
     minutes = max(0, int(minutes or 0))
-    row = db.query(DailyUsage).filter(DailyUsage.device_id == device.id, DailyUsage.date == day).first()
-    if row is None:
-        db.add(DailyUsage(device_id=device.id, child_id=device.child_id, date=day, minutes=minutes))
-    elif minutes != row.minutes:
-        row.minutes = minutes
+    # Một câu lệnh "thêm hoặc cập nhật": hai nhịp heartbeat cùng lúc ở đầu ngày không còn
+    # cùng thêm một dòng rồi báo lỗi trùng (500)
+    now = datetime.utcnow()
+    values = {"device_id": device.id, "child_id": device.child_id, "date": day, "minutes": minutes}
+    db.execute(
+        sqlite_insert(DailyUsage)
+        .values(**values, updated_at=now)
+        .on_conflict_do_update(
+            index_elements=["device_id", "date"], set_={"minutes": minutes, "updated_at": now}
+        )
+    )
+
+
+USAGE_HISTORY_MAX_DAYS = 14
+
+
+def upsert_usage_history(db: Session, device: Device, current_day: str, history) -> int:
+    """Lưu số phút CUỐI của các ngày đã qua mà agent chưa gửi kịp (L18).
+
+    Chỉ nhận ngày hợp lệ, TRƯỚC `current_day` và trong vòng 14 ngày; mỗi ngày
+    tối đa 1440 phút. Trả số ngày đã lưu.
+    """
+    if not isinstance(history, list):
+        return 0
+    try:
+        cur = date.fromisoformat(str(current_day))
+    except (TypeError, ValueError):
+        return 0
+    saved = 0
+    for item in history[:USAGE_HISTORY_MAX_DAYS]:
+        if not isinstance(item, dict):
+            continue
+        try:
+            d = date.fromisoformat(str(item.get("date")))
+            minutes = min(24 * 60, max(0, int(item.get("minutes", 0))))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not (cur - timedelta(days=USAGE_HISTORY_MAX_DAYS) <= d < cur):
+            continue
+        upsert_daily_usage(db, device, d.isoformat(), minutes)
+        saved += 1
+    return saved
 
 
 def get_events_paginated(
@@ -224,6 +270,13 @@ def event_to_dict(e: Event) -> dict:
 # ==========================================
 # Báo cáo (spec F3) — DÙNG CHUNG cho phụ huynh và trẻ (NT5)
 # ==========================================
+def family_tz_minutes() -> int:
+    """Múi giờ của gia đình (phút lệch so với UTC; Việt Nam 420)."""
+    from server.services import policy_service
+
+    return int(policy_service.local_utc_offset().total_seconds() // 60)
+
+
 def _local_today(tz_offset_minutes: int) -> date:
     return (datetime.utcnow() + timedelta(minutes=tz_offset_minutes)).date()
 
@@ -232,22 +285,26 @@ def build_report(
     db: Session,
     child_id: int,
     days: int = 7,
-    tz_offset_minutes: int = 0,
+    tz_offset_minutes: Optional[int] = None,
     device_ids: Optional[List[int]] = None,
 ) -> dict:
     """Báo cáo sử dụng của 1 trẻ (tất cả thiết bị của trẻ, mô hình 1:n:m).
 
     Gồm: biểu đồ thời lượng theo ngày (`days` ngày) và theo tuần (8 tuần),
     top 10 ứng dụng, top 10 tên miền, số lần bị chặn, hôm nay.
+    tz_offset_minutes: của trình duyệt; None = múi giờ của gia đình.
     """
+    if tz_offset_minutes is None:
+        tz_offset_minutes = family_tz_minutes()
     if device_ids is None:
         device_ids = [d.id for d in db.query(Device.id).filter(Device.child_id == child_id).all()]
 
     today = _local_today(tz_offset_minutes)
-    since = datetime.utcnow() - timedelta(days=days)
+    first_day = today - timedelta(days=days - 1)
+    # Cùng khoảng với biểu đồ: từ 0 giờ của ngày đầu ("1 ngày" = hôm nay, không lấy hôm qua)
+    since = datetime.combine(first_day, datetime.min.time()) - timedelta(minutes=tz_offset_minutes)
 
     # ---- Thời lượng theo ngày / tuần (DailyUsage, ngày theo giờ máy trẻ)
-    first_day = today - timedelta(days=days - 1)
     week_start_today = today - timedelta(days=today.weekday())
     first_week = week_start_today - timedelta(weeks=7)
     lo = min(first_day, first_week).isoformat()
@@ -275,7 +332,8 @@ def build_report(
     def _q():
         return db.query(Event).filter(Event.device_id.in_(device_ids or [-1]), Event.ts >= since)
 
-    # ---- Top 10 ứng dụng (tổng thời lượng app_stop; kèm số lần mở)
+    # ---- Top 10 ứng dụng (tổng thời lượng app_stop; agent chốt mỗi phút khi
+    # ứng dụng còn mở nên ứng dụng đang dùng cũng có mặt; cnt = số lần chốt)
     app_rows = (
         db.query(Event.subject, func.sum(Event.duration_sec).label("secs"), func.count(Event.id).label("cnt"))
         .filter(
@@ -379,6 +437,8 @@ def is_parent_grant(r) -> bool:
 def recent_requests(db: Session, device_ids: List[int], limit: int = 10) -> List[dict]:
     if not device_ids:
         return []
+    from server.services import policy_service
+
     rows = (
         db.query(RequestModel)
         .filter(RequestModel.device_id.in_(device_ids))
@@ -393,6 +453,7 @@ def recent_requests(db: Session, device_ids: List[int], limit: int = 10) -> List
             "reason": r.reason,
             "status": r.status,
             "extra_minutes": r.extra_minutes,
+            "grant_for": policy_service.grant_target(r.context) if r.request_type == "extra_time" else "",
             "grant_minutes": r.grant_minutes,
             "parent_response": r.parent_response,
             "created_at": r.created_at.isoformat(),
@@ -404,6 +465,8 @@ def recent_requests(db: Session, device_ids: List[int], limit: int = 10) -> List
 
 
 # Giữ tên cũ cho mã/test gọi trước đây
-def get_usage_stats_for_child(db: Session, child_id: int, days: int = 7, tz_offset_minutes: int = 0) -> dict:
+def get_usage_stats_for_child(
+    db: Session, child_id: int, days: int = 7, tz_offset_minutes: Optional[int] = None
+) -> dict:
     """NT5: trẻ xem CÙNG bộ báo cáo với phụ huynh."""
     return build_report(db, child_id, days=days, tz_offset_minutes=tz_offset_minutes)

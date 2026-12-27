@@ -5,6 +5,9 @@ chữ ký policy đang áp. Server trả: policy_version mới nhất (lệch �
 policy mới; server gửi kèm new_policy, agent vẫn kiểm tra chữ ký HMAC),
 và các LỆNH CHỜ (khóa/mở khóa/cộng giờ) chưa giao được qua WebSocket.
 
+Mất kết nối thì thử lại sau vài giây chứ không đợi đủ 60 giây: lệnh bố mẹ bấm lúc
+máy con mất mạng phải tới ngay khi có mạng lại.
+
 Fail-closed (quyết định của nhóm): mất liên lạc ≥ OFFLINE_FAIL_CLOSED_DAYS
 ngày → giữ chính sách đã lưu và khóa máy, không "mở tự do" chỉ vì server
 vắng mặt (NT6). Liên lạc lại thành công → callback on_online.
@@ -12,13 +15,42 @@ vắng mặt (NT6). Liên lạc lại thành công → callback on_online.
 
 import logging
 import threading
+import time
 from datetime import datetime
 from typing import Callable, Optional
 
+from agent import clock
 from agent.local_cache import LocalCache
-from shared.constants import HEARTBEAT_INTERVAL_SECONDS, OFFLINE_FAIL_CLOSED_DAYS
+from shared.constants import CHILD_REPORT_DAYS, HEARTBEAT_INTERVAL_SECONDS, OFFLINE_FAIL_CLOSED_DAYS
 
 logger = logging.getLogger("ogk.agent.heartbeat")
+
+# Khóa, luật mới, câu trả lời thường tới sát nhau: gộp thành một nhịp, không gửi dồn
+MIN_GAP_SECONDS = 2
+# Nhịp vừa rồi không tới được server: thử lại sau bấy lâu (máy ảo 25/12: khóa chậm 1 phút)
+OFFLINE_RETRY_SECONDS = 5
+# Mất mạng lâu thì nhật ký chỉ ghi lần đầu và mỗi 10 phút
+OFFLINE_LOG_SECONDS = 600
+
+
+def store_tasks(cache, tasks) -> bool:
+    """Lưu danh sách nhiệm vụ (từ heartbeat hoặc tin WS "tasks") cho khay hiện. Sai kiểu → bỏ qua."""
+    if not isinstance(tasks, list):
+        return False
+    cache.set_state(
+        "tasks",
+        [
+            {
+                "id": t.get("id"),
+                "title": str(t.get("title") or "")[:120],
+                "reward_minutes": int(t.get("reward_minutes") or 0),
+                "status": t.get("status"),
+            }
+            for t in tasks
+            if isinstance(t, dict)
+        ][:20],
+    )
+    return True
 
 
 class HeartbeatThread:
@@ -34,6 +66,7 @@ class HeartbeatThread:
         on_revoked: Optional[Callable[[], None]] = None,
         current_policy: Optional[Callable[[], dict]] = None,
         on_clock_jump: Optional[Callable[[int], None]] = None,
+        on_notices: Optional[Callable[[list], None]] = None,
     ):
         self.client = client
         self.cache = cache
@@ -44,11 +77,16 @@ class HeartbeatThread:
         self.on_online = on_online
         self.on_revoked = on_revoked
         self.on_clock_jump = on_clock_jump
+        self.on_notices = on_notices
         self.current_policy = current_policy or (lambda: self.cache.get_state("current_policy", {}) or {})
         self._stop_event = threading.Event()
         self._wake = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._beats = 0
+        self._views_stale = False  # luật / yêu cầu vừa đổi → tải lại nhật ký cho trẻ ngay
+        self._retry_after = 0.0  # server báo gửi quá dày (429): giây phải chờ
+        self._offline = False  # nhịp vừa rồi không tới được server
+        self._offline_logged_at: Optional[float] = None
 
     def start(self):
         if self._thread and self._thread.is_alive():
@@ -69,16 +107,49 @@ class HeartbeatThread:
 
     def _loop(self):
         while not self._stop_event.is_set():
+            self._retry_after = 0.0
+            self._offline = False
             try:
                 self._send_once()
             except Exception as e:
                 logger.error(f"Lỗi heartbeat: {e}")
-            self._wake.wait(HEARTBEAT_INTERVAL_SECONDS)
+            if self._retry_after:  # nhịp vừa rồi chưa tới server: gửi lại ngay khi được phép
+                self._stop_event.wait(self._retry_after)
+            else:
+                self._stop_event.wait(MIN_GAP_SECONDS)
+                gap = OFFLINE_RETRY_SECONDS if self._offline else HEARTBEAT_INTERVAL_SECONDS
+                self._wake.wait(gap - MIN_GAP_SECONDS)
             self._wake.clear()
+
+    @staticmethod
+    def _retry_after_of(e: Exception) -> float:
+        """Số giây server bảo chờ (429 + Retry-After); 0 nếu là lỗi khác."""
+        resp = getattr(e, "response", None)
+        if getattr(resp, "status_code", None) != 429:
+            return 0.0
+        try:
+            wait = float(resp.headers.get("Retry-After"))
+        except (TypeError, ValueError):
+            wait = 10.0
+        return min(max(wait, MIN_GAP_SECONDS), HEARTBEAT_INTERVAL_SECONDS)
+
+    def _log_failure(self, e: Exception) -> None:
+        now = time.monotonic()
+        if self._offline_logged_at is not None and now - self._offline_logged_at < OFFLINE_LOG_SECONDS:
+            logger.debug(f"Heartbeat vẫn thất bại: {e}")
+            return
+        self._offline_logged_at = now
+        logger.warning(f"Heartbeat thất bại: {e}")
 
     def _send_once(self):
         usage = self.cache.get_usage_today()
         policy = self.current_policy() or {}
+        # L18: số phút cuối của các ngày đã qua (vd máy offline qua nửa đêm)
+        history = self.cache.get_unsent_usage_days() if hasattr(self.cache, "get_unsent_usage_days") else []
+        kwargs = {"usage_history": history} if history else {}
+        seen_notices = self.cache.get_state("seen_notices") or []
+        if seen_notices:
+            kwargs["ack_notice_ids"] = seen_notices[-50:]
         try:
             result = self.client.heartbeat(
                 usage_minutes_today=usage,
@@ -88,6 +159,7 @@ class HeartbeatThread:
                 policy_version=policy.get("policy_version"),
                 policy_signature=policy.get("policy_signature"),
                 ack_command_ids=(self.cache.get_state("done_commands", []) or [])[-50:],
+                **kwargs,
             )
         except Exception as e:
             if type(e).__name__ == "DeviceRevokedError":
@@ -102,38 +174,35 @@ class HeartbeatThread:
                 if not self.cache.get_state("auth_rejected_at"):
                     self.cache.set_state("auth_rejected_at", datetime.utcnow().isoformat())
             else:
-                logger.warning(f"Heartbeat thất bại: {e}")
+                self._retry_after = self._retry_after_of(e)
+                # Server có trả lời (mã lỗi HTTP) thì giữ nhịp 60 giây, không dồn thêm việc
+                self._offline = getattr(e, "response", None) is None
+                self._log_failure(e)
             self._check_offline_fail_closed()
             return
 
-        # Đồng hồ tin cậy (spec F1): mốc UTC + múi giờ gia đình từ server
-        from agent import clock
+        if self._offline_logged_at is not None:
+            self._offline_logged_at = None
+            logger.info("Đã liên lạc lại được với máy chủ")
 
+        # Đồng hồ tin cậy (spec F1): mốc UTC + múi giờ gia đình từ server
         clock.on_server_time(
             result.get("server_time"),
             result.get("tz_offset_minutes"),
             float(result.get("_rtt", 0) or 0),
             on_jump=self.on_clock_jump,
         )
+        # Bộ đếm lỡ ở ngày tương lai thì kéo về TRƯỚC khi bỏ hàng chờ: số phút của
+        # chính hôm nay có thể đang nằm trong đó
+        self.cache.get_usage_today()
+        if history:
+            self.cache.ack_usage_days([h["date"] for h in history])
 
         if self.cache.get_state("auth_rejected_at"):
             self.cache.set_state("auth_rejected_at", None)
         # F1: nhiệm vụ thưởng giờ bố mẹ giao (hiện trên biểu tượng khay)
-        if isinstance(result.get("tasks"), list):
-            self.cache.set_state(
-                "tasks",
-                [
-                    {
-                        "id": t.get("id"),
-                        "title": str(t.get("title") or "")[:120],
-                        "reward_minutes": int(t.get("reward_minutes") or 0),
-                        "status": t.get("status"),
-                    }
-                    for t in result["tasks"]
-                    if isinstance(t, dict)
-                ][:20],
-            )
-        self.cache.set_state("last_heartbeat_success_at", datetime.utcnow().isoformat())
+        store_tasks(self.cache, result.get("tasks"))
+        self.cache.set_state("last_heartbeat_success_at", clock.utc_now().isoformat())
         if self.on_online:
             try:
                 self.on_online()
@@ -166,17 +235,36 @@ class HeartbeatThread:
         if not commands and result.get("force_lock") and self.on_force_lock:
             self.on_force_lock()
 
-        # NT5: làm mới báo cáo + nhật ký luật cho trẻ xem (mỗi 5 heartbeat)
+        # Câu trả lời của bố mẹ chưa chắc đã tới máy này (lúc bố mẹ trả lời máy đang rớt mạng)
+        notices = result.get("notices")
+        if isinstance(notices, list) and notices and self.on_notices:
+            try:
+                self.on_notices(notices)
+            except Exception as e:
+                logger.error(f"Lỗi hiện câu trả lời của bố mẹ: {e}")
+
+        # NT5: làm mới báo cáo + nhật ký luật cho trẻ xem (mỗi 5 heartbeat, và ngay
+        # sau khi luật đổi / bố mẹ trả lời — máy ảo 17/12: thông báo "bố mẹ đổi
+        # luật" đã hiện mà tab "Bố mẹ đã thay đổi gì" vẫn là bản cũ tới 5 phút)
         self._beats += 1
-        if self._beats % 5 == 1:
+        if self._beats % 5 == 1 or self._views_stale:
+            self._views_stale = False
             self.refresh_child_views()
+
+    def refresh_child_views_soon(self):
+        """Gọi khi luật vừa đổi / có phản hồi của bố mẹ: nhịp heartbeat kế tiếp
+        (gửi ngay) tải lại báo cáo và nhật ký cho trẻ."""
+        self._views_stale = True
+        self.trigger_now()
 
     def refresh_child_views(self):
         try:
-            stats = self.client.get_usage_stats(days=7)
-            if stats and "error" not in stats:
+            for days in CHILD_REPORT_DAYS:
+                stats = self.client.get_usage_stats(days=days)
+                if not stats or "error" in stats:
+                    break
                 stats["computed_at"] = datetime.utcnow().isoformat()
-                self.cache.set_state("usage_stats_7d", stats)
+                self.cache.set_state(f"usage_stats_{days}d", stats)
         except Exception as e:
             logger.debug(f"Không lấy được báo cáo: {e}")
         try:
@@ -198,7 +286,8 @@ class HeartbeatThread:
             last_dt = datetime.fromisoformat(last)
         except ValueError:
             return
-        offline_days = (datetime.utcnow() - last_dt).days
+        # Giờ tin cậy: đồng hồ Windows sai vài ngày không được tính là mất kết nối vài ngày
+        offline_days = (clock.utc_now() - last_dt).days
         if offline_days >= OFFLINE_FAIL_CLOSED_DAYS:
             logger.warning(f"Offline {offline_days} ngày (>= {OFFLINE_FAIL_CLOSED_DAYS}) → fail-closed")
             if self.on_offline_fail_closed:

@@ -62,6 +62,7 @@ SELFTEST_MODULES = (
 def setup_logging(mode: str = "agent"):
     """Log ra màn hình (nếu có console) + tệp. Khay chạy bằng tài khoản của trẻ không
     ghi được ProgramData → ghi vào %LOCALAPPDATA%\\OGK\\tray.log."""
+    from agent import logs
     from agent.config import data_dir
 
     handlers = []
@@ -71,14 +72,14 @@ def setup_logging(mode: str = "agent"):
     for folder, name in targets:
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            handlers.append(logging.FileHandler(folder / name, encoding="utf-8"))
+            handlers.append(logs.file_handler(folder / name))
         except OSError:
             pass
     logging.basicConfig(
         level=logging.INFO,
         handlers=handlers or [logging.NullHandler()],
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        datefmt="%H:%M:%S",
+        format=logs.LOG_FORMAT,
+        datefmt=logs.DATE_FORMAT,
     )
     for noisy in ("urllib3", "requests", "websockets", "PIL"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
@@ -143,6 +144,11 @@ def run_tray_only() -> int:
         )
         message_box("Phần mềm OGK chưa sẵn sàng trên máy này.\n\n" + hint, error=True)
         return 1
+    from agent import tray_identity
+
+    if tray_identity.another_tray_running():
+        logging.getLogger("ogk.agent").info("Phiên này đã có biểu tượng khay OGK — không chạy thêm")
+        return 0
     return TrayUI().run()
 
 
@@ -188,6 +194,11 @@ def main(argv=None):
         "--cleanup", action="store_true", help="Trình gỡ cài đặt gọi: dừng và xóa service, trả DNS"
     )
     mode.add_argument("--selftest", nargs="?", const="", metavar="TỆP", help="Kiểm tra bản build")
+    parser.add_argument(
+        "--uninstalling",
+        action="store_true",
+        help="Đi kèm --cleanup khi GỠ HẲN (không phải cài đè): báo bố mẹ phần mềm bị gỡ",
+    )
     args = parser.parse_args(argv)
 
     if args.selftest is not None:
@@ -198,7 +209,7 @@ def main(argv=None):
     if args.install or args.cleanup:
         from agent import installer
 
-        sys.exit(installer.install() if args.install else installer.cleanup())
+        sys.exit(installer.install() if args.install else installer.cleanup(notify_server=args.uninstalling))
     if args.tray:
         sys.exit(run_tray_only())
     if args.service:

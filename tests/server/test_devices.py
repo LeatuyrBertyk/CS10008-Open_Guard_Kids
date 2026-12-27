@@ -207,8 +207,9 @@ def test_create_enroll_code_endpoint(client, temp_db):
     assert enroll.status_code == 200
 
 
-def test_create_enroll_code_forbidden_for_other_parent(client, temp_db):
-    """Phụ huynh khác (không sở hữu child) không được tạo mã. (IDOR, audit #14)"""
+def test_create_enroll_code_not_found_for_other_parent(client, temp_db):
+    """Phụ huynh khác (không sở hữu child) không được tạo mã (IDOR, audit #14). 404 như hồ
+    sơ không có thật: 403 sẽ cho biết hồ sơ đó tồn tại."""
     import bcrypt
     from sqlalchemy.orm import sessionmaker
 
@@ -236,7 +237,7 @@ def test_create_enroll_code_forbidden_for_other_parent(client, temp_db):
         f"/api/devices/enroll-codes?child_id={info['child_id']}",
         headers={"Authorization": f"Bearer {token}"},
     )
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
 
 def test_heartbeat_success(client, temp_db):

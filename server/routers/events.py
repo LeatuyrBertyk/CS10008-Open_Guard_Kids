@@ -16,6 +16,7 @@ from server.rate_limiter import limiter
 from server.routers.devices import require_device
 from server.services import event_service, retention_service
 from server.services.audit_service import log_action
+from server.validation import text_field
 from shared.constants import (
     ALERT_TYPES,
     DATA_RETENTION_DAYS,
@@ -71,7 +72,7 @@ def push_alert(
     KHÔNG thuộc lược đồ sự kiện F3 → ghi vào nhật ký kiểm toán (target
     device:N) để phụ huynh VÀ trẻ cùng thấy (NT5).
     """
-    kind = payload.get("type")
+    kind = text_field(payload, "type")
     if kind not in ALERT_TYPES:
         raise HTTPException(status_code=400, detail="Loại cảnh báo không hợp lệ")
     details = payload.get("details") if isinstance(payload.get("details"), dict) else {}

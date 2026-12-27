@@ -7,8 +7,10 @@
 """
 
 from datetime import datetime
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from server.auth import get_client_ip, get_current_user, hash_password, validate_password_strength
@@ -18,7 +20,8 @@ from server.permissions import get_child_for_user, require_writer, visible_child
 from server.services import report_service, retention_service
 from server.services.audit_service import log_action
 from server.services.ws_manager import send_delete_local_data
-from shared.constants import ROLE_CHILD_VIEW
+from server.validation import text_field
+from shared.constants import REMOTE_LOCK_GRACE_MAX_SECONDS, REMOTE_LOCK_GRACE_SECONDS, ROLE_CHILD_VIEW
 
 router = APIRouter(prefix="/api/children", tags=["children"])
 
@@ -35,7 +38,10 @@ def _child_dict(c: Child) -> dict:
 def _clean_birth_year(v):
     if v in (None, ""):
         return None
-    y = int(v)
+    try:
+        y = int(v)
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(status_code=400, detail="Năm sinh phải là số")
     if y < 1990 or y > datetime.utcnow().year:
         raise HTTPException(status_code=400, detail="Năm sinh không hợp lệ")
     return y
@@ -56,7 +62,7 @@ def create_child(
     current_user: User = Depends(get_current_user),
 ):
     require_writer(current_user)
-    name = (payload.get("name") or "").strip()
+    name = text_field(payload, "name").strip()
     if not (1 <= len(name) <= 64):
         raise HTTPException(status_code=400, detail="Tên trẻ 1–64 ký tự")
     child = Child(
@@ -81,7 +87,7 @@ def create_child(
 def get_child(
     child_id: int,
     days: int = Query(7, ge=1, le=90),
-    tz_offset_minutes: int = Query(0, ge=-720, le=840),
+    tz_offset_minutes: Optional[int] = Query(None, ge=-720, le=840),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -101,7 +107,7 @@ def update_child(
     child = get_child_for_user(db, current_user, child_id, write=True)
     old = _child_dict(child)
     if "name" in payload:
-        name = (payload.get("name") or "").strip()
+        name = text_field(payload, "name").strip()
         if not (1 <= len(name) <= 64):
             raise HTTPException(status_code=400, detail="Tên trẻ 1–64 ký tự")
         child.name = name
@@ -123,6 +129,98 @@ def update_child(
     return new
 
 
+def _active_devices(db: Session, child: Child) -> list:
+    return (
+        db.query(Device)
+        .filter(Device.child_id == child.id, Device.is_active.is_(True), Device.revoked_at.is_(None))
+        .order_by(Device.id)
+        .all()
+    )
+
+
+@router.post("/{child_id}/lock")
+async def lock_all_devices(
+    child_id: int,
+    request: Request,
+    grace_seconds: int = Query(REMOTE_LOCK_GRACE_SECONDS, ge=0, le=REMOTE_LOCK_GRACE_MAX_SECONDS),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Khóa MỌI máy của con bằng 1 lệnh (như "Family pause" của các app thương mại).
+
+    Mỗi máy vẫn nhận lệnh riêng (WS < 5 giây, offline → hàng lệnh chờ) và có 1 dòng
+    nhật ký riêng; phản hồi gộp số máy nhận ngay / đang offline.
+    """
+    from server.routers.devices import lock_device_command
+
+    child = get_child_for_user(db, current_user, child_id, write=True)
+    devices = _active_devices(db, child)
+    if not devices:
+        raise HTTPException(status_code=409, detail="Con chưa có máy nào được ghép")
+    ip = get_client_ip(request)
+    items = []
+    for d in devices:
+        res = await lock_device_command(db, d, current_user, grace_seconds, ip)
+        items.append({"device_id": d.id, "hostname": d.hostname, **res})
+    live = sum(1 for x in items if x["realtime_sent"])
+    parts = []
+    if live:
+        parts.append(
+            f"{live} máy nhận lệnh ngay"
+            + (
+                f", con được báo trước {grace_seconds} giây rồi máy khóa"
+                if grace_seconds
+                else ", đã khóa tức thì"
+            )
+        )
+    if len(items) - live:
+        parts.append(f"{len(items) - live} máy đang offline, sẽ khóa ngay khi kết nối lại")
+    return {
+        "ok": True,
+        "child_id": child.id,
+        "grace_seconds": grace_seconds,
+        "devices": items,
+        "sent": live,
+        "queued": len(items) - live,
+        "message": f"Đã gửi lệnh khóa {len(items)} máy của {child.name}: " + "; ".join(parts),
+    }
+
+
+@router.post("/{child_id}/unlock")
+async def unlock_all_devices(
+    child_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Mở khóa mọi máy ĐANG khóa (hoặc đang đếm ngược) của con. Máy không khóa được bỏ qua."""
+    from server.routers.devices import needs_unlock, unlock_device_command
+
+    child = get_child_for_user(db, current_user, child_id, write=True)
+    devices = _active_devices(db, child)
+    targets = [d for d in devices if needs_unlock(db, d)]
+    if not targets:
+        raise HTTPException(status_code=409, detail="Không có máy nào của con đang bị khóa")
+    ip = get_client_ip(request)
+    items = []
+    for d in targets:
+        res = await unlock_device_command(db, d, current_user, ip)
+        items.append({"device_id": d.id, "hostname": d.hostname, **res})
+    live = sum(1 for x in items if x["realtime_sent"])
+    msg = f"Đã mở khóa {len(items)} máy của {child.name}"
+    if len(items) - live:
+        msg += f" ({len(items) - live} máy offline sẽ mở khi kết nối lại)"
+    return {
+        "ok": True,
+        "child_id": child.id,
+        "devices": items,
+        "skipped": [d.id for d in devices if d not in targets],
+        "sent": live,
+        "queued": len(items) - live,
+        "message": msg,
+    }
+
+
 @router.post("/{child_id}/viewer")
 def create_child_viewer(
     child_id: int,
@@ -133,8 +231,8 @@ def create_child_viewer(
 ):
     """Tạo tài khoản child-view (chỉ đọc) cho trẻ — NT5 minh bạch hai chiều."""
     child = get_child_for_user(db, current_user, child_id, write=True)
-    username = (payload.get("username") or "").strip()
-    password = payload.get("password") or ""
+    username = text_field(payload, "username").strip()
+    password = text_field(payload, "password")
     if not (3 <= len(username) <= 64):
         raise HTTPException(status_code=400, detail="Tên đăng nhập 3–64 ký tự")
     validate_password_strength(password)
@@ -196,4 +294,5 @@ async def delete_child_data(
         ip_address=get_client_ip(request),
         user_id=current_user.id,
     )
+    await run_in_threadpool(retention_service.scrub_deleted_data, db)
     return {"ok": True, **summary, "ws_pushed": pushed}

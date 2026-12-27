@@ -36,7 +36,7 @@ def test_allowed_domain():
     resolver.update_policy(blocked_domains=["facebook.com"])
 
     # 111 và gov.vn được phép
-    assert resolver._is_blocked("111.vn") is False
+    assert resolver._is_blocked("tongdai111.vn") is False
     assert resolver._is_blocked("cantho.gov.vn") is False
     assert resolver._is_blocked("school.edu.vn") is False
 
@@ -56,7 +56,7 @@ def test_locked_mode_blocks_everything():
     # Mọi thứ đều bị chặn, TRỪ allowlist
     assert resolver._is_blocked("facebook.com") is True
     assert resolver._is_blocked("google.com") is True  # không có trong allowlist
-    assert resolver._is_blocked("111.vn") is False  # có trong allowlist
+    assert resolver._is_blocked("tongdai111.vn") is False  # có trong allowlist
 
 
 def test_extra_allowed_domains():

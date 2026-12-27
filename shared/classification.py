@@ -233,14 +233,9 @@ _GAMES_DOMAINS = [
     "vtcgame.vn",
 ]
 
-# Mô phỏng nội dung KHÔNG phù hợp lứa tuổi — chỉ miền thử nghiệm trung tính .example
-_INAPPROPRIATE_DOMAINS = [f"khongphuhop-sim-{i:02d}.example" for i in range(1, 31)] + [
-    "bao-luc-mo-phong.example",
-    "co-bac-mo-phong.example",
-    "ruou-bia-mo-phong.example",
-    "thuoc-la-mo-phong.example",
-    "noi-dung-18-mo-phong.example",
-]
+# Mô phỏng nội dung KHÔNG phù hợp lứa tuổi — chỉ miền thử nghiệm TRUNG TÍNH
+# dưới TLD .example (phụ lục đề bài): tên chỉ là số thứ tự, không gợi nội dung.
+_INAPPROPRIATE_DOMAINS = [f"khongphuhop-sim-{i:02d}.example" for i in range(1, 36)]
 
 # Một số mục "chưa phân loại" điển hình (mọi miền không có trong bảng
 # cũng rơi vào nhóm này — mặc định ĐƯỢC PHÉP, chỉ ghi nhận domain_query)
@@ -326,6 +321,15 @@ APP_CATEGORIES: dict = {
     "brave": CAT_UNCLASSIFIED,
 }
 
+# Tên tiến trình của trình duyệt ("browser" = Cốc Cốc): con xem trang nào thì phút tính
+# vào nhóm của trang đó (agent/browser_site.py)
+BROWSER_APPS = frozenset({"chrome", "msedge", "firefox", "coccoc", "browser", "opera", "brave", "vivaldi"})
+
+
+def is_browser(process_name: str) -> bool:
+    return (process_name or "").strip().lower().removesuffix(".exe") in BROWSER_APPS
+
+
 # ==========================================
 # Điểm cuối DNS-over-HTTPS (Phụ lục: "phát hiện và xử lý DoH")
 # DoH vượt qua DNS proxy cục bộ => chặn các điểm cuối DoH phổ biến để
@@ -348,16 +352,76 @@ DOH_ENDPOINTS = [
 ]
 DOH_CANARY_DOMAIN = "use-application-dns.net"
 
+# Tên miền ĐI KÈM: máy chủ video/ảnh/link rút gọn mà một dịch vụ dùng nhưng
+# mang tên khác (thử máy ảo 17/12: chặn youtube.com nhưng video đang phát vẫn
+# tải tiếp từ googlevideo.com). Chặn dịch vụ thì chặn kèm — trừ khi một dịch
+# vụ dùng chung còn được phép và máy vừa dùng nó (vd YouTube Kids), xem
+# agent/dns_proxy.py: FilteringResolver._companion_blocked.
+COMPANION_DOMAINS = {
+    "googlevideo.com": ("youtube.com", "youtubekids.com"),
+    "ytimg.com": ("youtube.com", "youtubekids.com"),
+    "youtu.be": ("youtube.com",),
+    "youtube-nocookie.com": ("youtube.com",),
+    "tiktokcdn.com": ("tiktok.com",),
+    "tiktokv.com": ("tiktok.com",),
+    "fbcdn.net": ("facebook.com", "instagram.com", "messenger.com"),
+    "cdninstagram.com": ("instagram.com",),
+    "twimg.com": ("twitter.com", "x.com"),
+}
 
-def classify_domain(domain: str) -> str:
-    """Nhóm của tên miền (khớp chính nó hoặc tên miền cha gần nhất)."""
+
+def companion_owners(domain: str) -> tuple:
+    """Các dịch vụ mà `domain` (hoặc tên miền cha của nó) đi kèm; () nếu không có."""
     d = normalize_domain(domain)
-    labels = d.split(".")
+    for comp, owners in COMPANION_DOMAINS.items():
+        if d == comp or d.endswith("." + comp):
+            return owners
+    return ()
+
+
+def _nearest(domain: str, table: dict) -> Optional[str]:
+    """Giá trị của chính `domain` hoặc tên miền cha gần nhất có trong `table`."""
+    labels = domain.split(".")
     for i in range(len(labels) - 1):
         cand = ".".join(labels[i:])
-        if cand in DOMAIN_CATEGORIES:
-            return DOMAIN_CATEGORIES[cand]
-    return CAT_UNCLASSIFIED
+        if cand in table:
+            return table[cand]
+    return None
+
+
+def classify_domain(domain: str, by_parent: Optional[dict] = None) -> str:
+    """Nhóm của tên miền (khớp chính nó hoặc tên miền cha gần nhất).
+
+    by_parent: {tên miền: nhóm} bố mẹ tự xếp ở trang Sửa luật. Luôn thắng bảng có sẵn
+    và gồm mọi tên miền con, giống ô "Chặn thêm"."""
+    d = normalize_domain(domain)
+    return _nearest(d, by_parent or {}) or _nearest(d, DOMAIN_CATEGORIES) or CAT_UNCLASSIFIED
+
+
+# Nhóm "không phù hợp lứa tuổi" không liệt kê tên trang: trẻ mở danh sách này được, và bảng
+# có sẵn chỉ gồm tên miền mô phỏng (quy định dữ liệu kiểm thử ở đầu tệp)
+CATEGORY_NOTES_VI = {
+    CAT_INAPPROPRIATE: "Trang có nội dung không dành cho trẻ em. OGK không liệt kê tên trang của nhóm này.",
+    CAT_UNCLASSIFIED: "Mọi trang và ứng dụng OGK chưa biết đều thuộc nhóm này, không chỉ các tên ở đây.",
+}
+
+
+def category_members(category: str, by_parent: Optional[dict] = None) -> dict:
+    """{"domains", "apps", "note"}: những gì OGK biết sẵn trong một nhóm, cho chỗ tra cứu nhóm
+    (bảng của con, trang Sửa luật, trang của em). Trang bố mẹ tự xếp thì nơi gọi hiện riêng,
+    nên không nằm trong "domains"."""
+    hidden, own = category == CAT_INAPPROPRIATE, by_parent or {}
+    return {
+        "domains": []
+        if hidden
+        else sorted(
+            d
+            for d, c in DOMAIN_CATEGORIES.items()
+            if c == category and d not in own and classify_domain(d, own) == category
+        ),
+        "apps": [] if hidden else sorted(a for a, c in APP_CATEGORIES.items() if c == category),
+        "note": CATEGORY_NOTES_VI.get(category, ""),
+    }
 
 
 def classify_app(process_name: str) -> str:

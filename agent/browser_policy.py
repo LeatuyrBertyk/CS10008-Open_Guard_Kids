@@ -6,6 +6,9 @@
 - ``DnsOverHttpsMode = "off"``: tắt "DNS bảo mật" (DoH) — nếu bật, trình duyệt
   hỏi DNS thẳng tới máy chủ bên ngoài, đi vòng qua bộ lọc DNS của agent.
   (Firefox tự tắt DoH nhờ tên miền canary — xem agent/dns_proxy.py.)
+- ``BuiltInDnsClientEnabled = 1``: trình duyệt dùng bộ phân giải DNS riêng (vẫn
+  hỏi DNS hệ thống = proxy của agent) nên làm theo TTL 15 giây của proxy; bộ
+  phân giải của Windows thì trình duyệt tự nhớ IP 60 giây → chặn/bỏ chặn chậm.
 
 Ghi vào ``HKLM\\SOFTWARE\\Policies\\…`` (máy). Hệ quả cho người dùng: Edge/Chrome
 hiện dòng "do tổ chức của bạn quản lý" (minh bạch với trẻ, NT1) và cần khởi
@@ -32,6 +35,7 @@ TARGET_KEYS = (
 VALUES = (
     ("QuicAllowed", "dword", 0),
     ("DnsOverHttpsMode", "sz", "off"),
+    ("BuiltInDnsClientEnabled", "dword", 1),
 )
 STATE_FILE = "browser_policy.json"
 
@@ -78,6 +82,30 @@ def plan_remove(read: Reader, saved: Dict[str, object]) -> List[tuple]:
         else:
             actions.append(("set", key, name, prev[0], prev[1]))
     return actions
+
+
+def run_restore(
+    read: Reader, saved: Dict[str, object], do_set: Callable, do_delete: Callable
+) -> Tuple[int, Dict[str, object]]:
+    """Thực hiện `plan_remove`. Trả (số giá trị đã trả lại, các mục CHƯA trả được).
+
+    Mục lỗi được giữ nguyên giá trị cũ trong kết quả để lưu lại và thử tiếp ở lần
+    dừng service / gỡ cài sau — không được quên giá trị gốc của người dùng.
+    """
+    done = 0
+    failed: Dict[str, object] = {}
+    for a in plan_remove(read, saved):
+        ident = _id(a[1], a[2])
+        try:
+            if a[0] == "delete":
+                do_delete(a[1], a[2])
+            else:
+                do_set(a[1], a[2], a[3], a[4])
+            done += 1
+        except OSError as e:
+            logger.warning(f"Không trả được chính sách {ident}: {e}")
+            failed[ident] = saved[ident]
+    return done, failed
 
 
 # ==========================================
@@ -162,19 +190,27 @@ def remove() -> int:
         return 0
     path = _state_path()
     saved = _load(path)
-    actions = plan_remove(_reg_read, saved)
-    for a in actions:
+    done, failed = run_restore(_reg_read, saved, _reg_set, _reg_delete)
+    if failed:
+        # Giữ lại giá trị gốc của các mục lỗi: lần dừng/gỡ sau thử tiếp
+        # (apply() khi service chạy lại cũng không ghi đè vì mục đã có trong tệp)
         try:
-            if a[0] == "delete":
-                _reg_delete(a[1], a[2])
-            else:
-                _reg_set(a[1], a[2], a[3], a[4])
+            path.write_text(json.dumps(failed, ensure_ascii=False, indent=1), encoding="utf-8")
         except OSError as e:
-            logger.warning(f"Không trả được chính sách {a[1]}\\{a[2]}: {e}")
-    try:
-        path.unlink()
-    except OSError:
-        pass
-    if actions:
+            logger.error(f"Không lưu được trạng thái chính sách trình duyệt: {e}")
+        logger.error(f"Còn {len(failed)} chính sách trình duyệt chưa trả lại được: {sorted(failed)}")
+    else:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    if done:
         logger.info("Đã trả chính sách Edge/Chrome về như trước")
-    return len(actions)
+    return done
+
+
+def pending_restore() -> List[str]:
+    """Các chính sách trình duyệt OGK đã đổi mà chưa trả lại được (cho bộ gỡ báo)."""
+    if not _enabled():
+        return []
+    return sorted(_load(_state_path()))

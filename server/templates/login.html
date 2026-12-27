@@ -4,15 +4,17 @@
 {% block content %}
 <div class="login-container">
     <div class="login-card">
-        <h1>🛡️ OGK Parental Control</h1>
-        <p class="subtitle">Công cụ đồng hành, không phải phần mềm theo dõi lén</p>
+        <div class="login-mark"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#shield"></use></svg><span>OGK</span></div>
+        <h1>Đăng nhập</h1>
+        <p class="subtitle">Công cụ đồng hành cùng con, không phải phần mềm theo dõi lén.</p>
 
         <div id="error-msg" class="error-msg" style="display:none;" role="alert"></div>
 
         <form id="login-form">
             <div class="form-group">
                 <label for="username">Tên đăng nhập</label>
-                <input type="text" id="username" name="username" required autocomplete="username">
+                <input type="text" id="username" name="username" required autocomplete="username"
+                       autocapitalize="none" autocorrect="off" spellcheck="false">
             </div>
             <div class="form-group">
                 <label for="password">Mật khẩu</label>

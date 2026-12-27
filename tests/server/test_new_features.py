@@ -16,22 +16,6 @@ if str(PROJECT_ROOT) not in sys.path:
 # Test Pagination schemas
 # ==========================================
 class TestPaginationSchemas:
-    def test_pagination_params_defaults(self):
-        from shared.schemas import PaginationParams
-
-        p = PaginationParams()
-        assert p.page == 1
-        assert p.page_size == 20
-        assert p.offset == 0
-        assert p.limit == 20
-
-    def test_pagination_params_offset(self):
-        from shared.schemas import PaginationParams
-
-        p = PaginationParams(page=3, page_size=10)
-        assert p.offset == 20
-        assert p.limit == 10
-
     def test_page_response_structure(self):
         from shared.schemas import PageInfo, PageResponse
 
@@ -58,7 +42,7 @@ class TestRateLimiter:
 
         assert RATE_LIMIT_DEFAULT == "100/minute"
         assert RATE_LIMIT_LOGIN == "5/minute"
-        assert RATE_LIMIT_HEARTBEAT == "2/minute"
+        assert RATE_LIMIT_HEARTBEAT == "10/minute"
         assert RATE_LIMIT_ENROLL == "3/hour"
         assert RATE_LIMIT_EVENTS == "30/minute"
         assert RATE_LIMIT_REQUESTS == "10/minute"
@@ -174,7 +158,7 @@ class TestBlockNotifications:
         # chỉ test rằng hàm _record_block_notification ghi file
         # bằng cách kiểm tra allowlist và constants
         assert is_domain_allowed("facebook.com") is False
-        assert is_domain_allowed("111.vn") is True
+        assert is_domain_allowed("tongdai111.vn") is True
 
 
 # ==========================================

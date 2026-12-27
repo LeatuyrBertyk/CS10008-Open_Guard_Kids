@@ -32,11 +32,6 @@ def log_action(
     return entry
 
 
-def get_recent_logs(db: Session, limit: int = 100) -> list[AuditLog]:
-    """Lấy các log gần đây nhất (cho admin/parent)."""
-    return db.query(AuditLog).order_by(AuditLog.timestamp.desc()).limit(limit).all()
-
-
 def _scope_for_children(db: Session, child_ids: list):
     """Điều kiện lọc audit của các trẻ: target child:N / device:N / policy:N.
 

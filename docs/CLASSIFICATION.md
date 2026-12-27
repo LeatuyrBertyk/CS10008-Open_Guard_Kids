@@ -181,41 +181,41 @@ Nhóm *Không phù hợp lứa tuổi* chỉ gồm tên miền **mô phỏng** d
 | 161 | `xbox.com` | Trò chơi |
 | 162 | `y8.com` | Trò chơi |
 | 163 | `zingplay.com` | Trò chơi |
-| 164 | `bao-luc-mo-phong.example` | Không phù hợp lứa tuổi |
-| 165 | `co-bac-mo-phong.example` | Không phù hợp lứa tuổi |
-| 166 | `khongphuhop-sim-01.example` | Không phù hợp lứa tuổi |
-| 167 | `khongphuhop-sim-02.example` | Không phù hợp lứa tuổi |
-| 168 | `khongphuhop-sim-03.example` | Không phù hợp lứa tuổi |
-| 169 | `khongphuhop-sim-04.example` | Không phù hợp lứa tuổi |
-| 170 | `khongphuhop-sim-05.example` | Không phù hợp lứa tuổi |
-| 171 | `khongphuhop-sim-06.example` | Không phù hợp lứa tuổi |
-| 172 | `khongphuhop-sim-07.example` | Không phù hợp lứa tuổi |
-| 173 | `khongphuhop-sim-08.example` | Không phù hợp lứa tuổi |
-| 174 | `khongphuhop-sim-09.example` | Không phù hợp lứa tuổi |
-| 175 | `khongphuhop-sim-10.example` | Không phù hợp lứa tuổi |
-| 176 | `khongphuhop-sim-11.example` | Không phù hợp lứa tuổi |
-| 177 | `khongphuhop-sim-12.example` | Không phù hợp lứa tuổi |
-| 178 | `khongphuhop-sim-13.example` | Không phù hợp lứa tuổi |
-| 179 | `khongphuhop-sim-14.example` | Không phù hợp lứa tuổi |
-| 180 | `khongphuhop-sim-15.example` | Không phù hợp lứa tuổi |
-| 181 | `khongphuhop-sim-16.example` | Không phù hợp lứa tuổi |
-| 182 | `khongphuhop-sim-17.example` | Không phù hợp lứa tuổi |
-| 183 | `khongphuhop-sim-18.example` | Không phù hợp lứa tuổi |
-| 184 | `khongphuhop-sim-19.example` | Không phù hợp lứa tuổi |
-| 185 | `khongphuhop-sim-20.example` | Không phù hợp lứa tuổi |
-| 186 | `khongphuhop-sim-21.example` | Không phù hợp lứa tuổi |
-| 187 | `khongphuhop-sim-22.example` | Không phù hợp lứa tuổi |
-| 188 | `khongphuhop-sim-23.example` | Không phù hợp lứa tuổi |
-| 189 | `khongphuhop-sim-24.example` | Không phù hợp lứa tuổi |
-| 190 | `khongphuhop-sim-25.example` | Không phù hợp lứa tuổi |
-| 191 | `khongphuhop-sim-26.example` | Không phù hợp lứa tuổi |
-| 192 | `khongphuhop-sim-27.example` | Không phù hợp lứa tuổi |
-| 193 | `khongphuhop-sim-28.example` | Không phù hợp lứa tuổi |
-| 194 | `khongphuhop-sim-29.example` | Không phù hợp lứa tuổi |
-| 195 | `khongphuhop-sim-30.example` | Không phù hợp lứa tuổi |
-| 196 | `noi-dung-18-mo-phong.example` | Không phù hợp lứa tuổi |
-| 197 | `ruou-bia-mo-phong.example` | Không phù hợp lứa tuổi |
-| 198 | `thuoc-la-mo-phong.example` | Không phù hợp lứa tuổi |
+| 164 | `khongphuhop-sim-01.example` | Không phù hợp lứa tuổi |
+| 165 | `khongphuhop-sim-02.example` | Không phù hợp lứa tuổi |
+| 166 | `khongphuhop-sim-03.example` | Không phù hợp lứa tuổi |
+| 167 | `khongphuhop-sim-04.example` | Không phù hợp lứa tuổi |
+| 168 | `khongphuhop-sim-05.example` | Không phù hợp lứa tuổi |
+| 169 | `khongphuhop-sim-06.example` | Không phù hợp lứa tuổi |
+| 170 | `khongphuhop-sim-07.example` | Không phù hợp lứa tuổi |
+| 171 | `khongphuhop-sim-08.example` | Không phù hợp lứa tuổi |
+| 172 | `khongphuhop-sim-09.example` | Không phù hợp lứa tuổi |
+| 173 | `khongphuhop-sim-10.example` | Không phù hợp lứa tuổi |
+| 174 | `khongphuhop-sim-11.example` | Không phù hợp lứa tuổi |
+| 175 | `khongphuhop-sim-12.example` | Không phù hợp lứa tuổi |
+| 176 | `khongphuhop-sim-13.example` | Không phù hợp lứa tuổi |
+| 177 | `khongphuhop-sim-14.example` | Không phù hợp lứa tuổi |
+| 178 | `khongphuhop-sim-15.example` | Không phù hợp lứa tuổi |
+| 179 | `khongphuhop-sim-16.example` | Không phù hợp lứa tuổi |
+| 180 | `khongphuhop-sim-17.example` | Không phù hợp lứa tuổi |
+| 181 | `khongphuhop-sim-18.example` | Không phù hợp lứa tuổi |
+| 182 | `khongphuhop-sim-19.example` | Không phù hợp lứa tuổi |
+| 183 | `khongphuhop-sim-20.example` | Không phù hợp lứa tuổi |
+| 184 | `khongphuhop-sim-21.example` | Không phù hợp lứa tuổi |
+| 185 | `khongphuhop-sim-22.example` | Không phù hợp lứa tuổi |
+| 186 | `khongphuhop-sim-23.example` | Không phù hợp lứa tuổi |
+| 187 | `khongphuhop-sim-24.example` | Không phù hợp lứa tuổi |
+| 188 | `khongphuhop-sim-25.example` | Không phù hợp lứa tuổi |
+| 189 | `khongphuhop-sim-26.example` | Không phù hợp lứa tuổi |
+| 190 | `khongphuhop-sim-27.example` | Không phù hợp lứa tuổi |
+| 191 | `khongphuhop-sim-28.example` | Không phù hợp lứa tuổi |
+| 192 | `khongphuhop-sim-29.example` | Không phù hợp lứa tuổi |
+| 193 | `khongphuhop-sim-30.example` | Không phù hợp lứa tuổi |
+| 194 | `khongphuhop-sim-31.example` | Không phù hợp lứa tuổi |
+| 195 | `khongphuhop-sim-32.example` | Không phù hợp lứa tuổi |
+| 196 | `khongphuhop-sim-33.example` | Không phù hợp lứa tuổi |
+| 197 | `khongphuhop-sim-34.example` | Không phù hợp lứa tuổi |
+| 198 | `khongphuhop-sim-35.example` | Không phù hợp lứa tuổi |
 | 199 | `bing.com` | Chưa phân loại |
 | 200 | `example.com` | Chưa phân loại |
 | 201 | `example.net` | Chưa phân loại |

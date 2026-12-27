@@ -1,5 +1,7 @@
 """Router báo cáo tổng hợp cho dashboard (spec F3)."""
 
+from typing import Optional
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
@@ -17,8 +19,11 @@ router = APIRouter(prefix="/api/reports", tags=["reports"])
 def get_summary(
     child_id: int = Query(..., description="ID của trẻ"),
     days: int = Query(7, ge=1, le=90),
-    tz_offset_minutes: int = Query(
-        0, ge=-720, le=840, description="Lệch múi giờ của trình duyệt (phút, VN = 420)"
+    tz_offset_minutes: Optional[int] = Query(
+        None,
+        ge=-720,
+        le=840,
+        description="Lệch múi giờ của trình duyệt (phút, VN = 420); bỏ trống = múi giờ gia đình",
     ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),

@@ -17,6 +17,7 @@ import webbrowser
 from typing import Optional
 
 from parent_app import paths, runner
+from shared.win_tray import clip_notification, log_ui_error, promote_tray_icon
 
 logger = logging.getLogger("ogk.parent")
 
@@ -141,14 +142,19 @@ def save_state(state: dict) -> None:
 
 
 def check_ip_change(current: list, state: dict) -> Optional[str]:
-    """Trả câu cảnh báo nếu mọi IP cũ đều đã mất (mạng khác / router cấp IP mới).
-    Cập nhật state['lan_ips']."""
-    old = list(state.get("lan_ips") or [])
-    state["lan_ips"] = list(current)
-    if not old or not current or set(old) & set(current):
+    """Trả câu cảnh báo nếu địa chỉ mà máy con đang dùng không còn (mạng khác / router cấp
+    IP mới). `current`: địa chỉ ra mạng đứng đầu; rỗng khi đang mất mạng.
+
+    Nhớ MỘT địa chỉ, ở state['server_ip']: card ảo (VirtualBox, Hyper-V) giữ nguyên IP của
+    nó khi đổi mạng, nên "còn chung một địa chỉ nào đó" không có nghĩa là máy con còn vào được."""
+    old = state.get("server_ip")
+    if not current or old in current:
+        return None
+    state["server_ip"] = current[0]
+    if not old:
         return None
     return (
-        f"Địa chỉ của máy này đổi từ {', '.join(old)} sang {', '.join(current)}. "
+        f"Địa chỉ của máy này đổi từ {old} sang {current[0]}. "
         "Máy của con đã ghép với địa chỉ cũ nên sẽ mất kết nối — hãy đặt IP cố định "
         "cho máy này trên router, hoặc ghép lại máy của con (menu OGK > Ghép máy của con)."
     )
@@ -264,8 +270,6 @@ class ParentTray:
         mở lại / tắt app. Ghim ra thanh tác vụ (chỉ bản cài)."""
         import sys
 
-        from shared.win_tray import promote_tray_icon
-
         if not paths.is_frozen():
             return
         for _ in range(6):
@@ -280,22 +284,25 @@ class ParentTray:
 
     def toast(self, title: str, message: str):
         try:
-            self.icon.notify(message or " ", title)
+            title, message = clip_notification(title, message)
+            self.icon.notify(message, title)
         except Exception as e:
             logger.debug(f"Không hiện được thông báo: {e}")
 
     # ---------- sự kiện từ server (luồng request) ----------
     def _on_server_event(self, event: dict):
-        logger.info(f"Thông báo: {event.get('title')}")
+        # Tiêu đề có tên của con: chỉ ghi loại sự kiện vào nhật ký
+        logger.info(f"Thông báo: {event.get('request_type') or event.get('alert_type') or event.get('kind')}")
         self.q.put(("toast", event.get("title", "OGK"), event.get("message", "")))
 
     def _ip_loop(self):
-        from server.certs import lan_ips
+        from server.certs import lan_ip, lan_ips
 
         state = load_state()
         while not self._stop.is_set():
             try:
-                warn = check_ip_change(lan_ips(), state)
+                # không có đường ra mạng thì lan_ips() chỉ còn card ảo: coi như đang mất mạng
+                warn = check_ip_change(lan_ips() if lan_ip() else [], state)
                 save_state(state)
                 if warn and device_count() > 0:
                     logger.warning(warn)
@@ -307,11 +314,16 @@ class ParentTray:
 
     # ---------- luồng Tk ----------
     def _drain(self):
-        try:
-            while True:
-                self._handle(self.q.get_nowait())
-        except queue.Empty:
-            pass
+        while True:
+            try:
+                msg = self.q.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                self._handle(msg)
+            except Exception as e:
+                # Một cửa sổ hỏng không được làm dừng vòng này (mất thông báo tới khi mở lại ứng dụng)
+                log_ui_error(logger, str(msg[0]), e)
         if self.server.is_alive() or self._stop.is_set():
             self.root.after(200, self._drain)
         else:

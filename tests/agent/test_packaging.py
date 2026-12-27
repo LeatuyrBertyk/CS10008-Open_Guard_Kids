@@ -185,16 +185,16 @@ class FakePS:
         self.scripts.append(script)
         if script.startswith("[Console]"):  # QUERY_SCRIPT
             return json.dumps(list(self.adapters.values()))
-        for a in self.adapters.values():
-            tag = f"-InterfaceIndex {a['index']} "
-            if tag + "-ServerAddresses ('127.0.0.1','::1')" in script:
-                a["static"], a["servers"] = "127.0.0.1,::1", ["127.0.0.1"]
-            elif tag + "-ResetServerAddresses" in script:
-                a["static"], a["servers"] = "", a["dhcp"].split(",")
-            elif tag + "-ServerAddresses" in script:
-                rest = script.split(tag + "-ServerAddresses ")[1].split(")")[0].strip("(")
-                ips = [s.strip("'") for s in rest.split(",")]
-                a["static"], a["servers"] = ",".join(ips), ips
+        if "-contains '127.0.0.1'" in script:  # CHECK_SCRIPT
+            return json.dumps([a["index"] for a in self.adapters.values() if "127.0.0.1" in a["static"]])
+        for cmd in script.split("; "):  # chạy lần lượt như PowerShell thật
+            for a in self.adapters.values():
+                tag = f"-InterfaceIndex {a['index']} "
+                if tag + "-ResetServerAddresses" in cmd:
+                    a["static"], a["servers"] = "", a["dhcp"].split(",")
+                elif tag + "-ServerAddresses " in cmd:
+                    ips = [s.strip("'") for s in cmd.split("(")[1].rstrip(")").split(",")]
+                    a["static"], a["servers"] = ",".join(ips), [i for i in ips if ":" not in i]
         return ""
 
 
@@ -269,6 +269,8 @@ def test_core_dns_guard_and_release(monkeypatch):
     calls = []
 
     class FakeManager:
+        upstreams = ["192.168.1.1"]
+
         def apply(self):
             calls.append("apply")
             core.stopped.set()
@@ -284,7 +286,11 @@ def test_core_dns_guard_and_release(monkeypatch):
     core._dns_lock = threading.Lock()
     core._dns_released = False
     core.dns_manager = None
-    core.dns_proxy = types.SimpleNamespace(resolver=types.SimpleNamespace(upstream_host="8.8.8.8"))
+    from agent.dns_proxy import FilteringResolver
+
+    core.dns_proxy = types.SimpleNamespace(
+        servers=["udp"], resolver=FilteringResolver(None, upstream_host="8.8.8.8")
+    )
 
     core._dns_guard_loop()
     assert calls == ["apply"] and core.dns_proxy.resolver.upstream_host == "192.168.1.1"

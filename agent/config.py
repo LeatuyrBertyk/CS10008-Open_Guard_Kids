@@ -41,9 +41,6 @@ def credentials_path() -> Path:
     return data_dir() / "credentials.bin"
 
 
-# Giữ tên cũ cho mã/ tài liệu tham chiếu
-CONFIG_PATH = config_path()
-
 DEFAULT_CONFIG = {
     "server_url": DEFAULT_SERVER_URL,
     "device_id": None,

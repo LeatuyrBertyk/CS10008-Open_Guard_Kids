@@ -1,13 +1,13 @@
 """Hồi quy: khóa đếm của rate limit (phát hiện khi chạy thử end-to-end).
 
 1. Nhiều máy của trẻ đi chung 1 IP công cộng (NAT gia đình/trường học):
-   trước đây heartbeat bị đếm THEO IP (2 lần/phút) → máy thứ 3 bị 429 liên
+   trước đây heartbeat bị đếm THEO IP → máy thứ 3 bị 429 liên
    tục, không nhận được luật mới / lệnh khóa. Nay đếm theo thiết bị.
 2. X-Forwarded-For giả mạo: trước đây luôn được tin → đổi header mỗi lần là
    né được giới hạn đăng nhập 5 lần/phút. Nay chỉ tin khi OGK_TRUST_PROXY.
 """
 
-from tests.server.test_bugfix_regressions import _login
+from tests.server.regression.test_bugfix_regressions import _login
 from tests.server.test_f5_security import _mk_user
 
 
@@ -39,9 +39,10 @@ def test_heartbeat_limit_is_per_device_not_per_ip(client, temp_db):
         r = client.post("/api/devices/heartbeat", json={"usage_minutes_today": 1}, headers=dev)
         assert r.status_code == 200, r.text
 
-    # Mỗi máy vẫn bị giới hạn riêng (2/phút): lần thứ 3 của CÙNG một máy → 429
+    # Mỗi máy vẫn bị giới hạn riêng (10/phút): lần thứ 11 của CÙNG một máy → 429
     dev = devices[0]
-    assert client.post("/api/devices/heartbeat", json={}, headers=dev).status_code == 200
+    for _ in range(9):
+        assert client.post("/api/devices/heartbeat", json={}, headers=dev).status_code == 200
     assert client.post("/api/devices/heartbeat", json={}, headers=dev).status_code == 429
     # ... nhưng không ảnh hưởng máy khác
     assert client.post("/api/devices/heartbeat", json={}, headers=devices[1]).status_code == 200

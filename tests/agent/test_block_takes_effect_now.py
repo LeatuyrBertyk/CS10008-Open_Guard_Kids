@@ -38,8 +38,8 @@ def test_clamp_ttl_and_answer_ips():
     clamp_ttl(rec)
     assert all(rr.ttl == MAX_TTL for rr in rec.rr)
     assert answer_ips(rec) == {"216.239.38.120", "216.239.38.121"}
-    short = _answer("a.vn", "1.2.3.4", ttl=20)
-    assert clamp_ttl(short).rr[0].ttl == 20  # TTL ngắn hơn giữ nguyên
+    short = _answer("a.vn", "1.2.3.4", ttl=10)
+    assert clamp_ttl(short).rr[0].ttl == 10  # TTL ngắn hơn giữ nguyên
 
 
 def test_new_block_cuts_recent_connections_once():
@@ -84,7 +84,7 @@ def test_resolve_clamps_and_remembers_allowed_answers(monkeypatch):
     q = DNSRecord.question("vnexpress.net")
     monkeypatch.setattr(r, "_query_upstream", lambda req: _answer("vnexpress.net", "111.65.250.2", ttl=7200))
     out = r.resolve(q, None)
-    assert out.rr[0].ttl == 60
+    assert out.rr[0].ttl == 15  # MAX_TTL (60 → 15 giây: sửa 17/12)
     assert r._recent["vnexpress.net"][0] == {"111.65.250.2"}
 
 
@@ -128,10 +128,11 @@ def test_browser_policy_apply_and_remove_roundtrip():
 
     saved = {}
     writes = bp.plan_apply(read, saved)
-    assert len(writes) == 4
+    assert len(writes) == 6
     assert {(n, t, v) for _, n, t, v in writes} == {
         ("QuicAllowed", "dword", 0),
         ("DnsOverHttpsMode", "sz", "off"),
+        ("BuiltInDnsClientEnabled", "dword", 1),  # theo TTL 15 giây của proxy (17/12)
     }
     for k, n, t, v in writes:
         reg[(k, n)] = (t, v)
@@ -140,7 +141,7 @@ def test_browser_policy_apply_and_remove_roundtrip():
     actions = bp.plan_remove(read, saved)
     assert ("set", r"SOFTWARE\Policies\Google\Chrome", "DnsOverHttpsMode", "sz", "secure") in actions
     assert ("delete", r"SOFTWARE\Policies\Microsoft\Edge", "QuicAllowed") in actions
-    assert len(actions) == 4
+    assert len(actions) == 6
 
 
 def test_browser_policy_remove_respects_admin_change():
@@ -154,6 +155,46 @@ def test_browser_policy_remove_respects_admin_change():
     reg[(r"SOFTWARE\Policies\Microsoft\Edge", "QuicAllowed")] = ("dword", 1)  # quản trị viên tự đổi
     actions = bp.plan_remove(read, saved)
     assert not any(a[1:3] == (r"SOFTWARE\Policies\Microsoft\Edge", "QuicAllowed") for a in actions)
+
+
+def test_browser_policy_restore_keeps_failed_entries(monkeypatch, tmp_path):
+    """R3: trả lại lỗi 1 mục → tệp trạng thái giữ đúng mục đó (giá trị gốc);
+    lần gỡ sau trả được → tệp bị xóa."""
+    import json
+
+    from agent import browser_policy as bp
+
+    chrome_doh = (r"SOFTWARE\Policies\Google\Chrome", "DnsOverHttpsMode")
+    reg = {chrome_doh: ("sz", "secure")}
+    saved = {}
+    for k, n, t, v in bp.plan_apply(lambda k, n: reg.get((k, n)), saved):
+        reg[(k, n)] = (t, v)
+
+    state = tmp_path / "browser_policy.json"
+    state.write_text(json.dumps(saved), encoding="utf-8")
+    monkeypatch.setattr(bp, "_enabled", lambda: True)
+    monkeypatch.setattr(bp, "_state_path", lambda: state)
+    monkeypatch.setattr(bp, "_reg_read", lambda k, n: reg.get((k, n)))
+    monkeypatch.setattr(bp, "_reg_delete", lambda k, n: reg.pop((k, n), None))
+    broken = {"on": True}
+
+    def fake_set(k, n, t, v):
+        if broken["on"] and (k, n) == chrome_doh:
+            raise PermissionError("Access is denied")
+        reg[(k, n)] = (t, v)
+
+    monkeypatch.setattr(bp, "_reg_set", fake_set)
+
+    assert bp.remove() == 5  # 5 mục xóa được, mục Chrome DoH lỗi
+    left = json.loads(state.read_text(encoding="utf-8"))
+    assert left == {bp._id(*chrome_doh): ["sz", "secure"]}
+    assert bp.pending_restore() == [bp._id(*chrome_doh)]
+    assert reg == {chrome_doh: ("sz", "off")}
+
+    broken["on"] = False
+    assert bp.remove() == 1
+    assert not state.exists() and bp.pending_restore() == []
+    assert reg == {chrome_doh: ("sz", "secure")}  # đúng giá trị gốc của người dùng
 
 
 def test_browser_policy_noop_outside_installed_build(monkeypatch):

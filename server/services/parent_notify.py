@@ -33,6 +33,7 @@ ALERT_TITLES = {
     "tray_unavailable": "Máy của {child}: không hiện được biểu tượng OGK",
     "tray_restarted": "Máy của {child}: biểu tượng OGK bị tắt và đã tự chạy lại",
     "child_account_admin": "Máy của {child}: tài khoản dùng máy có quyền quản trị",
+    "agent_uninstalled": "Máy của {child}: phần mềm OGK vừa bị gỡ",
 }
 
 

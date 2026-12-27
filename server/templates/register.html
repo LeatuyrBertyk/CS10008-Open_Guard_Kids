@@ -4,13 +4,14 @@
 {% block content %}
 <div class="login-container">
     <div class="login-card">
+        <div class="login-mark"><svg class="ico" aria-hidden="true"><use href="/static/icons.svg#shield"></use></svg><span>OGK</span></div>
         <h1>Đăng ký tài khoản phụ huynh</h1>
         <p class="subtitle">Chỉ dành cho phụ huynh / người giám hộ hợp pháp của trẻ.</p>
         <div id="error-msg" class="error-msg" style="display:none;" role="alert"></div>
         <form id="reg-form">
             <div class="form-group">
                 <label for="username">Tên đăng nhập (3–64 ký tự: chữ, số, . _)</label>
-                <input id="username" required autocomplete="username">
+                <input id="username" required autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false">
             </div>
             <div class="form-group">
                 <label for="full_name">Họ tên (tùy chọn — được mã hóa khi lưu)</label>
@@ -44,15 +45,17 @@ document.getElementById("reg-form").addEventListener("submit", async e => {
     const box = document.getElementById("error-msg");
     box.style.display = "none";
     const pw = document.getElementById("password").value;
-    if (pw !== document.getElementById("password2").value) {
-        box.textContent = "Hai mật khẩu không khớp"; box.style.display = "block"; return;
-    }
+    const name = document.getElementById("username").value.trim();
+    const wrong = !/^[\p{L}\p{N}._]{3,64}$/u.test(name) ? "Tên đăng nhập 3–64 ký tự (chữ, số, . _)"
+        : pw.length < 10 ? "Mật khẩu phải có tối thiểu 10 ký tự"
+        : pw !== document.getElementById("password2").value ? "Hai mật khẩu không khớp" : "";
+    if (wrong) { box.textContent = wrong; box.style.display = "block"; return; }
     try {
         await OGK.json("/api/auth/register", { method: "POST", body: {
-            username: document.getElementById("username").value.trim(),
+            username: name,
             full_name: document.getElementById("full_name").value.trim(),
             password: pw } });
-        const body = new URLSearchParams({ username: document.getElementById("username").value.trim(), password: pw });
+        const body = new URLSearchParams({ username: name, password: pw });
         const r = await fetch("/api/auth/login", { method: "POST", body, credentials: "same-origin" });
         location.href = r.ok ? "/dashboard" : "/login";
     } catch (err) {

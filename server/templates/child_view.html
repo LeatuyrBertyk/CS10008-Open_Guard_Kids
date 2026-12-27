@@ -3,24 +3,53 @@
 
 {% block content %}
 <div class="detail-page" data-child-id="{{ child_id or 0 }}">
-    <h1 id="hello">Xin chào!</h1>
+    <div class="kid-head detail-head"><span id="me-avatar"></span><h1 id="hello">Xin chào!</h1>
+        <label class="range-pick">Số liệu của
+            <select id="days">
+                <option value="1">hôm nay</option>
+                <option value="7" selected>7 ngày qua</option>
+                <option value="14">14 ngày qua</option>
+                <option value="30">30 ngày qua</option>
+            </select>
+        </label>
+    </div>
     <p class="subtitle">Đây là đúng những gì bố mẹ thấy về em. Em chỉ xem được, không sửa được.
-        Nếu thấy luật chưa hợp lý, hãy bấm biểu tượng 🛡️ ở góc màn hình để xin thêm giờ hoặc báo bị chặn nhầm.</p>
+        Nếu thấy luật chưa hợp lý, hãy bấm biểu tượng <svg class="ico ico-sm shield-inline" aria-hidden="true"><use href="/static/icons.svg#shield"></use></svg> ở góc màn hình để xin thêm giờ hoặc báo bị chặn nhầm.</p>
 
     <div class="stat-row" id="stats"></div>
+    <p class="muted range-note"><span id="updated">Đang tải số liệu</span>. Trang tự làm mới. Máy của em gửi số liệu lên mỗi phút,
+        nên số ở đây có thể chậm hơn bảng trên máy của em 1–2 phút.</p>
 
-    <div class="card"><h3>Em đã dùng máy bao lâu mỗi ngày (7 ngày qua)</h3><div id="chart-daily"></div></div>
+    <div class="card" id="card-daily">
+        <h3>Em đã dùng máy bao lâu mỗi ngày</h3>
+        <div id="chart-daily"></div>
+    </div>
     <div class="grid-2">
-        <div class="card"><h3>Ứng dụng em dùng nhiều nhất (phút)</h3><div id="chart-apps"></div></div>
-        <div class="card"><h3>Trang web em vào nhiều nhất (lượt)</h3><div id="chart-domains"></div>
-            <p class="muted">Phần mềm chỉ ghi tên trang (vd: wikipedia.org), không ghi em đọc gì hay gõ gì.</p></div>
+        <div class="card"><h3>Mỗi tuần em dùng bao lâu</h3><div id="chart-weekly"></div></div>
+        <div class="card"><h3>Bị chặn nhiều nhất <small data-range></small></h3><div id="top-blocked"></div></div>
+    </div>
+    <div class="grid-2">
+        <div class="card"><h3>Ứng dụng em dùng nhiều nhất (phút) <small data-range></small></h3><div id="chart-apps"></div></div>
+        <div class="card"><h3>Trang web em vào nhiều nhất (số lần) <small data-range></small></h3><div id="chart-domains"></div>
+            <p class="muted">Phần mềm chỉ ghi tên trang (vd: wikipedia.org), không ghi em đọc gì hay gõ gì.
+                Mỗi trang tính tối đa 1 lần trong 10 phút.</p></div>
     </div>
 
     <div class="card"><h3>Nhiệm vụ bố mẹ giao</h3><div id="tasks"></div>
-        <p class="muted">Làm xong thì mở biểu tượng 🛡️ ở góc màn hình → tab “Nhiệm vụ” → bấm “Con làm xong rồi”.
+        <p class="muted">Làm xong thì mở biểu tượng <svg class="ico ico-sm shield-inline" aria-hidden="true"><use href="/static/icons.svg#shield"></use></svg> ở góc màn hình → tab “Nhiệm vụ” → bấm “Con làm xong rồi”.
             Bố mẹ đồng ý thì em được cộng thêm giờ cho hôm nay.</p></div>
 
     <div class="card"><h3>Luật hiện tại</h3><div id="rules"></div></div>
+
+    <div class="card" id="site-card">
+        <h3>Trang web thuộc nhóm nào?</h3>
+        <form class="inline-form" id="site-form">
+            <label>Tên trang<br><input type="text" id="site-q" maxlength="300" placeholder="vd: youtube.com" autocomplete="off"></label>
+            <button type="submit" class="btn-small">Xem nhóm</button>
+        </form>
+        <div id="site-result" role="status"></div>
+        <details class="site-lists" id="site-lists"><summary>Xem các trang và ứng dụng trong từng nhóm</summary><div data-lists></div></details>
+    </div>
 
     <div class="card"><h3>Yêu cầu em đã gửi</h3><div id="requests"></div></div>
 
@@ -30,9 +59,9 @@
             <li>Đếm thời gian em dùng máy (chỉ khi em đang dùng thật, không tính lúc để máy đó).</li>
             <li>Chặn những ứng dụng/trang web mà bố mẹ chọn, và luôn cho em biết <b>vì sao</b> bị chặn, <b>ai</b> đặt luật.</li>
             <li><b>Không</b> đọc tin nhắn, email, bài làm; <b>không</b> chụp màn hình; <b>không</b> ghi phím em gõ.</li>
-            <li>Biểu tượng 🛡️ luôn hiện ở khay hệ thống — phần mềm không bao giờ chạy lén.</li>
+            <li>Biểu tượng <svg class="ico ico-sm shield-inline" aria-hidden="true"><use href="/static/icons.svg#shield"></use></svg> luôn hiện ở khay hệ thống — phần mềm không bao giờ chạy lén.</li>
             <li>Mọi thay đổi của bố mẹ đều có trong <a href="/audit">“Bố mẹ đã thay đổi gì”</a>.</li>
-            <li>Khi cần giúp đỡ khẩn cấp: <b>111</b> (bảo vệ trẻ em), <b>113</b> (công an), <b>114</b> (cứu hỏa), <b>115</b> (cấp cứu) — luôn gọi được, kể cả khi máy bị khóa.</li>
+            <li>Khi cần giúp đỡ khẩn cấp: <b>111</b> (bảo vệ trẻ em), <b>113</b> (công an), <b>114</b> (cứu hỏa), <b>115</b> (cấp cứu). Các số này gọi bằng điện thoại, không phụ thuộc máy tính; khi máy khóa, con vẫn mở được trang Tổng đài 111.</li>
         </ul>
     </div>
 </div>
@@ -43,7 +72,9 @@
 const CHILD_ID = Number(document.querySelector(".detail-page").dataset.childId);
 const esc = OGK.escapeHtml;
 const DAY_VI = { mon: "Thứ 2", tue: "Thứ 3", wed: "Thứ 4", thu: "Thứ 5", fri: "Thứ 6", sat: "Thứ 7", sun: "Chủ nhật" };
-const ST_VI = { pending: "Bố mẹ chưa trả lời", approved: "Đồng ý", rejected: "Chưa đồng ý" };
+const ST_VI = { pending: "Bố mẹ chưa trả lời", approved: "Đồng ý", rejected: "Chưa đồng ý",
+                expired: "Hết hạn, bố mẹ chưa trả lời kịp" };
+const BLOCK_TYPE = { blocked_app: "Ứng dụng", blocked_domain: "Trang web" };
 const TASK_VI = { open: "Đang giao", submitted: "Đã báo xong — chờ bố mẹ duyệt", done: "Đã xong, đã được thưởng" };
 
 async function loadTasks() {
@@ -60,6 +91,17 @@ async function loadTasks() {
     }
 }
 
+function shortDate(d) { return d.slice(8) + "/" + d.slice(5, 7); }
+
+// Khoảng đang xem áp cho mọi số liệu của trang: ghi rõ ở từng thẻ. "Hôm nay" khớp với tab
+// "Hôm nay em đã dùng gì" trên máy con
+const rangeText = days => days === 1 ? "hôm nay" : days + " ngày qua";
+function showRange(days) {
+    document.querySelectorAll("[data-range]").forEach(el => { el.textContent = rangeText(days); });
+    document.getElementById("card-daily").hidden = days === 1;
+    document.getElementById("updated").textContent = "Cập nhật lúc " + new Date().toLocaleTimeString("vi-VN");
+}
+
 function stat(label, value) {
     return `<div class="stat"><div class="k">${esc(label)}</div><div class="v">${esc(value)}</div></div>`;
 }
@@ -68,6 +110,8 @@ function rulesHtml(d) {
     const p = d.policy;
     if (!p) return `<p class="muted">${esc(d.hostname)}: chưa có luật.</p>`;
     const items = [];
+    if (d.quota_today != null) items.push(`Hôm nay trên máy này: đã dùng <b>${OGK.minutes(d.usage_today || 0)}</b> / ` +
+        `${OGK.minutes(d.quota_today)} — ` + (d.remaining_today > 0 ? `còn <b>${OGK.minutes(d.remaining_today)}</b>` : `<b>đã hết giờ</b>`));
     items.push(`Ngày thường được dùng <b>${p.weekday_max_minutes} phút</b>` +
         (p.weekend_max_minutes != null ? `, cuối tuần <b>${p.weekend_max_minutes} phút</b>` : "") +
         (p.granted_minutes_today ? ` (hôm nay được cộng thêm ${p.granted_minutes_today} phút)` : ""));
@@ -76,49 +120,94 @@ function rulesHtml(d) {
     if (sch.length) items.push("Giờ không dùng máy: " + sch.map(([k, r]) => `${DAY_VI[k]} ${r}`).join("; "));
     if ((p.blocked_categories || []).length) items.push("Nhóm bị chặn: " + p.blocked_categories.map(c => OGK.CAT_VI[c] || c).join(", "));
     if ((p.blocked_apps || []).length) items.push("Ứng dụng bị chặn: " + p.blocked_apps.map(esc).join(", "));
+    const hashed = Object.keys(p.blocked_app_hashes || {});
+    if (hashed.length) items.push("Ứng dụng bị chặn theo tệp (đổi tên vẫn nhận ra): " + hashed.map(esc).join(", "));
     if ((p.blocked_domains || []).length) items.push("Trang web bị chặn thêm: " + p.blocked_domains.map(esc).join(", "));
     if ((p.allowed_domains || []).length) items.push("Trang luôn được vào: " + p.allowed_domains.map(esc).join(", "));
+    if (Object.keys(p.domain_categories || {}).length) items.push("Trang bố mẹ tự xếp nhóm: " + esc(OGK.siteGroupText(p.domain_categories)));
+    if (/^https?:\/\//i.test(p.school_url || "")) items.push(`Trang web của trường (mở được cả khi máy khóa): ` +
+        `<a href="${esc(p.school_url)}" target="_blank" rel="noopener noreferrer">${esc(p.school_url)}</a>`);
     if (p.safesearch_enabled) items.push("Tìm kiếm an toàn (SafeSearch) đang bật");
     const bud = Object.entries(p.category_budgets || {});
-    if (bud.length) items.push("Thời gian riêng cho từng nhóm mỗi ngày: " + bud.map(([c, m]) => `${OGK.CAT_VI[c] || c} <b>${Number(m)} phút</b>`).join(", "));
+    if (bud.length) items.push("Thời gian riêng cho từng nhóm (ứng dụng và trang web) mỗi ngày: " + bud.map(([c, m]) => `${OGK.CAT_VI[c] || c} <b>${Number(m)} phút</b>`).join(", "));
+    const appBud = Object.entries(p.app_budgets || {});
+    if (appBud.length) items.push("Thời gian riêng cho từng ứng dụng mỗi ngày: " + appBud.map(([a, m]) => `${esc(a)} <b>${Number(m)} phút</b>`).join(", "));
     if ((p.quota_exempt_categories || []).length) items.push("Không tính vào giờ dùng máy: " + p.quota_exempt_categories.map(c => OGK.CAT_VI[c] || c).join(", "));
+    const allowed = [...new Set([...(p.allowed_apps || []), ...Object.keys(p.allowed_app_hashes || {})])];
     if (p.app_allowlist_mode) items.push("Chỉ dùng được các ứng dụng bố mẹ cho phép: " +
-        ((p.allowed_apps || []).length ? p.allowed_apps.map(esc).join(", ") : "(chưa có ứng dụng nào)"));
-    return `<h4>💻 ${esc(d.hostname)}</h4><ul>${items.map(i => `<li>${i}</li>`).join("")}</ul>
+        (allowed.length ? allowed.map(esc).join(", ") : "(chưa có ứng dụng nào)"));
+    return `<h4 class="dev-title">${OGK.icon("laptop", "ico ico-sm")}${esc(d.hostname)}</h4><ul>${items.map(i => `<li>${i}</li>`).join("")}</ul>
         <p class="muted">Luật do ${esc(p.updated_by || "bố mẹ")} đặt, cập nhật ${OGK.formatDate(p.updated_at)}.</p>`;
 }
+
+// Luật mỗi máy có thể khác nhau: em có nhiều máy thì trả lời theo từng máy
+let rules = [];
+document.getElementById("site-form").addEventListener("submit", async e => {
+    e.preventDefault();
+    const box = document.getElementById("site-result");
+    try {
+        const info = await OGK.json("/api/policies/site-group?domain=" + encodeURIComponent(document.getElementById("site-q").value));
+        const say = p => { const s = OGK.siteStatus(info, p);
+            return `nhóm <b>${esc(s.label)}</b>${s.byParent ? " (bố mẹ xếp)" : ""}, ${esc(s.why)}`; };
+        box.innerHTML = rules.length > 1
+            ? `<p><b>${esc(info.domain)}</b></p><ul>${rules.map(d => `<li>Trên máy ${esc(d.hostname)}: ${say(d.policy)}.</li>`).join("")}</ul>`
+            : `<p><b>${esc(info.domain)}</b>: ${say(rules.length ? rules[0].policy : {})}.</p>`;
+    } catch (err) { box.innerHTML = `<p class="muted">${esc(err.message)}</p>`; }
+});
+OGK.siteGroupLists(document.getElementById("site-lists"), () => rules.length === 1 ? rules[0].policy.domain_categories : {});
 
 async function load() {
     if (!CHILD_ID) { document.getElementById("hello").textContent = "Tài khoản chưa gắn với hồ sơ trẻ nào"; return; }
     try {
-        const r = await OGK.json(`/api/children/${CHILD_ID}?days=7&tz_offset_minutes=${OGK.tzOffset()}`);
+        const r = await OGK.json(`/api/children/${CHILD_ID}?days=${document.getElementById("days").value}&tz_offset_minutes=${OGK.tzOffset()}`);
         document.getElementById("hello").textContent = `Xin chào ${r.child_name}!`;
-        const p = r.current_policy;
+        document.getElementById("me-avatar").innerHTML = OGK.avatar(r.child_name, "avatar avatar-lg");
         const used = r.today ? r.today.minutes : 0;
+        // Mỗi máy có hạn mức riêng (U6, AG3): em dùng nhiều máy thì thanh theo máy gần hết giờ nhất,
+        // giống hệt trang bố mẹ xem — không lấy tổng các máy so với hạn mức của 1 máy.
+        const f = r.today_focus;
+        const todayMeter = !f ? OGK.usageMeter(used, null)
+            : OGK.usageMeter(f.usage, f.quota, "Em còn") + (f.multi ? `<p class="muted">Tính theo máy gần hết giờ nhất: ${esc(f.hostname)}.
+                Tổng các máy hôm nay: ${OGK.minutes(used)}.</p>` : "");
         document.getElementById("stats").innerHTML =
-            stat("Hôm nay em đã dùng", OGK.minutes(used)) +
-            (p ? stat("Hạn mức hôm nay", OGK.minutes(p.max_minutes_per_day)) : "") +
-            stat("Lần bị chặn (7 ngày)", String(r.blocked_count || 0));
+            `<div class="stat stat-wide"><div class="k">Hôm nay em đã dùng</div>${todayMeter}</div>` +
+            (r.period_days > 1 ? stat(`Trung bình / ngày (${r.period_days} ngày)`, OGK.minutes(Math.round(r.total_minutes / r.period_days))) : "") +
+            stat("Lần bị chặn " + rangeText(r.period_days), String(r.blocked_count || 0)) +
+            stat("Số máy", String((r.devices || []).length));
         OGK.barChart(document.getElementById("chart-daily"),
-            r.daily.map(d => ({ label: d.date, short: d.date.slice(8) + "/" + d.date.slice(5, 7), value: d.minutes })),
-            { fmt: OGK.minutes, title: "Thời gian dùng máy mỗi ngày", labelHeader: "Ngày", valueHeader: "Thời gian" });
+            r.daily.map(d => ({ label: d.date, short: shortDate(d.date), value: d.minutes })),
+            { fmt: OGK.minutes, title: "Thời gian dùng máy mỗi ngày", labelHeader: "Ngày", valueHeader: "Thời gian",
+              highlightLast: true,
+              refLine: r.current_policy && !(f && f.multi) ? { value: r.current_policy.weekday_max_minutes,
+                  label: "hạn mức ngày thường " + OGK.minutes(r.current_policy.weekday_max_minutes) } : null });
+        OGK.barChart(document.getElementById("chart-weekly"),
+            r.weekly.map(w => ({ label: "Tuần từ " + w.week_start, short: shortDate(w.week_start), value: w.minutes })),
+            { fmt: OGK.minutes, height: 160, title: "Thời gian dùng máy mỗi tuần", labelHeader: "Tuần", valueHeader: "Thời gian" });
+        document.getElementById("top-blocked").innerHTML = (r.top_blocked || []).length
+            ? `<table class="data-table"><thead><tr><th>Loại</th><th>Tên</th><th>Số lần</th></tr></thead><tbody>` +
+              r.top_blocked.map(b => `<tr><td>${esc(BLOCK_TYPE[b.type] || b.type)}</td><td>${esc(b.name)}</td><td>${b.count}</td></tr>`).join("") +
+              "</tbody></table>"
+            : `<p class="muted">Không có lần chặn nào trong khoảng này.</p>`;
         OGK.barChart(document.getElementById("chart-apps"), r.top_apps.map(a => ({ label: a.name, value: a.minutes })),
-            { horizontal: true, fmt: v => Math.round(v) + " phút", title: "Ứng dụng", labelHeader: "Ứng dụng", valueHeader: "Phút" });
+            { horizontal: true, fmt: OGK.minutes, title: "Ứng dụng", labelHeader: "Ứng dụng", valueHeader: "Phút" });
         OGK.barChart(document.getElementById("chart-domains"), r.top_domains.map(d => ({ label: d.name, value: d.visits })),
-            { horizontal: true, fmt: v => v + " lượt", title: "Trang web", labelHeader: "Trang", valueHeader: "Lượt" });
+            { horizontal: true, fmt: v => v + " lần", title: "Trang web", labelHeader: "Trang", valueHeader: "Số lần (mỗi 10 phút tính 1)" });
+        rules = (r.devices || []).filter(d => d.policy);
         document.getElementById("rules").innerHTML = (r.devices || []).map(rulesHtml).join("") || `<p class="muted">Chưa có máy nào.</p>`;
         const reqs = r.requests || [];
         document.getElementById("requests").innerHTML = reqs.length ? "<ul>" + reqs.map(q =>
             q.by_parent ? `<li>${OGK.formatDate(q.created_at)} — bố mẹ cộng thêm ${q.grant_minutes} phút cho em</li>` :
-            `<li>${OGK.formatDate(q.created_at)} — ${q.request_type === "extra_time" ? `xin thêm ${q.extra_minutes} phút` : q.request_type === "task_done" ? `báo xong nhiệm vụ (+${q.extra_minutes} phút)` : q.request_type === "unlock" ? "xin chưa khóa / mở khóa máy" : "báo bị chặn nhầm"}:
+            `<li>${OGK.formatDate(q.created_at)} — ${q.request_type === "extra_time" ? `xin thêm ${q.extra_minutes} phút${q.grant_for ? ` cho ${esc(q.grant_for)}` : ""}` : q.request_type === "task_done" ? `báo xong nhiệm vụ (+${q.extra_minutes} phút)` : q.request_type === "unlock" ? "xin chưa khóa / mở khóa máy" : "báo bị chặn nhầm"}:
              “${esc(q.reason)}” → <b>${esc(ST_VI[q.status] || q.status)}</b>${q.parent_response ? ` — bố mẹ nhắn: “${esc(q.parent_response)}”` : ""}</li>`).join("") + "</ul>"
             : `<p class="muted">Em chưa gửi yêu cầu nào.</p>`;
+        showRange(r.period_days);
         await loadTasks();
     } catch (e) {
         document.getElementById("hello").textContent = "Không tải được: " + e.message;
     }
 }
+document.getElementById("days").addEventListener("change", load);
 load();
-setInterval(load, 60000);
+setInterval(load, 30000);
 </script>
 {% endblock %}

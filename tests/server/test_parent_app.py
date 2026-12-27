@@ -1,7 +1,7 @@
 """Ứng dụng "OGK Phụ huynh" (parent_app/): server chạy trong app của bố mẹ.
 
 - Hai cổng nghe trong CÙNG một event loop: HTTPS cho LAN (máy con chốt SHA-256)
-  + HTTP chỉ loopback cho cửa sổ app (cookie không Secure ở đó, Secure qua HTTPS).
+  + HTTP chỉ loopback cho cửa sổ app (cookie phiên luôn Secure: HTTPS và loopback).
 - /api/server-info: địa chỉ + SHA-256 để ghép máy con (chỉ phụ huynh xem).
 - Đăng ký tài khoản phụ huynh chỉ ngay trên máy bố mẹ.
 - Thông báo tức thì khi con gửi yêu cầu; listener lỗi không làm hỏng API.
@@ -95,10 +95,13 @@ def test_ip_change_warning():
     st = {}
     assert check_ip_change(["192.168.1.5"], st) is None  # lần đầu: chỉ ghi nhớ
     assert check_ip_change(["192.168.1.5", "10.0.0.2"], st) is None  # còn IP cũ
-    warn = check_ip_change(["172.20.10.3"], st)
-    assert warn and "172.20.10.3" in warn and "ghép lại" in warn
-    assert st["lan_ips"] == ["172.20.10.3"]
-    assert check_ip_change([], st) is None  # mất mạng tạm thời: không báo
+    assert check_ip_change(["10.0.0.2", "192.168.1.5"], st) is None  # cắm thêm dây mạng
+    assert check_ip_change([], st) is None  # mất mạng tạm thời: không báo, vẫn nhớ IP cũ
+    warn = check_ip_change(["172.20.10.3", "192.168.56.1"], st)
+    assert warn and "192.168.1.5 sang 172.20.10.3" in warn and "ghép lại" in warn
+    assert check_ip_change(["172.20.10.3", "192.168.56.1"], st) is None  # chỉ báo một lần
+    # Card ảo 192.168.56.1 còn nguyên không có nghĩa là máy con còn vào được
+    assert check_ip_change(["192.168.1.9", "192.168.56.1"], st)
 
 
 # ---------- hai cổng nghe ----------
@@ -114,7 +117,6 @@ def test_dual_listener_tls_pin_and_cookies(temp_db, clean_env, tmp_path):
     clean_env.setenv("OGK_SERVER_PORT", str(lan))
     clean_env.setenv("OGK_PARENT_LOCAL_PORT", str(loc))
     clean_env.setattr(limiter, "enabled", False)
-    clean_env.setattr("server.routers.auth.USE_HTTPS", True)
     _mk_user(temp_db[0], "pa")
 
     th = runner.start_server(wait=30)
@@ -128,12 +130,13 @@ def test_dual_listener_tls_pin_and_cookies(temp_db, clean_env, tmp_path):
             _pinned("00" * 32).get(f"https://127.0.0.1:{lan}/api/health", timeout=5)
 
         form = {"username": "pa", "password": "matkhau-dai-123"}
-        # Loopback HTTP (cửa sổ app): cookie phiên KHÔNG Secure (không thì trình duyệt bỏ)
+        # Loopback HTTP (cửa sổ app): cookie phiên VẪN Secure (S1, spec F5) — trình
+        # duyệt coi 127.0.0.1 là ngữ cảnh an toàn nên vẫn nhận/gửi lại cookie này
         r = requests.post(f"http://127.0.0.1:{loc}/api/auth/login", data=form, timeout=5)
         assert r.status_code == 200, r.text
         cookies = r.headers.get("set-cookie", "")
         assert "ogk_session" in cookies.lower() or "session" in cookies.lower()
-        assert "secure" not in cookies.lower()
+        assert "secure" in cookies.lower()
         # Qua HTTPS (điện thoại trong LAN): cookie Secure
         r = _pinned(fp).post(f"https://127.0.0.1:{lan}/api/auth/login", data=form, timeout=5)
         assert r.status_code == 200 and "secure" in r.headers.get("set-cookie", "").lower()
@@ -166,6 +169,7 @@ def test_lock_from_app_window_reaches_agent_over_https_ws(temp_db, clean_env, tm
     lan, loc = _free_port(), _free_port()
     clean_env.setenv("OGK_SSL_CERT", str(tmp_path / "certs" / "cert.pem"))
     clean_env.setenv("OGK_SSL_KEY", str(tmp_path / "certs" / "key.pem"))
+    clean_env.setenv("OGK_SECRETS_DIR", str(tmp_path / "secrets"))  # không đụng .secrets của dự án
     clean_env.setenv("OGK_SERVER_PORT", str(lan))
     clean_env.setenv("OGK_PARENT_LOCAL_PORT", str(loc))
     clean_env.setattr(limiter, "enabled", False)

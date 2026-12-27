@@ -108,8 +108,8 @@ class EventQueue:
     def app_start(self, app: str):
         return self.record(EVENT_APP_START, app)
 
-    def app_stop(self, app: str, duration_sec: int):
-        return self.record(EVENT_APP_STOP, app, duration_sec)
+    def app_stop(self, app: str, duration_sec: int, ts: Optional[datetime] = None):
+        return self.record(EVENT_APP_STOP, app, duration_sec, ts=ts)
 
     def blocked_app(self, app: str):
         if self._seen_recently(("ba", app), BLOCKED_DEDUP_SECONDS):
@@ -149,9 +149,8 @@ class EventQueue:
     def alert(self, alert_type: str, details: Optional[dict] = None) -> None:
         if alert_type not in ALERT_TYPES:
             return
-        pending = self.cache.get_state("pending_alerts", []) or []
-        pending.append({"type": alert_type, "details": details or {}, "ts": utc_now_iso()})
-        self.cache.set_state("pending_alerts", pending[-MAX_PENDING_ALERTS:])
+        item = {"id": uuid4().hex[:12], "type": alert_type, "details": details or {}, "ts": utc_now_iso()}
+        self.cache.update_state("pending_alerts", lambda p: ((p or []) + [item])[-MAX_PENDING_ALERTS:])
         threading.Thread(target=self._flush_alerts, daemon=True).start()
 
     def _flush_alerts(self):
@@ -163,19 +162,15 @@ class EventQueue:
             self._alert_lock.release()
 
     def _flush_alerts_locked(self):
-        pending = self.cache.get_state("pending_alerts", []) or []
-        remaining = []
-        for i, a in enumerate(pending):
+        for a in self.cache.get_state("pending_alerts", []) or []:
             try:
                 self.client.push_alert(a["type"], a.get("details"), a.get("ts"))
             except Exception as e:
                 logger.debug(f"Chưa gửi được cảnh báo {a['type']}: {e}")
-                remaining = pending[i:]
                 break
-        # Ghi lại phần còn lại (cảnh báo mới thêm trong lúc gửi vẫn được giữ)
-        latest = self.cache.get_state("pending_alerts", []) or []
-        extra = latest[len(pending) :]
-        self.cache.set_state("pending_alerts", remaining + extra)
+            # Bỏ đúng cảnh báo vừa gửi: cảnh báo mới thêm trong lúc gửi vẫn được giữ, kể cả
+            # khi hàng chờ đang đầy (đầy thì phần tử đầu bị đẩy ra, không đếm theo vị trí được)
+            self.cache.update_state("pending_alerts", lambda p, sent=a: [x for x in (p or []) if x != sent])
 
     # ==========================================
     # Đồng bộ lô
@@ -219,9 +214,17 @@ class EventQueue:
             logger.info(f"Đồng bộ {len(pending)} sự kiện: {result}")
         return sent_total
 
-    def flush_now(self):
-        try:
-            self._flush_once()
-            self._flush_alerts()
-        except Exception as e:
-            logger.error(f"Flush trước khi thoát lỗi: {e}")
+    def flush_now(self, timeout: Optional[float] = None):
+        """Gửi nốt trước khi dừng. Quá `timeout` giây thì thôi chờ: phần chưa gửi vẫn nằm
+        trong cache, lần chạy sau gửi tiếp (server bỏ bản trùng theo client_event_id)."""
+
+        def send():
+            try:
+                self._flush_once()
+                self._flush_alerts()
+            except Exception as e:
+                logger.error(f"Flush trước khi thoát lỗi: {e}")
+
+        t = threading.Thread(target=send, daemon=True, name="event-flush-last")
+        t.start()
+        t.join(timeout)

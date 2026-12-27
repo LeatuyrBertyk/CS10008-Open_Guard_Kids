@@ -248,7 +248,7 @@ def test_delete_child_data_siblings_survive(temp_db):
 # ==========================================
 # Endpoint /api/children/{id}/delete-data
 # ==========================================
-def test_delete_data_endpoint_403_for_other_parent(client, temp_db):
+def test_delete_data_endpoint_404_for_other_parent(client, temp_db):
     """Phụ huynh B KHÔNG được xóa dữ liệu trẻ của phụ huynh A (IDOR, spec F5)."""
     TestingSession, engine = temp_db
     a = _mk_parent_and_device(engine, "parenta", "An", "PC-A", "tokA")
@@ -259,7 +259,7 @@ def test_delete_data_endpoint_403_for_other_parent(client, temp_db):
         f"/api/children/{a['child_id']}/delete-data",
         headers={"Authorization": f"Bearer {token_b}"},
     )
-    assert resp.status_code == 403
+    assert resp.status_code == 404
 
     # Trẻ A vẫn còn
     db = TestingSession()

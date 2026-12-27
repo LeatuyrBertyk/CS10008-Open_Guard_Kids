@@ -7,7 +7,7 @@ Thiếu một thứ => cả ngày được dùng.
 Dùng chung cho server (chuẩn hóa khi lưu) và agent (cưỡng chế).
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -114,17 +114,15 @@ def is_time_allowed(policy: dict, now: Optional[datetime] = None) -> tuple[bool,
     idx = slot_index(now)
     if row[idx] != "1":
         start = idx * SLOT_MINUTES
-        # tìm khung được dùng kế tiếp trong ngày để báo cho trẻ
-        nxt = next((i for i in range(idx + 1, SLOTS_PER_DAY) if row[i] == "1"), None)
-        when = (
-            f"{(nxt * SLOT_MINUTES) // 60:02d}:{(nxt * SLOT_MINUTES) % 60:02d}"
-            if nxt is not None
-            else "ngày mai"
-        )
-        return False, (
-            f"Ngoài khung giờ được dùng máy "
-            f"(khung {start // 60:02d}:{start % 60:02d}). Được dùng lại lúc {when}."
-        )
+        # Lúc thật sự được dùng lại: hết khung chặn có thể rơi đúng vào giờ đi ngủ
+        mins = minutes_until_allowed(policy, now)
+        if mins is None:
+            back = "Con chưa được dùng lại trong 24 giờ tới."
+        else:
+            at = now + timedelta(minutes=mins)
+            day = "" if at.date() == now.date() else f" ngày {at:%d/%m}"
+            back = f"Được dùng lại lúc {at:%H:%M}{day}."
+        return False, f"Ngoài khung giờ được dùng máy (khung {start // 60:02d}:{start % 60:02d}). {back}"
     if in_bedtime(now, policy.get("bedtime_start"), policy.get("bedtime_end")):
         return False, (f"Đến giờ đi ngủ ({policy.get('bedtime_start')} - {policy.get('bedtime_end')}).")
     return True, ""
@@ -135,14 +133,27 @@ def is_weekend(now: Optional[datetime] = None) -> bool:
     return day_key(now) in WEEKEND_DAYS
 
 
+def granted_for_day(policy: dict, now: Optional[datetime] = None) -> int:
+    """Phút bố mẹ cộng thêm còn hiệu lực trong ngày `now`.
+
+    Phút cộng chỉ dùng cho đúng ngày bố mẹ duyệt (`granted_date`, ký cùng luật):
+    máy con offline qua nửa đêm vẫn giữ luật cũ, nhưng không được cộng lại số phút
+    đó mỗi ngày. Luật từ server cũ không có ngày → giữ như trước."""
+    policy = policy or {}
+    day = policy.get("granted_date")
+    if day and str(day) != (now or datetime.now()).strftime("%Y-%m-%d"):
+        return 0
+    return int(policy.get("granted_minutes_today", 0) or 0)
+
+
 def quota_for_day(policy: dict, now: Optional[datetime] = None) -> int:
     """Hạn mức (phút) áp cho ngày `now`: ngày thường hay cuối tuần (spec F1)
-    + phút được phụ huynh cộng thêm hôm nay (granted_minutes_today)."""
+    + phút được phụ huynh cộng thêm cho ngày đó."""
     policy = policy or {}
     weekday_q = int(policy.get("weekday_max_minutes", policy.get("max_minutes_per_day", 120)) or 0)
     weekend_q = policy.get("weekend_max_minutes")
     base = int(weekend_q) if (is_weekend(now) and weekend_q is not None) else weekday_q
-    return base + int(policy.get("granted_minutes_today", 0) or 0)
+    return base + granted_for_day(policy, now)
 
 
 def minutes_until_blocked(
@@ -153,8 +164,6 @@ def minutes_until_blocked(
 
     Dùng cho cảnh báo 10/5/1 phút trước giờ khóa theo lịch (spec F1).
     """
-    from datetime import timedelta
-
     now = (now or datetime.now()).replace(second=0, microsecond=0)
     policy = policy or {}
     sched = normalize_schedule(policy.get("schedule") or {})
@@ -163,5 +172,27 @@ def minutes_until_blocked(
         t = now + timedelta(minutes=m)
         row = sched.get(day_key(t), ALL_ALLOWED)
         if row[slot_index(t)] != "1" or in_bedtime(t, bs, be):
+            return m
+    return None
+
+
+def minutes_until_allowed(
+    policy: dict, now: Optional[datetime] = None, horizon_minutes: int = 24 * 60
+) -> Optional[int]:
+    """Ngược với `minutes_until_blocked`: số phút tới lúc hết khoảng bị khóa
+    hiện tại (lịch 7x48 + giờ đi ngủ). 0 = đang được dùng; None = cả
+    `horizon_minutes` tới đều bị khóa.
+
+    Dùng để giới hạn lệnh "Mở khóa" của phụ huynh trong đúng khoảng bị khóa
+    đang diễn ra (vd mở lúc 00:20 thì tới 06:00), không lan sang giờ ngủ tối nay.
+    """
+    now = (now or datetime.now()).replace(second=0, microsecond=0)
+    policy = policy or {}
+    sched = normalize_schedule(policy.get("schedule") or {})
+    bs, be = policy.get("bedtime_start"), policy.get("bedtime_end")
+    for m in range(horizon_minutes + 1):
+        t = now + timedelta(minutes=m)
+        row = sched.get(day_key(t), ALL_ALLOWED)
+        if row[slot_index(t)] == "1" and not in_bedtime(t, bs, be):
             return m
     return None

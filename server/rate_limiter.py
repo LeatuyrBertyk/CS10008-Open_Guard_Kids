@@ -7,11 +7,15 @@ Sử dụng slowapi để chống:
 
 Cấu hình:
 - Login: tối đa 5 lần/phút/IP
-- Heartbeat: tối đa 2 lần/phút/THIẾT BỊ (bình thường chỉ 1 lần/60s)
+- Heartbeat: tối đa 10 lần/phút/THIẾT BỊ (đều đặn 1 lần/60s, thêm nhịp gửi ngay khi
+  khóa, mở khóa, đổi luật, trả lời yêu cầu)
 - Enroll: tối đa 3 lần/giờ/IP
 - Events: tối đa 30 lần/phút/device
 - API chung: 100 lần/phút/IP
 """
+
+import math
+import time
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -79,7 +83,7 @@ limiter = Limiter(
 
 # Giới hạn cụ thể cho từng loại endpoint
 RATE_LIMIT_LOGIN = "5/minute"  # chống brute-force
-RATE_LIMIT_HEARTBEAT = "2/minute"  # chỉ cần 1/phút, 2/min cho buffer
+RATE_LIMIT_HEARTBEAT = "10/minute"  # đều đặn 1/phút + nhịp gửi ngay khi trạng thái đổi
 RATE_LIMIT_ENROLL = "3/hour"  # enroll hiếm khi cần
 RATE_LIMIT_EVENTS = "30/minute"  # batch nhỏ, mỗi batch 1 lần
 RATE_LIMIT_REQUESTS = "10/minute"  # con tạo request
@@ -89,19 +93,35 @@ RATE_LIMIT_AUTH_ME = "30/minute"  # xem thông tin
 # ==========================================
 # Exception handler
 # ==========================================
-async def rate_limit_exceeded_handler(
+def _seconds_until_reset(request: Request) -> int:
+    """Còn bao nhiêu giây thì giới hạn vừa vượt được tính lại (3 lần/giờ → tới 1 giờ)."""
+    try:
+        limit, key = request.state.view_rate_limit
+        reset_at = limiter.limiter.get_window_stats(limit, *key)[0]
+        return max(1, math.ceil(reset_at - time.time()))
+    except Exception:
+        return 60
+
+
+# Hàm thường, KHÔNG async: SlowAPIMiddleware (giới hạn chung) không gọi được hàm async
+# và sẽ lặng lẽ dùng câu trả lời mặc định của thư viện.
+def rate_limit_exceeded_handler(
     request: Request,
     exc: RateLimitExceeded,
 ) -> JSONResponse:
-    """Xử lý khi vượt rate limit - trả 429."""
+    """Xử lý khi vượt rate limit - trả 429 kèm thời gian phải chờ THẬT."""
+    wait = _seconds_until_reset(request)
+    when = f"{wait} giây" if wait < 90 else f"{math.ceil(wait / 60)} phút"
+    text = f"Thử quá nhiều lần. Hãy thử lại sau {when}."
     return JSONResponse(
         status_code=429,
         content={
             "error": "rate_limit_exceeded",
-            "message": f"Quá nhiều yêu cầu. Vui lòng thử lại sau. (giới hạn: {exc.detail})",
-            "retry_after": 60,
+            "detail": text,  # trang web và bộ ghép đôi hiện trường này
+            "message": f"{text} (giới hạn: {exc.detail})",
+            "retry_after": wait,
         },
-        headers={"Retry-After": "60"},
+        headers={"Retry-After": str(wait)},
     )
 
 

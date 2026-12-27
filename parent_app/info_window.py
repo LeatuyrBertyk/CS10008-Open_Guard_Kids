@@ -61,8 +61,9 @@ class InfoWindow:
         tk.Label(
             w,
             text=(
-                "Máy của con phải cùng mạng (Wi-Fi/LAN) với máy này. Nên đặt IP cố định cho máy này\n"
-                "trên router: đổi IP thì máy của con mất kết nối và phải ghép lại."
+                "Máy của con phải cùng mạng (Wi-Fi/LAN) với máy này. Wi-Fi ở quán, trường học thường chặn\n"
+                "các máy thấy nhau: hãy phát Wi-Fi từ điện thoại cho cả hai máy.\n"
+                "Nên đặt IP cố định cho máy này trên router: đổi IP thì phải ghép lại máy của con."
             ),
             justify="left",
             font=("Segoe UI", 9),

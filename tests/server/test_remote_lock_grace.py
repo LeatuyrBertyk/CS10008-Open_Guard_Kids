@@ -1,6 +1,6 @@
 """Khóa máy từ xa có báo trước + yêu cầu 'Xin bố mẹ chưa khóa / mở khóa'."""
 
-from tests.server.test_bugfix_regressions import _setup_child_device
+from tests.server.regression.test_bugfix_regressions import _setup_child_device
 
 
 def _commands(temp_db, did):

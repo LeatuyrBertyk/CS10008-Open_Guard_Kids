@@ -30,9 +30,17 @@ from server.db.models import Request as RequestModel
 from server.db.session import get_db
 from server.permissions import get_child_for_user, get_device_for_user, visible_child_ids
 from server.rate_limiter import limiter
-from server.services import event_service, policy_service, report_service, task_service
+from server.services import (
+    event_service,
+    notice_service,
+    policy_service,
+    report_service,
+    request_expiry,
+    task_service,
+)
 from server.services.audit_service import log_action
 from server.services.ws_manager import send_command, send_notify, send_policy_update, ws_manager
+from server.validation import text_field
 from shared.constants import (
     DEFAULT_PAGE_SIZE,
     EVENT_OVERRIDE_GRANTED,
@@ -51,6 +59,7 @@ router = APIRouter(prefix="/api/devices", tags=["devices"])
 # spec §2.3: mã 8 ký tự, có hạn 10 phút
 ENROLL_CODE_LENGTH = 8
 ENROLL_CODE_TTL_MINUTES = 10
+BAD_ENROLL_CODE = "Mã ghép đôi không hợp lệ, đã dùng, hoặc hết hạn (hạn 10 phút)"
 _ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # không I/L/O/0/1 để dễ đọc
 
 # Lệnh khẩn hợp lệ
@@ -91,8 +100,7 @@ def _effective_policy_dict(db: Session, device: Device) -> Optional[dict]:
     policy = policy_service.get_policy_by_device(db, device.id)
     if not policy:
         return None
-    granted = policy_service.today_granted_minutes(db, device.id)
-    return policy_service.policy_to_dict(policy, extra_minutes=granted)
+    return policy_service.effective_policy_dict(db, policy)
 
 
 # ==========================================
@@ -210,6 +218,17 @@ def list_enroll_codes(
 # ==========================================
 # Agent: ghép đôi + token
 # ==========================================
+def _drop_pending_commands(db: Session, *devices: Device) -> None:
+    """Bỏ lệnh chưa giao (khóa, mở khóa, cộng giờ) khi máy bị gỡ hoặc ghép lại: nếu
+    không, máy vừa ghép lại sẽ bị khóa vì một lệnh của lần ghép trước."""
+    ids = [d.id for d in devices]
+    if ids:
+        db.query(DeviceCommand).filter(
+            DeviceCommand.device_id.in_(ids), DeviceCommand.delivered_at.is_(None)
+        ).delete(synchronize_session=False)
+        db.commit()
+
+
 @router.post("/enroll")
 @limiter.limit(RATE_LIMIT_ENROLL)
 def enroll_device(
@@ -220,10 +239,10 @@ def enroll_device(
 ):
     """Agent gửi mã ghép đôi + device fingerprint; server trả device_id +
     cặp token (access 15 phút, refresh dài hạn) + khóa ký policy riêng."""
-    device_code = (payload.get("device_code") or "").strip().upper()
-    hostname = (payload.get("hostname") or "").strip()[:128]
-    os_version = (payload.get("os_version") or "")[:128]
-    fingerprint = (payload.get("fingerprint") or "").strip().lower()[:64] or None
+    device_code = text_field(payload, "device_code").strip().upper()
+    hostname = text_field(payload, "hostname").strip()[:128]
+    os_version = text_field(payload, "os_version")[:128]
+    fingerprint = text_field(payload, "fingerprint").strip().lower()[:64] or None
 
     if not device_code or not hostname:
         raise HTTPException(status_code=400, detail="Thiếu device_code hoặc hostname")
@@ -235,24 +254,33 @@ def enroll_device(
         .first()
     )
     if not enroll_code:
-        raise HTTPException(
-            status_code=404,
-            detail="Mã ghép đôi không hợp lệ, đã dùng, hoặc hết hạn (hạn 10 phút)",
-        )
+        raise HTTPException(status_code=404, detail=BAD_ENROLL_CODE)
     child = db.query(Child).filter(Child.id == enroll_code.child_id).first()
     if not child:
         raise HTTPException(status_code=404, detail="Hồ sơ trẻ tương ứng với mã không còn tồn tại")
 
-    # Tiêu mã trước (chống dùng 1 mã cho 2 máy song song)
-    enroll_code.used_at = now
+    # Tiêu mã trước (chống dùng 1 mã cho 2 máy song song): hai máy gửi cùng lúc thì chỉ
+    # một câu UPDATE đổi được dòng này
+    parent_id = enroll_code.parent_id
+    taken = (
+        db.query(EnrollCode)
+        .filter(EnrollCode.id == enroll_code.id, EnrollCode.used_at.is_(None))
+        .update({EnrollCode.used_at: now}, synchronize_session=False)
+    )
+    db.commit()
+    if not taken:
+        raise HTTPException(status_code=404, detail=BAD_ENROLL_CODE)
 
     # Ghép lại CÙNG một máy (cùng dấu vân tay) cho CÙNG hồ sơ trẻ → dùng lại
     # bản ghi cũ: giữ luật, lịch sử, nhiệm vụ; không sinh "máy ma" trên dashboard.
     # Các bản ghi khác của máy này (trong phạm vi phụ huynh này) là cũ → thu hồi.
-    device, stale = _same_machine_devices(db, fingerprint, child.id, enroll_code.parent_id)
+    device, stale = _same_machine_devices(db, fingerprint, child.id, parent_id)
     for d in stale:
         revoke_device_tokens(db, d)
+    if stale:
+        request_expiry.expire_stale_requests(db)
     reused = device is not None
+    _drop_pending_commands(db, *stale, *([device] if reused else []))
     if reused:
         # Thu hồi token cũ (kể cả refresh "ân hạn") trước khi cấp cặp mới
         device.token_version = int(device.token_version or 1) + 1
@@ -338,7 +366,7 @@ def refresh_token(request: Request, response: Response, payload: dict, db: Sessi
     except (TypeError, ValueError):
         raise HTTPException(status_code=400, detail="Thiếu device_id")
     try:
-        access, refresh = refresh_device_tokens(db, device_id, payload.get("refresh_token") or "")
+        access, refresh = refresh_device_tokens(db, device_id, text_field(payload, "refresh_token"))
     except RefreshError as e:
         # `code` cho agent phân biệt: chỉ 'device_revoked' mới làm agent tự gỡ
         msg = (
@@ -395,7 +423,17 @@ def _pending_commands(db: Session, device: Device, acked_ids=None) -> List[dict]
         .order_by(DeviceCommand.id)
         .all()
     )
-    return [{"id": c.id, "action": c.action, **(c.payload or {})} for c in rows]
+    # age_seconds: agent hiểu lệnh theo lúc bố mẹ bấm ("+15 phút cho hôm nay" bấm hôm qua
+    # không được tính cho hôm nay), không cần so đồng hồ hai máy
+    return [
+        {
+            "id": c.id,
+            "action": c.action,
+            **(c.payload or {}),
+            "age_seconds": max(0, int((now - c.created_at).total_seconds())),
+        }
+        for c in rows
+    ]
 
 
 @router.post("/heartbeat")
@@ -416,7 +454,7 @@ async def heartbeat(
     """
     try:
         usage_minutes = min(24 * 60, max(0, int(payload.get("usage_minutes_today", 0))))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         usage_minutes = 0
     usage_date = payload.get("usage_date") or datetime.utcnow().date().isoformat()
     agent_version = payload.get("policy_version")
@@ -427,8 +465,13 @@ async def heartbeat(
     # lệnh chờ + agent tự lưu bền, nên không có chuyện heartbeat ghi đè)
     device.is_locked = bool(payload.get("is_locked", False))
     event_service.upsert_daily_usage(db, device, usage_date, usage_minutes)
+    # L18: số phút cuối của các ngày đã qua (máy offline qua nửa đêm)
+    event_service.upsert_usage_history(db, device, usage_date, payload.get("usage_history"))
     acked = payload.get("ack_command_ids")
     commands = _pending_commands(db, device, acked if isinstance(acked, list) else None)
+    request_expiry.expire_stale_requests(db, commit=False)  # NT3: bố mẹ bỏ quên thì con cũng được báo
+    acked = payload.get("ack_notice_ids")
+    notices = notice_service.pending(db, device, acked if isinstance(acked, list) else None)
     db.commit()
 
     policy_dict = _effective_policy_dict(db, device)
@@ -450,6 +493,8 @@ async def heartbeat(
         "new_policy": policy_dict,
         "commands": commands,
         "force_lock": any(c["action"] == CMD_LOCK for c in commands),
+        # Câu trả lời của bố mẹ mà máy con chưa xác nhận đã nhận
+        "notices": notices,
         # F1: nhiệm vụ thưởng giờ hiện trên biểu tượng khay của con
         "tasks": task_service.tasks_for_device(db, device),
     }
@@ -490,6 +535,8 @@ async def remove_device(
     """Gỡ thiết bị: THU HỒI mọi token (spec F5: danh sách thu hồi)."""
     device = get_device_for_user(db, current_user, device_id, write=True)
     revoke_device_tokens(db, device)
+    _drop_pending_commands(db, device)
+    request_expiry.expire_stale_requests(db)  # yêu cầu đang chờ của máy này: không còn ai nhận trả lời
     log_action(
         db,
         username=current_user.username,
@@ -503,6 +550,7 @@ async def remove_device(
         device.id, "Thiết bị đã được gỡ khỏi OGK", "Phụ huynh đã gỡ máy này. Agent sẽ ngừng hoạt động."
     )
     await ws_manager.close_device(device.id)
+    await task_service.push_tasks_to_devices(db, device.child_id)  # việc chờ duyệt vừa mở lại
     return {"ok": True, "device_id": device.id, "revoked": True}
 
 
@@ -510,6 +558,13 @@ async def remove_device(
 # Lệnh khẩn qua WebSocket (< 5 giây)
 # ==========================================
 async def _issue_command(db: Session, device: Device, user: User, action: str, payload: dict) -> dict:
+    if action == CMD_UNLOCK:
+        # Lệnh khóa máy con chưa nhận: bỏ luôn. Để lại thì máy bật lên vẫn làm lệnh khóa cũ
+        db.query(DeviceCommand).filter(
+            DeviceCommand.device_id == device.id,
+            DeviceCommand.action == CMD_LOCK,
+            DeviceCommand.delivered_at.is_(None),
+        ).delete(synchronize_session=False)
     cmd = DeviceCommand(device_id=device.id, action=action, payload=payload, created_by_user_id=user.id)
     db.add(cmd)
     db.commit()
@@ -535,21 +590,7 @@ async def remote_lock_device(
     (khẩn cấp). Bấm "Mở khóa" trong lúc đếm ngược = hủy lệnh khóa.
     """
     device = get_device_for_user(db, current_user, device_id, write=True)
-    payload = {
-        "reason": f"Phụ huynh {current_user.username} khóa máy từ xa",
-        "by": current_user.username,
-        "grace_seconds": grace_seconds,
-    }
-    res = await _issue_command(db, device, current_user, CMD_LOCK, payload)
-    log_action(
-        db,
-        username=current_user.username,
-        action="lock_device",
-        target=f"device:{device.id}",
-        details={**res, "grace_seconds": grace_seconds},
-        ip_address=get_client_ip(request),
-        user_id=current_user.id,
-    )
+    res = await lock_device_command(db, device, current_user, grace_seconds, get_client_ip(request))
     if grace_seconds:
         msg = (
             f"Đã gửi lệnh khóa — con được báo trước, máy sẽ khóa sau {grace_seconds} giây"
@@ -585,20 +626,51 @@ async def remote_unlock_device(
     vô nghĩa, không ghi nhật ký "mở khóa" giả.
     """
     device = get_device_for_user(db, current_user, device_id, write=True)
-    if not device.is_locked and not report_service.lock_pending(db, device):
+    if not needs_unlock(db, device):
         raise HTTPException(status_code=409, detail="Máy đang không bị khóa — không cần mở khóa")
-    res = await _issue_command(db, device, current_user, CMD_UNLOCK, {"by": current_user.username})
+    res = await unlock_device_command(db, device, current_user, get_client_ip(request))
+    return {"ok": True, "device_id": device.id, "is_locked": False, **res}
+
+
+# Dùng chung cho khóa 1 máy (ở trên) và "Khóa mọi máy của con" (routers/children.py)
+async def lock_device_command(db: Session, device: Device, user: User, grace_seconds: int, ip) -> dict:
+    """Ghi lệnh khóa + gửi WS + nhật ký kiểm toán cho 1 máy. Trả {command_id, realtime_sent}."""
+    payload = {
+        "reason": f"Phụ huynh {user.username} khóa máy từ xa",
+        "by": user.username,
+        "grace_seconds": grace_seconds,
+    }
+    res = await _issue_command(db, device, user, CMD_LOCK, payload)
+    log_action(
+        db,
+        username=user.username,
+        action="lock_device",
+        target=f"device:{device.id}",
+        details={**res, "grace_seconds": grace_seconds},
+        ip_address=ip,
+        user_id=user.id,
+    )
+    return res
+
+
+def needs_unlock(db: Session, device: Device) -> bool:
+    """Máy đang khóa hoặc có lệnh khóa đang chờ/đếm ngược."""
+    return bool(device.is_locked) or report_service.lock_pending(db, device)
+
+
+async def unlock_device_command(db: Session, device: Device, user: User, ip) -> dict:
+    res = await _issue_command(db, device, user, CMD_UNLOCK, {"by": user.username})
     event_service.record_server_event(db, device, EVENT_OVERRIDE_GRANTED, subject="unlock")
     log_action(
         db,
-        username=current_user.username,
+        username=user.username,
         action="unlock_device",
         target=f"device:{device.id}",
         details=res,
-        ip_address=get_client_ip(request),
-        user_id=current_user.id,
+        ip_address=ip,
+        user_id=user.id,
     )
-    return {"ok": True, "device_id": device.id, "is_locked": False, **res}
+    return res
 
 
 @router.post("/{device_id}/add-time")

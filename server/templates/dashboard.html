@@ -1,28 +1,43 @@
 {% extends "base.html" %}
-{% block title %}Trang chủ - OGK{% endblock %}
+{% block title %}Tổng quan gia đình - OGK{% endblock %}
 
 {% block content %}
 <div class="dashboard">
-    <h1>Xin chào, {{ current_user.username }}</h1>
-    <p class="subtitle">Mỗi trẻ có thể có nhiều máy. Bấm vào một trẻ để xem báo cáo, đặt luật, ghép thêm máy.</p>
-
-    <div class="card">
-        <h3>Thêm hồ sơ trẻ</h3>
-        <form id="add-child" class="inline-form">
-            <label>Tên gọi<br><input id="child-name" required maxlength="64" placeholder="vd: Bé An"></label>
-            <label>Năm sinh<br><input id="child-year" type="number" min="1990" max="2100" placeholder="2017"></label>
-            <button class="btn-primary" type="submit">Thêm</button>
-        </form>
-        <p class="muted">Năm sinh dùng để chọn luật mặc định theo tuổi (6–11 tuổi: chặn mạng xã hội và nội dung không phù hợp).</p>
+    <div class="page-head">
+        <div>
+            <h1>Tổng quan gia đình</h1>
+            <p class="subtitle" id="today-label">Hôm nay</p>
+        </div>
+        <details class="add-child" id="add-child-box">
+            <summary class="btn-secondary"><svg class="ico ico-sm" aria-hidden="true"><use href="/static/icons.svg#plus"></use></svg>Thêm con</summary>
+            <div class="add-child-panel">
+                <h3>Thêm hồ sơ của con</h3>
+                <form id="add-child" class="inline-form">
+                    <label>Tên gọi<input id="child-name" required maxlength="64" placeholder="vd: Bé An"></label>
+                    <label>Năm sinh<input id="child-year" type="number" min="1990" max="2100" placeholder="2017"></label>
+                    <button class="btn-primary" type="submit">Thêm</button>
+                </form>
+                <p class="muted">Năm sinh dùng để chọn luật mặc định theo tuổi (6–11 tuổi: chặn mạng xã hội và nội dung không phù hợp).</p>
+            </div>
+        </details>
     </div>
 
-    <div id="children" class="device-grid"><p class="loading">Đang tải...</p></div>
+    <div id="children" class="kid-grid"><p class="loading">Đang tải...</p></div>
 
+    <div class="section-head">
+        <h2>Yêu cầu đang chờ</h2>
+        <a href="/requests">Xem tất cả yêu cầu</a>
+    </div>
+    <ul id="pending" class="pending-list"><li class="loading">Đang tải...</li></ul>
+
+    <div class="section-head">
+        <h2>Tài khoản</h2>
+    </div>
     <div class="card" id="security-card">
-        <h3>Bảo mật tài khoản — xác thực hai lớp (TOTP)</h3>
+        <h3>Xác thực hai lớp (TOTP)</h3>
         <p class="muted">Không bắt buộc, nhưng nên bật. Khi bật, đăng nhập cần thêm mã 6 số từ ứng dụng xác thực
             trên điện thoại (Google Authenticator, Microsoft Authenticator...): người biết mật khẩu cũng không
-            vào được. Cài đặt: bấm nút dưới đây rồi quét mã QR bằng điện thoại.</p>
+            vào được.</p>
         <div id="totp-box"><p class="loading">Đang tải...</p></div>
     </div>
 </div>
@@ -31,13 +46,57 @@
 {% block scripts %}
 <script>
 const esc = OGK.escapeHtml;
+const I = OGK.icon;
+
+document.getElementById("today-label").textContent = "Hôm nay, " +
+    new Date().toLocaleDateString("vi-VN", { weekday: "long", day: "numeric", month: "numeric" });
 
 function deviceLine(d) {
-    const st = d.is_online ? '<span class="status-badge badge-online">trực tuyến</span>'
-                           : '<span class="status-badge badge-offline">ngoại tuyến</span>';
-    const lock = d.is_locked ? ' <span class="status-badge badge-rejected">đang khóa</span>' : "";
-    return `<li>💻 <b>${esc(d.hostname)}</b> ${st}${lock}<br>
-        <span class="muted">Hôm nay: ${OGK.minutes(d.usage_today)} · lần cuối: ${OGK.formatDate(d.last_seen)}</span></li>`;
+    const st = d.agent_removed_at ? '<span class="status-badge badge-rejected">Đã gỡ OGK</span>'
+        : d.is_locked ? '<span class="status-badge badge-rejected">Đang khóa</span>'
+        : d.lock_pending ? '<span class="status-badge badge-pending">Sắp khóa</span>'
+        : d.is_online ? '<span class="status-badge badge-online">Trực tuyến</span>'
+        : '<span class="status-badge badge-offline">Ngoại tuyến</span>';
+    return `<li class="dev-row">${I("laptop")}<div class="dev-main">
+        <span class="dev-name">${esc(d.hostname)}</span> ${st}
+        <span class="dev-meta">Hôm nay ${OGK.minutes(d.usage_today)}${d.quota_today == null ? ""
+            : d.remaining_today > 0 ? ` · còn ${OGK.minutes(d.remaining_today)}` : " · đã hết giờ"} · ${d.agent_removed_at ? `OGK bị gỡ ${OGK.ago(d.agent_removed_at)} — bấm "Gỡ" ở trang của con nếu không dùng máy này nữa`
+            : d.last_seen ? `lần cuối ${OGK.ago(d.last_seen)}` : "chưa kết nối"}</span></div></li>`;
+}
+
+// Mỗi máy có hạn mức riêng: con có nhiều máy thì thanh này theo máy gần hết giờ nhất
+function usageBlock(k) {
+    return OGK.usageMeter(k.usage_today, k.quota_today) + (k.today_device
+        ? `<p class="muted">Theo máy gần hết giờ nhất: ${esc(k.today_device)}. Mỗi máy có hạn mức riêng.</p>` : "");
+}
+
+function kidCard(k) {
+    const age = k.birth_year ? `${new Date().getFullYear() - k.birth_year} tuổi` : "";
+    const devs = k.devices || [];
+    const online = devs.filter(d => d.is_online).length;
+    const sub = [age, devs.length ? `${online}/${devs.length} máy trực tuyến` : "Chưa ghép máy"].filter(Boolean).join(" · ");
+    // Máy đã gỡ OGK không nhận lệnh nữa: không tính vào khóa / +15 phút (N2, 17/12)
+    const live = devs.filter(d => d.is_active !== false && !d.agent_removed_at);
+    const anyLocked = live.some(d => d.is_locked || d.lock_pending);
+    const ids = live.map(d => d.id).join(",");
+    const off = live.length ? "" : ' disabled title="OGK đã bị gỡ khỏi máy của con: lệnh không tới được máy"';
+    const actions = devs.length ? `
+        <button class="btn-secondary" data-act="add-time" data-ids="${ids}" data-name="${esc(k.child_name)}"${off}>${I("plus", "ico ico-sm")}15 phút</button>
+        ${anyLocked
+            ? `<button class="btn-secondary" data-act="unlock" data-child="${k.child_id}" data-ids="${ids}" data-name="${esc(k.child_name)}">${I("unlock", "ico ico-sm")}Mở khóa</button>`
+            : `<button class="btn-secondary" data-act="lock" data-child="${k.child_id}" data-ids="${ids}" data-n="${live.length}" data-name="${esc(k.child_name)}"${off}>${I("lock", "ico ico-sm")}${live.length > 1 ? "Khóa mọi máy" : "Khóa"}</button>`}` : "";
+    return `
+    <article class="kid-card" data-child-id="${k.child_id}">
+        <div class="kid-head">${OGK.avatar(k.child_name)}
+            <div><h2><a href="/child/${k.child_id}">${esc(k.child_name)}</a></h2><span class="kid-sub">${esc(sub)}</span></div></div>
+        ${devs.length ? usageBlock(k) + `<div class="week-chart" data-week='${esc(JSON.stringify(k.week || []))}' data-quota="${k.week_quota ?? ""}"></div>` : ""}
+        <ul class="kid-devices">${devs.map(deviceLine).join("")
+            || '<li class="muted">Chưa ghép máy nào. Mở chi tiết để tạo mã ghép cho máy của con.</li>'}</ul>
+        <div class="kid-actions">
+            <a class="btn-primary" href="/child/${k.child_id}">${devs.length ? "Xem chi tiết" : "Ghép máy của con"}</a>
+            ${actions}
+        </div>
+    </article>`;
 }
 
 async function load() {
@@ -45,27 +104,131 @@ async function load() {
     try {
         const kids = await OGK.json("/api/reports/dashboard");
         if (!kids.length) {
-            box.innerHTML = `<div class="empty-state"><p>Chưa có hồ sơ trẻ nào. Thêm hồ sơ ở trên, rồi tạo mã ghép đôi cho máy của trẻ.</p></div>`;
+            box.innerHTML = `<div class="empty-state card">${I("user")}<h3>Chưa có hồ sơ của con</h3>
+                <p>Bấm <b>Thêm con</b> ở trên, rồi mở hồ sơ để tạo mã ghép cho máy của con.</p></div>`;
+            const ab = document.getElementById("add-child-box");
+            if (!ab.dataset.autoOpened) { ab.open = true; ab.dataset.autoOpened = "1"; } // chỉ tự mở lần đầu
             return;
         }
-        box.innerHTML = kids.map(k => `
-            <div class="device-card">
-                <div class="device-header">
-                    <h3>${esc(k.child_name)}</h3>
-                    <span class="muted">${k.birth_year ? (new Date().getFullYear() - k.birth_year) + " tuổi" : ""}</span>
-                </div>
-                <div class="device-body">
-                    <p><b>${OGK.minutes(k.usage_today)}</b> hôm nay trên ${k.device_count} máy</p>
-                    <ul style="list-style:none; margin:8px 0">${k.devices.map(deviceLine).join("") || '<li class="muted">Chưa ghép máy nào</li>'}</ul>
-                </div>
-                <div class="device-actions">
-                    <a class="btn-primary" href="/child/${k.child_id}">Xem chi tiết</a>
-                </div>
-            </div>`).join("");
+        box.innerHTML = kids.map(kidCard).join("");
+        box.querySelectorAll(".week-chart").forEach(el => {
+            const q = el.dataset.quota;
+            OGK.weekChart(el, JSON.parse(el.dataset.week || "[]"), q === "" ? null : Number(q));
+        });
     } catch (e) {
         box.innerHTML = `<p class="error-msg" style="display:block">${esc(e.message)}</p>`;
     }
 }
+
+document.getElementById("children").addEventListener("click", async e => {
+    const b = e.target.closest("button[data-act]");
+    if (!b) return;
+    const ids = (b.dataset.ids || "").split(",").filter(Boolean), act = b.dataset.act, name = b.dataset.name;
+    if (!ids.length) return;
+    const many = Number(b.dataset.n) > 1;
+    if (act === "lock" && !confirm(`Khóa ${many ? `cả ${b.dataset.n} máy` : "máy"} của ${name}?\nCon được báo trước 60 giây để lưu bài, rồi máy khóa.`)) return;
+    b.disabled = true;
+    try {
+        let msg;
+        if (act === "add-time") {
+            for (const id of ids) await OGK.json(`/api/devices/${id}/add-time`, { method: "POST" });
+            msg = `Đã cộng 15 phút cho ${name} hôm nay`;
+        } else {
+            /* Khóa / mở khóa MỌI máy của con: 1 lệnh phía server, mỗi máy vẫn 1 dòng nhật ký */
+            const q = act === "lock" ? "?grace_seconds=60" : "";
+            msg = (await OGK.json(`/api/children/${b.dataset.child}/${act}${q}`, { method: "POST" })).message;
+        }
+        OGK.toast(msg);
+        load();
+    } catch (err) { OGK.toast(err.message, "err"); b.disabled = false; }
+});
+
+/* ---------- Yêu cầu đang chờ: trả lời ngay tại dòng ---------- */
+const REQ = {
+    extra_time: ["clock", "Xin thêm giờ"],
+    report_false_block: ["block", "Báo chặn nhầm"],
+    unlock: ["unlock", "Xin chưa khóa / mở khóa máy"],
+    task_done: ["task", "Đã làm xong nhiệm vụ"],
+};
+
+function pendingItem(r) {
+    const [ic, label] = REQ[r.request_type] || ["info", r.request_type];
+    const grant = (r.request_type === "extra_time" || r.request_type === "task_done") ? (r.extra_minutes || 0) : 0;
+    const extra = r.request_type === "extra_time" ? ` · ${r.extra_minutes} phút`
+        : r.request_type === "task_done" && r.extra_minutes ? ` · thưởng ${r.extra_minutes} phút` : "";
+    const domain = r.grant_for ? ` · ${esc(r.grant_for)}`
+        : r.context && r.context.domain ? ` · ${esc(r.context.domain)}`
+        : r.context && r.context.app ? ` · ${esc(r.context.app)}` : "";
+    return `<li class="pending-item" data-id="${r.id}" data-grant="${grant}">
+        ${OGK.avatar(r.child_name, "avatar avatar-sm")}
+        <div>
+            <div class="pending-title">${I(ic, "ico ico-sm")}${esc(label)}${extra}${domain}</div>
+            <div class="pending-meta">${esc(r.child_name)} trên ${esc(r.device_hostname)} · ${esc(OGK.ago(r.created_at))}</div>
+            <p class="pending-reason">“${esc(r.reason)}”</p>
+        </div>
+        <div class="pending-actions">
+            <button class="btn-small primary" data-do="approve">${I("check", "ico ico-sm")}Đồng ý${grant ? ` +${grant} phút`
+                + (r.grant_for ? ` cho ${esc(r.grant_for)}` : "")
+                : r.allow_target ? ` mở ${esc(r.allow_target)}` : ""}</button>
+            <button class="btn-small" data-do="reject-open">${I("x", "ico ico-sm")}Từ chối</button>
+        </div>
+        <form class="pending-reject" hidden>
+            <input required maxlength="500" placeholder="Nói cho con lý do (bắt buộc)" aria-label="Lý do từ chối">
+            <button class="btn-small danger" type="submit">Gửi từ chối</button>
+            <button class="btn-small" type="button" data-do="reject-cancel">Hủy</button>
+        </form>
+    </li>`;
+}
+
+// Các ô "lý do từ chối" đang mở
+const typing = () => [...document.querySelectorAll("#pending .pending-reject:not([hidden])")];
+
+/* auto = lần tự làm mới 30 giây: bố mẹ đang gõ lý do thì để yên danh sách, vẽ lại sẽ
+ * đóng ô và mất chữ đang gõ. Kiểm cả sau khi chờ server vì ô có thể vừa được mở. */
+async function loadPending(auto = false) {
+    const box = document.getElementById("pending");
+    if (auto && typing().length) return;
+    try {
+        const r = await OGK.json("/api/requests?status=pending&page=1&page_size=6");
+        if (auto && typing().length) return;
+        const items = r.items || [];
+        const kept = typing().map(f => [f.closest(".pending-item").dataset.id, f.querySelector("input").value]);
+        box.innerHTML = items.length ? items.map(pendingItem).join("")
+            : `<li class="empty-state">${I("check")}<span>Không có yêu cầu nào đang chờ.</span></li>`;
+        kept.forEach(([id, text]) => {  // vừa trả lời một yêu cầu khác: mở lại ô đang gõ dở
+            const f = box.querySelector(`.pending-item[data-id="${id}"] .pending-reject`);
+            if (f) { f.hidden = false; f.querySelector("input").value = text; }
+        });
+    } catch (e) {
+        if (auto && typing().length) return;
+        box.innerHTML = `<li class="pending-item"><p class="error-msg" style="display:block">${esc(e.message)}</p></li>`;
+    }
+}
+
+async function respond(li, approved, message) {
+    try {
+        const res = await OGK.json(`/api/requests/${li.dataset.id}/respond`, { method: "POST", body: {
+            approved, response_message: message, grant_minutes: approved ? Number(li.dataset.grant) || 0 : 0 } });
+        const sent = !approved ? "Đã từ chối và gửi lý do cho con"
+            : res.message && res.message.includes(" — ") ? res.message : "Đã đồng ý, con nhận được ngay trên máy";
+        OGK.toast(res.warning ? `${sent}. ${res.warning}` : sent, res.warning ? "err" : "ok");
+        loadPending(); OGK.refreshPending(); load();
+    } catch (err) { OGK.toast(err.message, "err"); loadPending(); }
+}
+
+document.getElementById("pending").addEventListener("click", e => {
+    const b = e.target.closest("button[data-do]");
+    if (!b) return;
+    const li = b.closest(".pending-item"), form = li.querySelector(".pending-reject");
+    if (b.dataset.do === "approve") { b.disabled = true; respond(li, true, "Bố mẹ đồng ý."); }
+    else if (b.dataset.do === "reject-open") { form.hidden = false; form.querySelector("input").focus(); }
+    else if (b.dataset.do === "reject-cancel") { form.hidden = true; }
+});
+document.getElementById("pending").addEventListener("submit", e => {
+    e.preventDefault();
+    const li = e.target.closest(".pending-item");
+    respond(li, false, e.target.querySelector("input").value.trim());
+});
 
 document.getElementById("add-child").addEventListener("submit", async e => {
     e.preventDefault();
@@ -74,17 +237,25 @@ document.getElementById("add-child").addEventListener("submit", async e => {
         await OGK.json("/api/children", { method: "POST", body: {
             name: document.getElementById("child-name").value.trim(), birth_year: y ? Number(y) : null } });
         e.target.reset();
-        OGK.toast("Đã thêm hồ sơ trẻ");
+        document.getElementById("add-child-box").open = false;
+        OGK.toast("Đã thêm hồ sơ của con");
         load();
     } catch (err) { OGK.toast(err.message, "err"); }
 });
+
+// Popover "Thêm con": đóng bằng Esc hoặc bấm ra ngoài (như mọi popover khác)
+const addBox = document.getElementById("add-child-box");
+document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && addBox.open) { addBox.open = false; addBox.querySelector("summary").focus(); }
+});
+document.addEventListener("click", e => { if (addBox.open && !addBox.contains(e.target)) addBox.open = false; });
 
 async function renderTotp() {
     const box = document.getElementById("totp-box");
     let me;
     try { me = await OGK.json("/api/auth/me"); } catch (e) { box.textContent = e.message; return; }
     if (me.totp_enabled) {
-        box.innerHTML = `<p><span class="status-badge badge-approved">Đang bật</span></p>
+        box.innerHTML = `<p><span class="status-badge badge-approved">Đang bật</span> Đăng nhập cần thêm mã 6 số.</p>
             <form id="totp-off" class="inline-form">
                 <label>Mật khẩu<br><input id="off-pass" type="password" required autocomplete="current-password"></label>
                 <label>Mã 6 số<br><input id="off-code" inputmode="numeric" maxlength="7" required style="width:7em"></label>
@@ -144,8 +315,13 @@ async function renderTotp() {
     }
 }
 
-load();
+// Mở /dashboard#security-card từ trang khác: thẻ con và yêu cầu tải sau sẽ đẩy mục xuống,
+// nên cuộn lại một lần khi đã tải xong
+Promise.all([load(), loadPending()]).then(() => {
+    const t = location.hash && document.getElementById(location.hash.slice(1));
+    if (t) t.scrollIntoView();
+});
 renderTotp();
-setInterval(load, 30000);
+setInterval(() => { load(); loadPending(true); }, 30000);
 </script>
 {% endblock %}

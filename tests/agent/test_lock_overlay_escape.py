@@ -79,7 +79,6 @@ def overlay(_root, tmp_path, monkeypatch):
         "is_locked": True,
         "lock_reasons": ["remote"],
         "emergency_contacts": [{"number": "111", "label": "Bảo vệ trẻ em"}],
-        "child_portal_url": "https://10.255.77.207:8000/me",
     }
     ui.state = st
     ov = tray_ui.LockOverlay(ui, st)
@@ -104,14 +103,33 @@ def _press(w, text):
     return False
 
 
-def test_button_opens_child_ogk_page_not_school(overlay):
+def test_button_opens_ogk_board_on_this_machine(overlay, monkeypatch):
+    """25/12 (M2): trước đây mở trang /me, trình duyệt báo không an toàn rồi đòi đăng nhập."""
+    tray_ui, ov, opened = overlay
+    tabs = []
+    monkeypatch.setattr(ov.app, "_open_info", tabs.append)
+    assert _press(ov.win, "Mở bảng OGK của em")
+    assert tabs == [tray_ui.TAB_NOW] and opened == []
+    assert ov._compact_until == 0  # không cần trình duyệt nên màn khóa vẫn phủ kín
+
+
+def test_school_button_opens_parent_set_school_page(overlay):
+    """02/12: thêm lại lối vào trang trường — địa chỉ do bố mẹ nhập ở trang luật."""
     _, ov, opened = overlay
-    texts = _texts(ov.win)
-    assert "Mở trang OGK của em" in texts
-    assert not any("trang trường học)" in t for t in texts)
-    assert _press(ov.win, "Mở trang OGK của em")
-    assert opened == ["https://10.255.77.207:8000/me"]
-    assert ov._compact_until > 0  # thu nhỏ để con dùng trình duyệt
+    st = {**ov.app.state, "school_url": "https://thcs-abc.hcm.edu.vn"}
+    ov.app.state = st
+    ov.update(st)
+    assert {"Mở bảng OGK của em", "Mở trang Tổng đài 111"} <= set(_texts(ov.win))
+    assert _press(ov.win, "Mở trang web của trường")
+    assert opened == ["https://thcs-abc.hcm.edu.vn"]
+    assert ov._compact_until > 0
+
+
+def test_school_button_without_url_opens_blank_browser(overlay):
+    _, ov, opened = overlay
+    ov.update(ov.app.state)  # bố mẹ chưa nhập trang trường
+    assert _press(ov.win, "Mở trình duyệt (trang trường .edu.vn)")
+    assert opened == ["about:blank"]  # con tự gõ trang .edu.vn (DNS lúc khóa cho qua)
 
 
 def test_leaving_browser_while_compact_restores_full_lock(overlay, monkeypatch):
@@ -146,3 +164,24 @@ def test_ogk_dialog_does_not_pause_guard(overlay, monkeypatch):
     monkeypatch.setattr(ov, "_foreground_kind", lambda: "foreign")  # Alt+Tab sang ứng dụng khác
     ov._guard()
     assert calls == ["lift"]
+
+
+def test_bedtime_reason_not_repeated(overlay):
+    """03/12 (U5): khóa vì giờ ngủ thì lý do chỉ hiện ở dòng đỏ, dòng phụ không nhắc lại."""
+    _, ov, _ = overlay
+    reason = "Đến giờ đi ngủ (21:30 - 06:00)."
+    st = {
+        **ov.app.state,
+        "lock_reasons": ["schedule"],
+        "lock_text": reason,
+        "schedule_reason": reason,
+        "usage_minutes_today": 82,
+        "limit_today": 90,
+        "rule_owner": "bo_me",
+    }
+    ov.update(st)
+    texts = _texts(ov.box)  # phần đang hiện; dải nhỏ (chỉ hiện khi mở trình duyệt) có dòng riêng
+    assert sum(t.count("Đến giờ đi ngủ") for t in texts) == 1
+    # khóa vì lý do khác (vd hạn mức) mà đang ngoài giờ: vẫn nói lý do lịch ở dòng phụ
+    ov.update({**st, "lock_reasons": ["quota"], "lock_text": "Đã dùng hết 90 phút của hôm nay"})
+    assert any("Đến giờ đi ngủ" in t and "Hôm nay con đã dùng" in t for t in _texts(ov.win))

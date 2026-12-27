@@ -5,7 +5,7 @@ phản hồi rớt giữa đường thì lệnh khóa của phụ huynh mất h�
 """
 
 from server.rate_limiter import limiter
-from tests.server.test_bugfix_regressions import _login
+from tests.server.regression.test_bugfix_regressions import _login
 from tests.server.test_f5_security import _mk_user
 from tests.server.test_rate_limit_keys import _enroll
 

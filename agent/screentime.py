@@ -16,7 +16,7 @@ Cộng phút (audit #4): tích lũy phần lẻ giây, đủ 60 s mới thành 1
 import logging
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Callable, List, Optional
 
 from agent import clock, lock_state
@@ -107,11 +107,22 @@ class ScreenTimeCounter:
 
     def _loop(self):
         while not self._stop_event.is_set():
+            started_at = clock.local_now()
             try:
                 self._tick()
             except Exception as e:
                 logger.error(f"Lỗi screen time: {e}")
-            self._stop_event.wait(SCREENTIME_CHECK_INTERVAL)
+            self._stop_event.wait(self._seconds_to_next_tick(started_at))
+
+    @staticmethod
+    def _seconds_to_next_tick(started_at: datetime) -> float:
+        """Nghỉ một nhịp, nhưng không ngủ qua lúc sang phút mới: lịch 7×48 và giờ ngủ
+        đổi đúng đầu phút, mà ngoài khung giờ phải khóa trong 5 giây (F1) — còn phải
+        chừa thời gian cho khay hỏi trạng thái rồi vẽ màn khóa. Tính từ lúc lượt kiểm vừa
+        rồi BẮT ĐẦU: nó có thể xét luật ngay trước mốc rồi xong ngay sau mốc."""
+        next_minute = started_at.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        left = (next_minute - clock.local_now()).total_seconds() + 0.05
+        return min(SCREENTIME_CHECK_INTERVAL, max(0.0, left))
 
     def is_user_active(self, sample: dict) -> bool:
         if sample.get("session_locked"):
@@ -230,12 +241,15 @@ class ScreenTimeCounter:
             used = self.cache.get_usage_today()
         now_dt = now_dt or clock.local_now()  # giờ tin cậy, không theo múi giờ Windows
         remaining = self.limit_for(now_dt) - used
-        override = lock_state.override_active(self.cache, now_dt)
+        # Miễn riêng từng lý do (L19): mở khóa giờ ngủ lúc 00:20 không được bỏ
+        # hạn mức của ngày hay giờ ngủ tối nay, và ngược lại.
+        quota_override = lock_state.override_active(self.cache, now_dt)
+        schedule_override = lock_state.schedule_override_active(self.cache, now_dt)
 
-        self._fire_warnings(remaining, now_dt)
+        self._fire_warnings(remaining, now_dt, quota_override)
         if self._policy:
-            self._check_schedule(now_dt, override)
-        self._enforce_grace_and_lock(used, remaining, now_dt, override)
+            self._check_schedule(now_dt, schedule_override)
+        self._enforce_grace_and_lock(used, remaining, now_dt, quota_override)
 
     def _notify_lock_change(self):
         if self.on_lock_change:
@@ -244,28 +258,37 @@ class ScreenTimeCounter:
             except Exception as e:
                 logger.error(f"Lỗi on_lock_change: {e}")
 
-    def _fire_warnings(self, remaining: int, now_dt: datetime):
-        """Cảnh báo tại 10/5/1 phút còn lại (mỗi ngưỡng 1 lần/ngày)."""
+    def _fire_warnings(self, remaining: int, now_dt: datetime, quota_override: bool = False):
+        """Cảnh báo tại 10/5/1 phút còn lại (mỗi ngưỡng 1 lần/ngày; bố mẹ cho thêm
+        giờ thì báo lại các ngưỡng nằm trong phần giờ mới)."""
         cur_day = self._watermark_day(now_dt)
         st = self.cache.get_state("quota_warn_state", {"date": "", "fired": []}) or {}
         if st.get("date") != cur_day:
             st = {"date": cur_day, "fired": []}
         fired: List[int] = st.get("fired", [])
+        limit = self.limit_for(now_dt)
+        prev_limit = st.get("limit")
+        # Chỉ xét khi HẠN MỨC tăng: trừ lại phút không thao tác cũng làm số phút còn
+        # lại nhích lên, nhưng không phải lý do để báo lặp
+        if prev_limit is not None and limit > prev_limit:
+            fired = [th for th in fired if th >= remaining]
         # Các ngưỡng vừa vượt qua: chỉ báo MỘT lần với ngưỡng nhỏ nhất (vd: phụ
         # huynh hạ hạn mức đột ngột còn 1 phút thì không bắn dồn 10/5/1).
         crossed = [th for th in QUOTA_WARNING_THRESHOLDS if remaining <= th and th not in fired]
-        changed = bool(crossed)
+        changed = bool(crossed) or limit != prev_limit
         if crossed:
             fired.extend(crossed)
-            if remaining > 0:  # đã quá hạn thì màn khóa tự giải thích, không cảnh báo
+            # Đã quá hạn thì màn khóa tự giải thích; bố mẹ đã cho dùng tới hết hôm nay thì
+            # không còn "sắp hết giờ"
+            if remaining > 0 and not quota_override:
                 self._warn("quota", remaining, min(crossed))
         if changed:
-            st["fired"] = fired
+            st["fired"], st["limit"] = fired, limit
             self.cache.set_state("quota_warn_state", st)
 
         if not self._policy:
             return
-        mins = minutes_until_blocked(self._policy, now_dt, horizon_minutes=max(QUOTA_WARNING_THRESHOLDS))
+        mins = self.minutes_until_schedule_lock(now_dt, max(QUOTA_WARNING_THRESHOLDS))
         if not mins:
             return
         block_at = (now_dt.replace(second=0, microsecond=0)).timestamp() + mins * 60
@@ -273,13 +296,25 @@ class ScreenTimeCounter:
         ss = self.cache.get_state("sched_warn_state", {"key": "", "fired": []}) or {}
         if ss.get("key") != key:
             ss = {"key": key, "fired": []}
-        sfired = ss["fired"]
-        for th in QUOTA_WARNING_THRESHOLDS:
-            if mins <= th and th not in sfired:
-                sfired.append(th)
-                self._warn("schedule", mins, th)
-                break  # mỗi lần kiểm tra chỉ 1 cảnh báo
+        # Như hạn mức: bật lịch khi chỉ còn 3 phút thì báo một lần, không báo dồn 10 rồi 5
+        crossed = [th for th in QUOTA_WARNING_THRESHOLDS if mins <= th and th not in ss["fired"]]
+        if crossed:
+            ss["fired"].extend(crossed)
+            self._warn("schedule", mins, min(crossed))
         self.cache.set_state("sched_warn_state", ss)
+
+    def minutes_until_schedule_lock(self, now_dt: datetime, horizon: int = 24 * 60) -> Optional[int]:
+        """Số phút tới lúc máy khóa theo lịch (0 = đang ngoài giờ, None = không khóa trong
+        `horizon`). Bố mẹ đang cho dùng ngoài giờ tới lúc nào thì tính từ lúc đó, để con
+        vẫn được báo trước 10/5/1 phút khi quãng này sắp hết."""
+        until = lock_state.schedule_override_until(self.cache)
+        if until is None or until <= now_dt:
+            return minutes_until_blocked(self._policy, now_dt, horizon_minutes=horizon)
+        wait = int((until - now_dt.replace(second=0, microsecond=0)).total_seconds() // 60)
+        if wait > horizon:
+            return None
+        more = minutes_until_blocked(self._policy, until, horizon_minutes=horizon - wait)
+        return None if more is None else wait + more
 
     def _warn(self, kind: str, remaining: int, threshold: int):
         logger.info(f"Cảnh báo {kind}: còn {remaining} phút (ngưỡng {threshold})")
@@ -354,6 +389,3 @@ class ScreenTimeCounter:
 
     def get_minutes_used_today(self) -> int:
         return self.cache.get_usage_today()
-
-    def get_minutes_remaining(self) -> int:
-        return max(0, self.limit_for() - self.get_minutes_used_today())

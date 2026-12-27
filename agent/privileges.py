@@ -38,10 +38,10 @@ def interactive_users() -> Set[str]:
     except ImportError:
         return set()
     out = set()
-    for p in psutil.process_iter(["name", "username"]):
+    for p in psutil.process_iter(["name"]):
         try:
-            if (p.info["name"] or "").lower() == "explorer.exe" and p.info.get("username"):
-                out.add(p.info["username"])
+            if (p.info["name"] or "").lower() == "explorer.exe":
+                out.add(p.username())
         except Exception:
             continue
     return out
@@ -52,6 +52,8 @@ def admin_members() -> Set[str]:
     if os.name != "nt":
         return set()
     ps = (
+        # không có dòng này thì tên có dấu ra sai ("Thắng" → "Th?ng") và không khớp tài khoản nào
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
         "$g=(New-Object System.Security.Principal.SecurityIdentifier('%s'))"
         ".Translate([System.Security.Principal.NTAccount]).Value.Split('\\')[-1];"
         "try { Get-LocalGroupMember -SID '%s' -ErrorAction Stop | %% { $_.Name } }"
@@ -77,4 +79,6 @@ def logged_on_admins() -> List[str]:
     if not users:
         return []
     admins = {_short(n) for n in admin_members()}
+    if not admins:  # nhóm này luôn có ít nhất tài khoản Administrator → chưa đọc được
+        raise RuntimeError("không đọc được nhóm Administrators")
     return sorted(u for u in users if _short(u) in admins)

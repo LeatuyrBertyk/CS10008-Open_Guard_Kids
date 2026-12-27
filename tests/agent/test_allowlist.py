@@ -7,7 +7,7 @@ class TestDomainAllowlist:
     """Test domain allowlist."""
 
     def test_111vn_allowed(self):
-        assert is_domain_allowed("111.vn") is True
+        assert is_domain_allowed("tongdai111.vn") is True
 
     def test_gov_vn_allowed(self):
         assert is_domain_allowed("cantho.gov.vn") is True

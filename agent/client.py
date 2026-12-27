@@ -13,6 +13,7 @@ TLS (spec F5): nếu server_url là https:
 """
 
 import hashlib
+import json
 import logging
 import platform
 import socket
@@ -25,6 +26,7 @@ from typing import Optional
 
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import ProtocolError
 from urllib3.util.retry import Retry
 
 from agent import config as agent_config
@@ -106,10 +108,18 @@ def local_tz_offset_minutes() -> int:
     return int(off.total_seconds() // 60) if off else 0
 
 
+# Việc gửi 2 lần là thành 2 bản (yêu cầu của con) hoặc hỏng (mã ghép đôi dùng 1 lần):
+# chỉ thử lại khi CHƯA kết nối được. Server trả lời chậm hay báo lỗi thì không tự gửi lại.
+SEND_ONCE_PATHS = ("/api/requests", "/api/devices/enroll")
+# Con bấm lại đúng yêu cầu vừa gửi mà chưa rõ kết quả: dùng lại mã cũ trong khoảng này
+REQUEST_ID_REUSE_SECONDS = 600
+
+
 class ServerClient:
     """Client gọi API Server cho 1 thiết bị."""
 
-    def __init__(self, base_url: Optional[str] = None):
+    def __init__(self, base_url: Optional[str] = None, pin: Optional[str] = None):
+        """pin=None: dấu vân tay chứng chỉ đang lưu; '' = không chốt; khác = dùng giá trị này."""
         cfg = agent_config.load_config()
         self.base_url = (base_url or cfg.get("server_url") or "http://127.0.0.1:8000").rstrip("/")
         self.device_id = cfg.get("device_id")
@@ -126,8 +136,9 @@ class ServerClient:
             allowed_methods=None,
         )
         self.verify = True
-        pin = normalize_fingerprint(cfg.get("server_cert_sha256"))
-        if self.base_url.startswith("https://") and pin:
+        pin = normalize_fingerprint(cfg.get("server_cert_sha256") if pin is None else pin)
+        pinned = self.base_url.startswith("https://") and pin
+        if pinned:
             self.session.mount("https://", PinnedAdapter(pin, max_retries=retry))
             self.verify = False  # xác minh bằng dấu vân tay (đã chốt) thay cho CA
             warnings.filterwarnings("ignore", message="Unverified HTTPS request")
@@ -137,6 +148,14 @@ class ServerClient:
                 self.verify = cfg["server_ca_file"]
         self.session.mount("http://", HTTPAdapter(max_retries=retry))
         self.cert_pin = pin
+        once = Retry(total=2, connect=2, read=False, status=0, other=0, backoff_factor=1)
+        for path in SEND_ONCE_PATHS:  # requests chọn adapter có tiền tố dài nhất
+            self.session.mount(
+                self.base_url + path,
+                PinnedAdapter(pin, max_retries=once) if pinned else HTTPAdapter(max_retries=once),
+            )
+        self._request_ids: dict = {}  # nội dung yêu cầu -> (mã, lúc gửi) khi chưa rõ kết quả
+        self._request_ids_lock = threading.Lock()
 
     # ==========================================
     # Helpers
@@ -220,7 +239,15 @@ class ServerClient:
             raise Exception(f"Ghép đôi thất bại ({resp.status_code}): {detail}")
         data = resp.json()
         agent_config.clear_credentials()
-        agent_config.update_config({"device_id": data["device_id"], "child_name": data.get("child_name")})
+        # Ghi địa chỉ + dấu vân tay CÙNG LÚC với mã máy, chỉ khi server đã nhận ghép
+        agent_config.update_config(
+            {
+                "server_url": self.base_url,
+                "server_cert_sha256": self.cert_pin,
+                "device_id": data["device_id"],
+                "child_name": data.get("child_name"),
+            }
+        )
         agent_config.save_credentials({"policy_signing_key": data["policy_signing_key"]})
         self.device_id = data["device_id"]
         self._store_tokens(data)
@@ -238,6 +265,8 @@ class ServerClient:
         policy_version: Optional[int] = None,
         policy_signature: Optional[str] = None,
         ack_command_ids: Optional[list] = None,
+        usage_history: Optional[list] = None,
+        ack_notice_ids: Optional[list] = None,
     ) -> dict:
         payload = {
             "usage_minutes_today": int(usage_minutes_today),
@@ -249,6 +278,12 @@ class ServerClient:
             # Xác nhận đã nhận lệnh (server mới thôi gửi lại)
             "ack_command_ids": list(ack_command_ids or []),
         }
+        if usage_history:
+            # Số phút cuối của các ngày đã qua chưa gửi được (L18)
+            payload["usage_history"] = list(usage_history)
+        if ack_notice_ids:
+            # Câu trả lời của bố mẹ đã hiện cho con (server mới thôi gửi lại)
+            payload["ack_notice_ids"] = list(ack_notice_ids)
         resp = self._auth_request("POST", "/api/devices/heartbeat", json=payload)
         resp.raise_for_status()
         data = resp.json()
@@ -280,15 +315,40 @@ class ServerClient:
     def create_request(
         self, request_type: str, reason: str, extra_minutes: int = 15, context: Optional[dict] = None
     ) -> dict:
+        """Gửi yêu cầu của con: MỘT lần bấm = MỘT yêu cầu.
+
+        Hết giờ chờ thì không biết server đã nhận chưa → báo lỗi cho con, và nếu
+        con bấm lại đúng yêu cầu đó thì gửi cùng `client_request_id` để server
+        nhận ra bản trùng."""
         payload = {
             "request_type": request_type,
             "reason": reason,
             "extra_minutes": extra_minutes,
             "context": context,
         }
-        resp = self._auth_request("POST", "/api/requests", json=payload)
+        key = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+        payload["client_request_id"] = self._request_id_for(key)
+        try:
+            resp = self._auth_request("POST", "/api/requests", json=payload)
+        except requests.ConnectionError as e:
+            if not (e.args and isinstance(e.args[0], ProtocolError)):
+                raise
+            # Server vừa đóng kết nối rảnh đúng lúc gửi: thử lại 1 lần, cùng mã
+            resp = self._auth_request("POST", "/api/requests", json=payload)
+        if resp.status_code < 500:  # đã biết chắc kết quả → lần sau là yêu cầu mới
+            with self._request_ids_lock:
+                self._request_ids.pop(key, None)
         resp.raise_for_status()
         return resp.json()
+
+    def _request_id_for(self, key: str) -> str:
+        now = time.monotonic()
+        with self._request_ids_lock:
+            self._request_ids = {
+                k: v for k, v in self._request_ids.items() if now - v[1] < REQUEST_ID_REUSE_SECONDS
+            }
+            rid = self._request_ids.setdefault(key, (uuid.uuid4().hex, now))[0]
+        return rid
 
     def ping(self) -> bool:
         """Kiểm tra nhanh /api/health: KHÔNG thử lại (cửa sổ ghép đôi không phải chờ ~15 giây)."""

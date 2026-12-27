@@ -29,8 +29,9 @@ from agent import enroll  # noqa: E402
 from agent.paths import is_frozen  # noqa: E402
 
 # Cùng bảng màu với agent/tray_ui.py
-BLUE, GREEN, ORANGE, RED, GREY = "#2c7be5", "#00a36c", "#f5a623", "#e74c3c", "#6b7280"
-TEXT = "#1f2937"
+# Bảng màu Fluent, khớp giao diện web (server/static/style.css)
+BLUE, GREEN, ORANGE, RED, GREY = "#0f6cbd", "#107c10", "#bc4b09", "#c50f1f", "#616161"
+TEXT = "#242424"
 FONT = "Segoe UI"
 WIDTH = 560
 
@@ -233,7 +234,7 @@ class EnrollApp:
             fg="white",
             activebackground=color,
             activeforeground="white",
-            disabledforeground="#e5e7eb",
+            disabledforeground="#e0e0e0",
             relief="flat",
             font=(FONT, 10, "bold"),
             padx=14,
@@ -302,7 +303,7 @@ class EnrollApp:
             height=11,
             wrap="word",
             font=(FONT, 9),
-            bg="#f9fafb",
+            bg="#fafafa",
             relief="solid",
             bd=1,
             padx=8,
@@ -388,6 +389,18 @@ class EnrollApp:
     def _show(self, text: str, color: str = GREY, sticky: bool = False):
         self._sticky = sticky
         self.status.configure(text=text, fg=color)
+        if sticky:
+            self._keep_buttons_on_screen()
+
+    def _keep_buttons_on_screen(self):
+        """Lời báo lỗi vài dòng làm cửa sổ cao thêm: nhích lên để hàng nút không nằm dưới thanh tác vụ."""
+        w = self.root
+        w.update_idletasks()
+        taskbar = int(48 * w.winfo_fpixels("1i") / 96)
+        bottom = w.winfo_rooty() + w.winfo_reqheight()
+        over = bottom - (w.winfo_screenheight() - taskbar)
+        if over > 0 and w.winfo_viewable():
+            w.geometry(f"+{w.winfo_x()}+{max(0, w.winfo_y() - over)}")
 
     # ---------- chạy nền ----------
     def _run_bg(self, work: Callable, done: Callable):
@@ -490,7 +503,7 @@ class EnrollApp:
             self._label(f, line, size=10)
         if s.get("bedtime_start") and s.get("bedtime_end"):
             now = enroll.in_bedtime(s["bedtime_start"], s["bedtime_end"])
-            warn = tk.Frame(f, bg="#fff7e6", padx=10, pady=8)
+            warn = tk.Frame(f, bg="#fdf6f3", padx=10, pady=8)
             warn.pack(fill="x", pady=(10, 4))
             self._label(
                 warn,
@@ -501,7 +514,7 @@ class EnrollApp:
                 )
                 + "Muốn đổi giờ ngủ hoặc hạn mức, mở dashboard → trang của trẻ → Sửa luật.",
                 size=9,
-                fg="#92400e",
+                fg="#8a3707",
             )
         self._label(
             f,

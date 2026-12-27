@@ -67,6 +67,7 @@ if errorlevel 1 (
 )
 reg add "HKLM\SYSTEM\CurrentControlSet\Services\OGKAgent" /v Environment /t REG_MULTI_SZ /d "OGK_AGENT_DATA_DIR=%DATA%" /f >nul
 sc failure OGKAgent reset= 60 actions= restart/5000/restart/10000/restart/30000 >nul
+sc failureflag OGKAgent 1 >nul
 
 echo [6/7] Biểu tượng khay tự chạy khi đăng nhập (mọi người dùng)...
 REM -I (chế độ cô lập): bỏ qua PYTHONPATH/PYTHONSTARTUP của người dùng. Service chỉ

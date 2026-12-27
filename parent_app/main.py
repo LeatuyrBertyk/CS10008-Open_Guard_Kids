@@ -3,6 +3,7 @@
     OGK-PhuHuynh.exe                    máy chủ + biểu tượng khay + mở cửa sổ app
     OGK-PhuHuynh.exe --quit [--silent]  tắt bản đang chạy (dừng máy chủ) — lối tắt "Tắt OGK Phụ huynh";
                                         --silent: không hiện hộp thoại (bộ cài dùng khi cài đè/gỡ)
+    OGK-PhuHuynh.exe --remove-autostart bộ gỡ gọi: xóa mục tự khởi động trỏ tới tệp này ở mọi hồ sơ
     OGK-PhuHuynh.exe --headless         chỉ máy chủ (kiểm thử; --run-seconds N để tự dừng)
     OGK-PhuHuynh.exe --selftest [tệp]   kiểm tra bản build (không mở cổng, không đụng dữ liệu thật)
 
@@ -12,6 +13,7 @@ Mở lần hai khi đang chạy → chỉ mở cửa sổ bảng điều khiển
 import argparse
 import logging
 import os
+import re
 import sys
 import tempfile
 import time
@@ -131,6 +133,72 @@ def ensure_autostart(log) -> None:
                 log.info(f"Đã đặt tự khởi động: {want}")
     except Exception:
         log.exception("Không đặt được tự khởi động (HKCU Run)")
+
+
+def _same_exe(value, exe: str) -> bool:
+    """Giá trị Run (có thể có dấu ngoặc kép / tham số) có trỏ tới đúng tệp `exe` không."""
+    v = str(value or "").strip()
+    if v.startswith('"'):
+        v = v[1:].split('"', 1)[0]
+    else:  # không ngoặc kép: cắt ở ".exe" đứng trước khoảng trắng / cuối chuỗi (thư mục "a.exes" không bị cắt nhầm)
+        m = re.match(r"(.+?\.exe)(?:\s|$)", v, re.IGNORECASE)
+        if m:
+            v = m.group(1)
+    return bool(v) and os.path.normcase(os.path.abspath(v)) == os.path.normcase(os.path.abspath(exe))
+
+
+def remove_autostart_all_users(log, exe=None, winreg=None) -> int:
+    """Gỡ cài (L17): xóa mục Run 'OGKPhuHuynh' trỏ tới ĐÚNG tệp này ở mọi hồ sơ
+    người dùng đang nạp (HKEY_USERS\\<SID>).
+
+    Bộ gỡ chạy với quyền admin — có thể là tài khoản Administrator nhập ở hộp UAC,
+    khác tài khoản của bố mẹ mà ensure_autostart() đã ghi vào. Nên không dựa vào
+    HKCU của bộ gỡ. Mục trỏ tới bản cài khác (thư mục khác) thì giữ nguyên.
+    """
+    if winreg is None:
+        import winreg
+    exe = exe or sys.executable
+    removed, i = 0, 0
+    while True:
+        try:
+            sid = winreg.EnumKey(winreg.HKEY_USERS, i)
+        except OSError:
+            break
+        i += 1
+        if sid.endswith("_Classes"):
+            continue
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_USERS, f"{sid}\\{AUTOSTART_KEY}", 0, winreg.KEY_READ | winreg.KEY_SET_VALUE
+            ) as k:
+                val, _ = winreg.QueryValueEx(k, AUTOSTART_VALUE)
+                if _same_exe(val, exe):
+                    winreg.DeleteValue(k, AUTOSTART_VALUE)
+                    removed += 1
+                    log.info(f"Đã xóa mục tự khởi động của hồ sơ {sid}")
+        except FileNotFoundError:  # hồ sơ không có khóa Run / không có mục của OGK
+            continue
+        except OSError as e:  # AG6: lỗi quyền... không được nuốt im lặng
+            log.warning(f"Không xóa được mục tự khởi động của hồ sơ {sid}: {e}")
+            continue
+    return removed
+
+
+def _uninstall_logger() -> logging.Logger:
+    """Log cho --remove-autostart (AG6). Bản đóng gói không có console nên phải ghi ra tệp.
+
+    Ghi vào %TEMP% của tài khoản chạy bộ gỡ, không dùng setup_logging(): bộ gỡ có thể
+    chạy bằng tài khoản admin khác bố mẹ → không tạo thư mục dữ liệu OGK-PhuHuynh mới ở đó.
+    """
+    log = logging.getLogger("ogk.parent.uninstall")
+    log.setLevel(logging.INFO)
+    try:
+        h = logging.FileHandler(Path(tempfile.gettempdir()) / "OGK-PhuHuynh-uninstall.log", encoding="utf-8")
+        h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s: %(message)s"))
+        log.addHandler(h)
+    except OSError:
+        pass
+    return log
 
 
 def quit_running(silent: bool = False) -> int:
@@ -312,11 +380,22 @@ def main(argv=None) -> int:
     ap.add_argument("--headless", action="store_true")
     ap.add_argument("--quit", action="store_true", help="tắt bản đang chạy")
     ap.add_argument("--silent", action="store_true", help="với --quit: không hiện hộp thoại")
+    ap.add_argument("--remove-autostart", action="store_true", help="bộ gỡ: xóa mục tự khởi động")
     ap.add_argument("--run-seconds", type=float, default=0)
     ap.add_argument("--selftest", nargs="?", const="", default=None, metavar="TỆP_BÁO_CÁO")
     a = ap.parse_args(argv)
     if a.selftest is not None:
         return selftest(a.selftest)
+    if a.remove_autostart:
+        if sys.platform != "win32":
+            return 0
+        log = _uninstall_logger()
+        try:
+            n = remove_autostart_all_users(log)
+            log.info(f"Gỡ cài: đã xóa {n} mục tự khởi động")
+        except Exception:
+            log.exception("Không xóa được mục tự khởi động")
+        return 0
     if a.quit:
         return quit_running(silent=a.silent)
     if a.headless:

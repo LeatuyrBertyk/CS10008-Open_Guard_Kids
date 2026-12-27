@@ -41,7 +41,7 @@ class User(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     username = Column(String(64), unique=True, nullable=False, index=True)
-    # password_hash: lưu bcrypt hash, KHÔNG BAO GIỜ lưu plain text
+    # password_hash: băm scrypt (hash bcrypt cũ vẫn kiểm được), KHÔNG BAO GIỜ lưu mật khẩu gốc
     password_hash = Column(String(255), nullable=False)
     full_name = Column(EncryptedString(), nullable=True)  # AES-GCM (F5)
     # 'parent' | 'admin' | 'child_view' (spec F5: ba vai trò)
@@ -253,6 +253,15 @@ class Policy(Base):
     # Domain miễn chặn (kèm allowlist mặc định)
     allowed_domains = Column(JSON, default=list, nullable=False)
 
+    # Nhóm do bố mẹ tự xếp cho từng trang: {"slither.io": "games"}, thắng bảng phân loại
+    # có sẵn (shared/classification.py). Nullable: DB cũ được ALTER TABLE thêm cột.
+    domain_categories = Column(JSON, nullable=True, default=dict)
+
+    # Trang web của trường (NT6): nút "Mở trang web của trường" trên màn khóa;
+    # tên miền này được phân giải cả khi máy khóa. AES-GCM vì cho biết con học
+    # trường nào (F5). Nullable: DB cũ được ALTER TABLE thêm cột.
+    school_url = Column(EncryptedString(), nullable=True)
+
     # Lịch tuần CHO PHÉP / KHÓA, độ phân giải 30 phút (spec F1: ma trận 7×48)
     # Format: {"mon": "111...1", ..., "sun": "..."} — mỗi ngày 48 ký tự,
     # ký tự i ứng với khung [i*30 phút, (i+1)*30 phút): '1' = được dùng,
@@ -276,6 +285,9 @@ class Policy(Base):
     # hạn mức tổng (vd ["education"] = học tập không giới hạn).
     category_budgets = Column(JSON, nullable=True, default=dict)
     quota_exempt_categories = Column(JSON, nullable=True, default=list)
+    # 2.2: ngân sách RIÊNG từng ứng dụng {"roblox": 60} (phút/ngày), bộ đếm độc lập
+    # với ngân sách nhóm và hạn mức tổng (mẫu Nghị định 147/2024: 60 phút/1 game)
+    app_budgets = Column(JSON, nullable=True, default=dict)
 
     # Giờ đi ngủ (khóa máy hoàn toàn, trừ khẩn cấp)
     bedtime_start = Column(String(5), nullable=True)  # "22:00"
@@ -428,6 +440,8 @@ class Request(Base):
     extra_minutes = Column(Integer, default=15, nullable=False)  # số phút xin thêm
 
     context = Column(EncryptedJSON(), nullable=True)  # thông tin kèm theo (AES-GCM)
+    # Mã do agent đặt cho mỗi lần con bấm gửi: gửi lại vì mạng chậm không tạo bản trùng
+    client_request_id = Column(String(64), nullable=True)
 
     # Trạng thái: pending / approved / rejected
     status = Column(String(16), default="pending", nullable=False, index=True)
@@ -436,6 +450,8 @@ class Request(Base):
     responded_at = Column(DateTime, nullable=True)
     responded_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     parent_response = Column(EncryptedString(), nullable=True)
+    # Thông báo {title, message} chưa được máy con xác nhận (notice_service); đã nhận → NULL
+    child_notice = Column(EncryptedJSON(), nullable=True)
     grant_minutes = Column(Integer, default=0, nullable=False)  # số phút thực sự cộng thêm
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)

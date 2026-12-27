@@ -285,7 +285,9 @@ def test_dns_proxy_port_busy_message(monkeypatch, caplog):
     proxy = dns_proxy.DNSProxy(event_queue=None)
     with caplog.at_level("ERROR"):
         proxy.start(port=53)
-    assert len(proxy.servers) == 1 and proxy.servers[0].tcp  # TCP vẫn được thử
+    # Thiếu 127.0.0.1 UDP thì coi như chưa chạy (sửa 23/12, E2): trỏ DNS của máy về đây là
+    # mất mạng, nên agent chưa đổi DNS và thử mở lại mỗi phút
+    assert proxy.servers == []
     msg = caplog.text
     assert "Administrator" not in msg and "chương trình khác" in msg
 

@@ -10,7 +10,7 @@ Sử dụng:
 """
 
 import asyncio
-from typing import Dict, Set
+from typing import Dict, Optional, Set
 
 from fastapi import WebSocket
 
@@ -65,17 +65,6 @@ class ConnectionManager:
                 # Tự động dọn connection lỗi
                 self.disconnect(ws, device_id)
         return sent
-
-    async def broadcast(self, message: dict) -> int:
-        """Gửi tới tất cả devices đang kết nối.
-
-        Returns:
-            Tổng số connection đã gửi
-        """
-        total = 0
-        for device_id in list(self._connections.keys()):
-            total += await self.send_to_device(device_id, message)
-        return total
 
     async def close_device(self, device_id: int, code: int = 1008) -> None:
         """Đóng mọi kết nối của 1 thiết bị (vd khi bị gỡ/thu hồi token)."""
@@ -140,16 +129,20 @@ async def send_policy_update(device_id: int, policy: dict):
     )
 
 
-async def send_notify(device_id: int, title: str, message: str):
-    """Lệnh: hiển thị thông báo (NT1) cho con."""
-    return await ws_manager.send_to_device(
-        device_id,
-        {
-            "type": "notify",
-            "title": title,
-            "message": message,
-        },
-    )
+async def send_notify(device_id: int, title: str, message: str, notice_id: Optional[int] = None):
+    """Lệnh: hiển thị thông báo (NT1) cho con. notice_id: câu trả lời yêu cầu của con,
+    heartbeat sẽ gửi lại tới khi agent xác nhận (notice_service)."""
+    body = {"type": "notify", "title": title, "message": message}
+    if notice_id is not None:
+        body["notice_id"] = notice_id
+    return await ws_manager.send_to_device(device_id, body)
+
+
+async def send_tasks(device_id: int, tasks: list):
+    """Danh sách nhiệm vụ mới nhất (cùng dạng heartbeat trả về): con thấy nhiệm vụ
+    vừa giao / vừa duyệt ngay, không chờ nhịp heartbeat 60 giây. Agent cũ không biết
+    kiểu tin "tasks" thì bỏ qua (vẫn nhận qua heartbeat như trước)."""
+    return await ws_manager.send_to_device(device_id, {"type": "tasks", "tasks": tasks})
 
 
 async def send_delete_local_data(device_id: int, reason: str = "Phụ huynh yêu cầu"):

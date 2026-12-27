@@ -11,7 +11,8 @@
     OGK.exe --cleanup    (trình gỡ cài đặt gọi)
         Dừng service (service tự trả DNS gốc), trả DNS nếu còn sót, đóng các
         biểu tượng khay đang chạy, xóa service. Gỡ được hoàn toàn — không có cơ
-        chế chống gỡ (danh mục cấm #2).
+        chế chống gỡ (danh mục cấm #2). Khi GỠ HẲN (--uninstalling, không phải
+        cài đè) thì báo server trước để bố mẹ biết ngay (cảnh báo agent_uninstalled).
 
 Lệnh được dựng bằng hàm thuần để test; thao tác thật cần quyền admin.
 """
@@ -40,6 +41,9 @@ SERVICE_DESCRIPTION = (
 # Tự chạy lại sau 5s / 10s / 30s nếu service lỗi; đếm lại sau 60s (giống install_service.bat)
 FAILURE_RESET_SECONDS = 60
 FAILURE_DELAYS_MS = (5000, 10000, 30000)
+# Dừng service gồm trả DNS gốc (PowerShell) và gửi nốt sự kiện: thường vài giây, mất mạng
+# hoặc máy chậm thì lâu hơn. Khởi động lại khi bản cũ chưa dừng hẳn là thất bại.
+STOP_TIMEOUT_SECONDS = 90
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -153,6 +157,9 @@ def register_service(binpath: str) -> None:
             win32service.ChangeServiceConfig2(
                 hs, win32service.SERVICE_CONFIG_FAILURE_ACTIONS, failure_actions()
             )
+            # Mặc định SCM chỉ chạy lại khi tiến trình chết đột ngột; bật cờ này để cả lúc
+            # service tự thoát với mã lỗi (SvcDoRun ném lỗi) cũng được chạy lại
+            win32service.ChangeServiceConfig2(hs, win32service.SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, True)
         finally:
             win32service.CloseServiceHandle(hs)
     finally:
@@ -193,7 +200,7 @@ def start_service(timeout: float = 30) -> bool:
     return _wait_state(win32service.SERVICE_RUNNING, timeout)
 
 
-def stop_service(timeout: float = 30) -> bool:
+def stop_service(timeout: float = STOP_TIMEOUT_SECONDS) -> bool:
     import win32service
     import win32serviceutil
 
@@ -207,9 +214,18 @@ def stop_service(timeout: float = 30) -> bool:
     return _wait_state(win32service.SERVICE_STOPPED, timeout)
 
 
-def restart_service(timeout: float = 30) -> bool:
-    stop_service(timeout)
-    return start_service(timeout)
+def restart_service() -> bool:
+    if not stop_service():
+        logger.error("Service cũ chưa dừng hẳn — vẫn thử khởi động lại")
+    return start_service()
+
+
+def _kill_agent_processes() -> None:
+    for p in other_agent_processes():
+        try:
+            p.kill()
+        except Exception:
+            pass
 
 
 def delete_service() -> None:
@@ -274,26 +290,74 @@ def install() -> int:
     return 0 if ok else 1
 
 
-def cleanup() -> int:
+UNINSTALL_NOTICE_TIMEOUT = 10.0  # giây: mất mạng thì bộ gỡ không phải chờ lâu
+
+
+def notify_uninstalled(timeout: float = UNINSTALL_NOTICE_TIMEOUT) -> bool:
+    """Báo server "phần mềm OGK đang bị gỡ khỏi máy này" (bố mẹ nhận cảnh báo,
+    web ghi "Đã gỡ OGK"). Không chặn việc gỡ: lỗi / hết giờ chờ thì bỏ qua."""
+    import threading
+
+    from agent import config as agent_config
+
+    if not agent_config.is_enrolled():
+        return False
+    box: dict = {}
+
+    def send():
+        try:
+            from agent.client import ServerClient
+            from agent.events import utc_now_iso
+            from shared.constants import ALERT_AGENT_UNINSTALLED
+
+            user = (os.environ.get("USERNAME") or "")[:64]
+            ServerClient().push_alert(ALERT_AGENT_UNINSTALLED, {"user": user} if user else {}, utc_now_iso())
+            box["ok"] = True
+        except Exception as e:
+            box["error"] = e
+
+    t = threading.Thread(target=send, daemon=True, name="uninstall-notice")
+    t.start()
+    t.join(timeout)
+    if box.get("ok"):
+        logger.info("Gỡ cài: đã báo máy chủ của bố mẹ")
+        return True
+    logger.warning(f"Gỡ cài: chưa báo được máy chủ ({box.get('error') or 'hết thời gian chờ'})")
+    return False
+
+
+def cleanup(notify_server: bool = False) -> int:
     from agent.dns_setup import DnsManager
 
     stopped = stop_service()
+    if not stopped:
+        # Service treo: còn chạy thì nó có thể đặt lại DNS 127.0.0.1 sau khi ta trả. Xóa đăng
+        # ký trước rồi mới tắt tiến trình, nếu không SCM coi là lỗi và chạy lại sau 5 giây
+        logger.error("Service không chịu dừng — xóa đăng ký rồi tắt tiến trình")
+        delete_service()
+        _kill_agent_processes()
     try:
         DnsManager().restore_if_needed()
     except Exception as e:
         logger.error(f"Không trả được DNS gốc: {e}")
+    if notify_server:
+        # Sau khi trả DNS gốc: tên máy chủ (nếu có) phân giải được dù proxy đã dừng
+        notify_uninstalled()
     try:
         from agent import browser_policy
 
         browser_policy.remove()
+        left = browser_policy.pending_restore()
+        if left:
+            logger.error(
+                "Gỡ cài: chưa trả lại được chính sách trình duyệt "
+                f"{left} — giá trị gốc vẫn được lưu trong browser_policy.json để trả tay"
+            )
     except Exception as e:
         logger.error(f"Không trả được chính sách trình duyệt: {e}")
-    for p in other_agent_processes():
-        try:
-            p.kill()
-        except Exception:
-            pass
-    delete_service()
+    _kill_agent_processes()
+    if stopped:
+        delete_service()
     logger.info("Đã gỡ phần chạy nền của OGK")
     return 0 if stopped else 1
 

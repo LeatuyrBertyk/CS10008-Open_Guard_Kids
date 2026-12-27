@@ -105,6 +105,11 @@ if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+# Số phiên bản trong đường dẫn CSS/JS (style.css?v=...): đổi theo lần sửa file mới nhất,
+# để trình duyệt/cửa sổ app không dùng bản cũ trong bộ nhớ đệm sau khi cập nhật OGK
+templates.env.globals["static_v"] = str(
+    int(max((f.stat().st_mtime for f in STATIC_DIR.glob("*") if f.is_file()), default=0))
+)
 
 
 # ==========================================
@@ -189,6 +194,9 @@ def _retention_purge_loop():
             db = SessionLocal()
             try:
                 retention_service.purge_expired_data(db)  # tự commit
+                from server.services import request_expiry
+
+                request_expiry.expire_stale_requests(db)  # N2: yêu cầu chưa trả lời kịp
             finally:
                 db.close()
         except Exception as e:
@@ -275,7 +283,10 @@ async def websocket_agent_endpoint(websocket: WebSocket, device_id: int):
     finally:
         db.close()
     if device is None or device.id != device_id:
-        # Từ chối ngay trước accept (hoặc close với 1008 nếu chưa accept được)
+        # AG1: close() TRƯỚC accept() thì Uvicorn thật trả HTTP 403 ở bước bắt tay (chỉ
+        # TestClient mới ra 1008). accept rồi close 1008 → đúng mã đóng như tài liệu ghi;
+        # không gửi dữ liệu nào, agent nhận ConnectionClosed(1008) và thử lại sau 10 giây.
+        await websocket.accept()
         await websocket.close(code=1008, reason="Unauthorized device token")
         return
 
@@ -356,17 +367,15 @@ def _child_page(request: Request, template: str, child_id: int, **ctx):
     Chưa đăng nhập / sai vai trò → chuyển hướng như _page."""
     user = _current_user_from_request(request)
     if user is not None and user.role in _WRITERS:
-        from server.db.models import Child
-        from server.permissions import can_access_child
+        from server.permissions import get_child_for_user
 
         db = next(get_db())
         try:
-            child = db.query(Child).filter(Child.id == child_id).first()
-            allowed = child is not None and can_access_child(user, child, write=True)
+            get_child_for_user(db, user, child_id, write=True)
+        except StarletteHTTPException:
+            return _not_found_page(request)
         finally:
             db.close()
-        if not allowed:
-            return _not_found_page(request)
     return _page(request, template, roles=_WRITERS, child_id=child_id, **ctx)
 
 
@@ -401,7 +410,12 @@ def child_detail_page(request: Request, child_id: int):
 
 @app.get("/child/{child_id}/policy", response_class=HTMLResponse)
 def policy_edit_page(request: Request, child_id: int, device_id: int | None = None):
-    return _child_page(request, "policy_edit.html", child_id, device_id=device_id or 0)
+    from shared.classification import APP_CATEGORIES, CAT_GAMES
+
+    # Nút "Áp mẫu Nghị định 147": mỗi ứng dụng trò chơi OGK nhận diện được → 60 phút/ngày
+    # (bỏ tên có dấu chấm như battle.net — ô ứng dụng không nhận tên giống tên miền)
+    games = sorted(a for a, c in APP_CATEGORIES.items() if c == CAT_GAMES and "." not in a)
+    return _child_page(request, "policy_edit.html", child_id, device_id=device_id or 0, game_apps=games)
 
 
 @app.get("/requests", response_class=HTMLResponse)

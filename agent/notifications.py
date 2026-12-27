@@ -67,6 +67,8 @@ def add(
     rule_updated_at: Optional[str] = None,
     locked: bool = False,
     title: Optional[str] = None,
+    budget_app: Optional[str] = None,
+    budget_category: Optional[str] = None,
 ) -> Optional[dict]:
     key = (kind, subject)
     now = time.monotonic()
@@ -89,6 +91,9 @@ def add(
             "reason": reason,
             "who": who,
             "locked": bool(locked),
+            # đóng vì HẾT GIỜ RIÊNG của ứng dụng / của nhóm → khay mời "Xin thêm giờ cho …"
+            "budget_app": budget_app or None,
+            "budget_category": budget_category or None,
             "timestamp": datetime.now().isoformat(timespec="seconds"),
             "read": False,
         }
@@ -116,6 +121,18 @@ def mark_read(ids: Optional[List[int]] = None) -> int:
         if n:
             _write(path, items)
         return n
+
+
+def purge_before(cutoff: datetime) -> int:
+    """F3: bỏ thông báo cũ hơn thời hạn lưu trữ. Trả số thông báo đã bỏ."""
+    limit = cutoff.isoformat(timespec="seconds")
+    with _lock:
+        path = _path()
+        items = _read(path)
+        keep = [i for i in items if str(i.get("timestamp") or "") >= limit]
+        if len(keep) != len(items):
+            _write(path, keep)
+        return len(items) - len(keep)
 
 
 def clear() -> None:

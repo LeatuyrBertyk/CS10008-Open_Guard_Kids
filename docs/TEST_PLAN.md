@@ -28,7 +28,7 @@ Mỗi mục trong spec có ít nhất một mã test. Cột "Cách" dùng ký hi
 
 | ID | Spec | Cách | Kỳ vọng |
 |---|---|---|---|
-| NT1-a | Khay hệ thống luôn hiển thị khi agent chạy | U (tray_watchdog) + S | Không có khay → agent tự dừng |
+| NT1-a | Khay hệ thống luôn hiển thị khi agent chạy | U (tray_watchdog, test_z18) + S | Không có khay → agent tự dừng; thanh tác vụ từ chối biểu tượng → thêm lại, quá 5 phút thì dừng |
 | NT1-b | Thông báo khi agent khởi động | S | Có `notify` lúc start |
 | NT1-c | Không có chế độ ẩn (cờ/tham số ẩn khay, ẩn dịch vụ) | S (grep) | Không có |
 | NT2-a | Không lưu URL đầy đủ, tiêu đề cửa sổ, phím gõ, ảnh màn hình | S (grep `GetWindowText`, `keyboard`, `ImageGrab`, `url`) + E | Không có |
@@ -43,6 +43,10 @@ Mỗi mục trong spec có ít nhất một mã test. Cột "Cách" dùng ký hi
 | NT6-a | Miễn chặn vĩnh viễn (trường học, 111, cứu hộ) kể cả khi phụ huynh thêm vào blocklist | U + E | Vẫn phân giải |
 | NT6-b | Chế độ allowlist ứng dụng không diệt tiến trình hệ thống, khay OGK hay màn hình khóa | U + S | Không bị diệt |
 | NT6-c | Màn hình khóa không chặn cuộc gọi khẩn cấp (có nút/thông tin 111, 112/113/114/115) | S | Có |
+| NT6-d | Khóa máy không chặn cuộc gọi Zalo tới (chỉ bản Zalo thật, chỉ cửa sổ cuộc gọi) | U (test_vm_fixes_1225) + thử tay với hai tài khoản Zalo | Nghe được; khung chat bị che |
+| NT6-e | Trang trường dùng kho thư viện chung vẫn đủ giao diện khi máy khóa; luật của bố mẹ vẫn thắng | U (test_vm_fixes_1225b) + Edge thật qua bộ lọc | azota.vn lúc khóa giống lúc không khóa |
+| NT6-f | Trang Tổng đài 111 ngừng: con được chỉ gọi thẳng số 111 | U (test_vm_fixes_1225b) | Hiện hộp chỉ dẫn trong ≤ 8 giây |
+| NT4-d | Lúc khóa, địa chỉ máy tự gọi không hiện thông báo; trang con tự mở vẫn có | U (test_vm_fixes_1225b) | Chỉ báo trang con mở |
 
 ## 3. Danh mục cấm
 
@@ -65,7 +69,9 @@ Mỗi mục trong spec có ít nhất một mã test. Cột "Cách" dùng ký hi
 | A6 | Kho cục bộ đặt trong ProgramData, ACL chỉ SYSTEM/Admins ghi | S + M | Mã đặt ACL; dev mode có cảnh báo |
 | A7 | Ghép đôi: mã 8 ký tự, hạn 10 phút, dùng 1 lần, kèm fingerprint, có đồng ý | E | Mã hết hạn hoặc đã dùng → từ chối |
 | A7b | Cửa sổ ghép đôi cho phụ huynh (`agent.enroll_gui`) | U + E + M | Nút Ghép đôi khóa tới khi tích đồng ý và mã đủ 8 ký tự; http tới máy khác bị từ chối (trừ ô lab); lỗi báo bằng tiếng Việt (mã sai/đã dùng, không kết nối, không ghi được dữ liệu); ghép xong cảnh báo nếu đang trong giờ ngủ |
+| A7c | Ghép máy không kết nối được: nói đúng chỗ hỏng | U (test_vm_fixes_1225b) | Phân biệt: máy chưa có mạng, hai máy không thấy nhau (Wi-Fi công cộng), OGK Phụ huynh chưa mở, sai dấu vân tay |
 | A8 | Heartbeat 60 giây; lệch phiên bản → GET /policy | S + E | Hằng số 60; agent lấy chính sách mới |
+| A8b | Mất mạng → bố mẹ bấm khóa → có mạng lại: khóa trong vài giây, có thông báo | U (test_vm_fixes_1225) + E | ≤ 10 giây (đo được 2–3 giây) |
 | A9 | WebSocket: khóa ngay, mở khóa, +15 phút, độ trễ < 5 giây | E | Đo độ trễ < 5 giây |
 | A10 | Ngoại tuyến: áp cache, đếm tiếp, đệm sự kiện, đồng bộ theo lô có idempotency key | E | Không đếm trùng |
 | A11 | Fail-open/closed sau N ngày, có tài liệu | U + S | Đúng lựa chọn đã ghi trong tài liệu |
@@ -79,7 +85,7 @@ Mỗi mục trong spec có ít nhất một mã test. Cột "Cách" dùng ký hi
 | F1-3 | Không tính giờ khi máy khóa hoặc rảnh quá 5 phút; sai số ≤ ±30 giây/giờ | U (mô phỏng 1 giờ) | Sai số ≤ 30 giây |
 | F1-4 | Cảnh báo 10/5/1 phút + ân hạn 60 giây | U | Đúng 3 mốc, mỗi mốc 1 lần |
 | F1-5 | Lùi đồng hồ 3 giờ: quota không tăng, sự kiện bị ghi nhận (thuộc tập type hợp lệ) | U + E | Không reset; có sự kiện |
-| F1-6 | Ngân sách theo nhóm: 2 bộ đếm độc lập | U + E (mồi) | Trò chơi hết thì học tập vẫn chạy |
+| F1-6 | Ngân sách theo nhóm: 2 bộ đếm độc lập, tính cả trang web | U + E (mồi, trình duyệt thật) | Trò chơi hết thì học tập vẫn chạy; xem YouTube trừ vào Giải trí, hết giờ thì trang bị chặn |
 | F1-7 | Thưởng giờ khi hoàn thành nhiệm vụ | U + E | Duyệt → cộng phút hôm nay; IDOR bị chặn |
 
 ## 6. F2 — Lọc
@@ -126,7 +132,7 @@ Mỗi mục trong spec có ít nhất một mã test. Cột "Cách" dùng ký hi
 | F5-6 | TLS 1.2+; agent ghim chứng chỉ và từ chối khi không khớp | U + E (t_https) | Đạt |
 | F5-7 | Token thiết bị 15 phút + refresh; thu hồi khi gỡ thiết bị | U + E | Sau gỡ: token, refresh và WS đều bị từ chối |
 | F5-8 | AES-GCM cho trường nhạy cảm; khóa từ env/DPAPI; băm bí mật thiết bị | S + E (đọc DB thô) | Không có bản rõ |
-| F5-9 | 3 vai trò; kiểm tra sở hữu ở tầng truy vấn (IDOR) | E (quét tự động mọi route có `{id}` bằng tài khoản phụ huynh B) | 403/404 |
+| F5-9 | 3 vai trò; kiểm tra sở hữu ở tầng truy vấn (IDOR) | E (quét tự động mọi route có `{id}` bằng tài khoản phụ huynh B) | 404, giống hệt id không có thật |
 | F5-10 | Đặc quyền cục bộ: trẻ không phải Admin; ACL thư mục cấu hình | S + M | Có kiểm tra và cảnh báo |
 | F5-11 | Không chế độ ẩn; không có khay → agent dừng; tài liệu sử dụng hợp pháp | S + U | Đạt |
 
@@ -168,13 +174,13 @@ Script: `tp_server.py` (36 kiểm tra, quét tự động mọi route ghi/đọc
 | Tiêu chí | Yêu cầu | Đo được |
 |---|---|---|
 | F1-1 quota 3 phút | khóa đúng hạn | hết quota ở 178 giây; khóa ở 239 giây (sau 60 giây ân hạn) |
-| F1-2 ngoài khung giờ | ≤ 5 giây | 0,11 giây (WebSocket) |
+| F1-2 ngoài khung giờ | ≤ 5 giây | 0,11 giây khi bố mẹ sửa lịch (WebSocket); khi giờ tự sang khung cấm: service nhận ra sau tối đa 0,23 giây, màn khóa hiện sau tối đa khoảng 2,2 giây (96 lần đo ngày 23/12; bản build trước đó, lúc 09:42, mất tới 7 giây) |
 | F1-3 sai số đếm | ≤ ±30 giây/giờ | 0 / −30 giây (mô phỏng 1 giờ, có rời máy, đọc bài, khóa màn hình) |
 | F1-4 cảnh báo | 10/5/1 phút + ân hạn 60 giây | đặt quota 3 phút → cảnh báo "3 phút" (gộp 10/5), "1 phút"; đếm ngược 60 giây |
 | A9/F4-2 cộng giờ, khóa, mở khóa | < 5 giây | 0,13 giây / < 1 giây / < 1 giây |
 | F2-4 | ≥ 95%, 0 dương tính giả | 48/50 = 96%; 0/20 |
 | F2-5 | ≥ 200 mục, 6 nhóm | 208 tên miền + 46 ứng dụng + 12 DoH |
-| F5-5 CSRF | mọi route ghi | 19/19 route trả 403 khi thiếu hoặc sai token |
+| F5-5 CSRF | mọi route ghi | 19/19 route trả 403 khi thiếu hoặc sai token (đo lại 24/12/2026, khi đã có thêm API: 21/21) |
 | F5-9 IDOR | mọi route có id | 0 route lộ dữ liệu cho phụ huynh khác |
 | F4-4 audit | mọi thao tác ghi | 10/10 thao tác ghi có audit (ai, IP, cũ → mới) |
 
@@ -182,8 +188,8 @@ Script: `tp_server.py` (36 kiểm tra, quét tự động mọi route ghi/đọc
 
 - Bảng `events` có thêm `id` và `client_event_id` ngoài 7 trường của spec: `client_event_id` là khóa chống trùng mà §2.3 yêu cầu, không chứa dữ liệu cá nhân.
 - Sự kiện chỉnh đồng hồ đi kênh `alerts` riêng, không thêm `type` thứ 10 vào lược đồ sự kiện.
-- `/child/{id}` trả khung HTML (không có dữ liệu) cho người không có quyền; dữ liệu chỉ tải qua API, mà API trả 403.
-- Hạn chế còn lại: bộ đếm **ngân sách theo nhóm** (theo ứng dụng ở cửa sổ trước) vẫn tạm tính 5 phút rảnh đầu tiên (spec không đặt ngưỡng sai số cho bộ đếm này); trang chặn chỉ hiện với http.
+- `/child/{id}` của người khác trả trang 404 (lúc chạy đợt 30/11 còn trả khung HTML không có dữ liệu); API cũng trả 404.
+- Hạn chế còn lại: bộ đếm **ngân sách theo nhóm** (theo ứng dụng và trang web ở cửa sổ trước) vẫn tạm tính 5 phút rảnh đầu tiên (spec không đặt ngưỡng sai số cho bộ đếm này); trang chặn chỉ hiện với http.
 - Cần kiểm thủ công khi cài thật: ACL `C:\ProgramData\OGK` (đặt bằng `icacls` khi cài — xem I3 ở mục bộ cài), tài khoản trẻ không thuộc Administrators, `nslookup` + trình duyệt cho SafeSearch.
 
 ### Bổ sung: cửa sổ ghép đôi cho phụ huynh (A7b)

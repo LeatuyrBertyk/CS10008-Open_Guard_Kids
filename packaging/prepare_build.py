@@ -56,8 +56,11 @@ def make_license(path: Path):
     from shared.version import PRODUCT_NAME, VERSION
 
     text = f"{PRODUCT_NAME} — phiên bản {VERSION}\n\nĐIỀU KIỆN SỬ DỤNG\n{CONSENT_TEXT}\n{LEGAL_NOTE}"
-    text = text.replace("🛡️", "chiếc khiên").replace("(xem docs/LEGAL_USE.md)", "")
-    path.write_text(text.replace("\n", "\r\n"), encoding="utf-8-sig")
+    text = text.replace("🛡️", "chiếc khiên")
+    # Ô điều khoản của Inno Setup cần đúng CRLF. KHÔNG tự thay "\n" → "\r\n" rồi write_text ở
+    # chế độ văn bản: trên Windows nó đổi "\n" lần nữa thành "\r\r\n" → các dòng dính vào nhau.
+    text = text.replace("\r\n", "\n")
+    path.write_text(text, encoding="utf-8-sig", newline="\r\n")
 
 
 def main() -> int:
@@ -67,7 +70,7 @@ def main() -> int:
     make_icon(OUT / "ogk_parent.ico", "#2f9e44", "#51b968")
     for name in ("ogk.iss", "ogk_parent.iss"):
         iss = (ROOT / "packaging" / name).read_text(encoding="utf-8")
-        (OUT / name).write_text(iss, encoding="utf-8-sig")
+        (OUT / name).write_text(iss, encoding="utf-8-sig", newline="\r\n")  # Inno Setup: CRLF rõ ràng
     print(f"Đã tạo tài nguyên build trong {OUT}")
     return 0
 

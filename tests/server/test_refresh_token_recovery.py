@@ -8,7 +8,7 @@ và dừng hẳn. Trẻ tự đọc được refresh token cũng gây ra đúng 
 
 from datetime import datetime, timedelta
 
-from tests.server.test_bugfix_regressions import _login
+from tests.server.regression.test_bugfix_regressions import _login
 from tests.server.test_f5_security import _mk_user
 
 

@@ -6,6 +6,8 @@ hai, KHÔNG phải URL đầy đủ". Hàm `registrable_domain` rút gọn một
 (`youtube.com`), có xử lý các hậu tố 2 cấp phổ biến (`edu.vn`, `co.uk`...).
 """
 
+import re
+
 # Hậu tố công cộng 2 cấp hay gặp (rút gọn từ Public Suffix List — đủ cho
 # phạm vi đồ án; tên miền dưới các hậu tố này giữ 3 nhãn).
 _TWO_LEVEL_SUFFIXES = frozenset(
@@ -113,3 +115,71 @@ def looks_like_domain(text: str) -> bool:
     host = t.split("/", 1)[0].split(":", 1)[0].rstrip(".")
     labels = host.split(".")
     return len(labels) >= 2 and all(labels) and labels[-1] in _COMMON_TLDS
+
+
+# Nhãn tên miền hợp lệ (sau khi chuyển IDN sang dạng xn--)
+_LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
+
+
+def clean_domain(raw) -> str:
+    """Tên miền do phụ huynh gõ → dạng dùng để so khớp; '' nếu không phải tên miền.
+
+    'https://www.tiktok.com/@abc' → 'tiktok.com'; '*.youtube.com' → 'youtube.com';
+    'youtube' (thiếu đuôi), '192.168.1.1' (bộ lọc DNS không thấy địa chỉ IP) → ''.
+    """
+    host = normalize_domain(str(raw or "")).lstrip("*.")
+    try:
+        host = host.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return ""
+    labels = host.split(".")
+    if len(labels) < 2 or not all(_LABEL.match(x) for x in labels) or labels[-1].isdigit():
+        return ""
+    return host
+
+
+def clean_school_url(raw) -> str:
+    """Chuẩn hóa "trang web của trường" do phụ huynh nhập (nút trên màn khóa).
+
+    'thcs-abc.hcm.edu.vn' → 'https://thcs-abc.hcm.edu.vn'; '' → '' (xóa).
+    Chỉ nhận http/https tới một TÊN MIỀN (không IP, không user:pass@) — địa
+    chỉ này được truyền cho trình duyệt và cho qua bộ lọc DNS lúc máy khóa.
+    Sai → ValueError (câu tiếng Việt cho phụ huynh).
+    """
+    from urllib.parse import urlsplit, urlunsplit
+
+    t = str(raw or "").strip()
+    if not t:
+        return ""
+    bad = ValueError("trang web của trường phải là địa chỉ web, vd thcs-abc.hcm.edu.vn hoặc https://azota.vn")
+    if len(t) > 300 or any(c.isspace() or ord(c) < 32 for c in t):
+        raise bad
+    if "://" not in t:
+        t = "https://" + t
+    try:
+        p = urlsplit(t)
+        port = p.port
+    except ValueError:
+        raise bad
+    if p.scheme.lower() not in ("http", "https") or "@" in p.netloc:
+        raise bad
+    host = (p.hostname or "").rstrip(".")
+    try:
+        host = host.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        raise bad
+    labels = host.split(".")
+    if len(labels) < 2 or not all(_LABEL.match(x) for x in labels) or labels[-1].isdigit():
+        raise bad  # thiếu đuôi tên miền, ký tự lạ, hoặc là địa chỉ IP
+    netloc = host + (f":{port}" if port else "")
+    return urlunsplit((p.scheme.lower(), netloc, p.path, p.query, p.fragment))
+
+
+def school_host(url) -> str:
+    """Tên miền của trang trường (bỏ 'www.') để bộ lọc DNS cho qua; '' nếu
+    không có hoặc không hợp lệ. 'https://www.azota.vn/abc' → 'azota.vn'."""
+    try:
+        u = clean_school_url(url)
+    except ValueError:
+        return ""
+    return normalize_domain(u) if u else ""

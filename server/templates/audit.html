@@ -18,9 +18,9 @@
 
     <div id="log"><p class="loading">Đang tải...</p></div>
     <div class="inline-form" style="margin-top:12px">
-        <button class="btn-small" id="prev">← Mới hơn</button>
+        <button class="btn-small" id="prev"><svg class="ico ico-sm" aria-hidden="true"><use href="/static/icons.svg#back"></use></svg>Mới hơn</button>
         <span id="pageinfo" class="muted"></span>
-        <button class="btn-small" id="next">Cũ hơn →</button>
+        <button class="btn-small" id="next">Cũ hơn<svg class="ico ico-sm" aria-hidden="true"><use href="/static/icons.svg#chevron"></use></svg></button>
     </div>
 </div>
 {% endblock %}
@@ -47,6 +47,7 @@ const ACTION_VI = {
     tray_unavailable: "Không hiện được biểu tượng → agent tự dừng",
     tray_restarted: "Biểu tượng khay bị tắt → đã tự chạy lại",
     child_account_admin: "Cảnh báo: tài khoản dùng máy có quyền Administrator",
+    agent_uninstalled: "Cảnh báo: phần mềm OGK bị gỡ khỏi máy",
 };
 const REQUEST_VI = { extra_time: "xin thêm giờ", report_false_block: "báo bị chặn nhầm",
     unlock: "xin mở khóa máy", task_done: "báo làm xong nhiệm vụ" };
@@ -98,6 +99,7 @@ const DETAIL_VI = {
     tray_unavailable: d => d.reason ? `Lý do: ${d.reason}` : "",
     tray_restarted: d => n(d.attempt) ? `Lần chạy lại thứ ${n(d.attempt)}` : "",
     child_account_admin: d => d.user ? `Tài khoản Windows: ${d.user}` : "",
+    agent_uninstalled: d => d.user ? `Người gỡ (tài khoản Windows): ${d.user}` : "",
 };
 // Khóa nội bộ không có ý nghĩa với người đọc
 const HIDDEN = new Set(["changes", "command_id", "realtime_sent", "policy_version", "child_id", "device_ids",

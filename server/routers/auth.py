@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from server import totp
 from server.auth import (
     clear_session_cookies,
+    cookie_secure_for,
     create_session,
     get_client_ip,
     get_current_user,
@@ -22,19 +23,40 @@ from server.auth import (
     validate_password_strength,
     verify_password,
 )
-from server.config import REGISTER_LOCAL_ONLY, SESSION_HOURS, USE_HTTPS
+from server.config import REGISTER_LOCAL_ONLY, SESSION_HOURS
 from server.db.models import User
 from server.db.session import get_db
 from server.rate_limiter import RATE_LIMIT_AUTH_ME, limiter
 from server.services.audit_service import log_action
+from server.validation import text_field
 from shared.constants import RATE_LIMIT_LOGIN, ROLE_PARENT
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
+def registration_form(payload: dict) -> dict:
+    """Kiểm tra tên và mật khẩu TRƯỚC giới hạn 5 lần/giờ (dependency chạy trước limiter):
+    gõ mật khẩu ngắn vài lần không làm phụ huynh bị khóa đăng ký cả giờ."""
+    username = text_field(payload, "username").strip()
+    password = text_field(payload, "password")
+    if not (3 <= len(username) <= 64) or not username.replace("_", "").replace(".", "").isalnum():
+        raise HTTPException(status_code=400, detail="Tên đăng nhập 3–64 ký tự (chữ, số, . _)")
+    validate_password_strength(password)
+    return {
+        "username": username,
+        "password": password,
+        "full_name": text_field(payload, "full_name").strip() or None,
+    }
+
+
 @router.post("/register")
 @limiter.limit("5/hour")
-def register(request: Request, response: Response, payload: dict, db: Session = Depends(get_db)):
+def register(
+    request: Request,
+    response: Response,
+    form: dict = Depends(registration_form),
+    db: Session = Depends(get_db),
+):
     """Phụ huynh tự đăng ký tài khoản (vai trò parent).
 
     Ứng dụng "OGK Phụ huynh" bật OGK_REGISTER_LOCAL_ONLY: chỉ đăng ký được ngay
@@ -44,18 +66,13 @@ def register(request: Request, response: Response, payload: dict, db: Session = 
         raise HTTPException(
             status_code=403, detail="Chỉ tạo được tài khoản phụ huynh ngay trên máy cài OGK Phụ huynh"
         )
-    username = (payload.get("username") or "").strip()
-    password = payload.get("password") or ""
-    full_name = (payload.get("full_name") or "").strip() or None
-    if not (3 <= len(username) <= 64) or not username.replace("_", "").replace(".", "").isalnum():
-        raise HTTPException(status_code=400, detail="Tên đăng nhập 3–64 ký tự (chữ, số, . _)")
-    validate_password_strength(password)
+    username = form["username"]
     if db.query(User).filter(User.username == username).first():
         raise HTTPException(status_code=409, detail="Tên đăng nhập đã tồn tại")
     user = User(
         username=username,
-        password_hash=hash_password(password),
-        full_name=full_name,
+        password_hash=hash_password(form["password"]),
+        full_name=form["full_name"],
         role=ROLE_PARENT,
         is_active=True,
     )
@@ -92,7 +109,12 @@ def login(
     API client dùng Bearer.
     """
     ip = get_client_ip(request)
-    user = db.query(User).filter(User.username == form_data.username).first()
+    # Bàn phím điện thoại hay tự thêm dấu cách sau tên. Thử đúng chữ đã gõ trước, vì tài
+    # khoản tạo từ bản cũ có thể có dấu cách thật.
+    user = (
+        db.query(User).filter(User.username == form_data.username).first()
+        or db.query(User).filter(User.username == form_data.username.strip()).first()
+    )
 
     if user and is_locked_out(user):
         log_action(
@@ -131,6 +153,13 @@ def login(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tài khoản đã bị vô hiệu hóa")
 
     if user.totp_enabled:
+        if not totp.readable(user.totp_secret):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Không đọc được khóa xác thực hai lớp của tài khoản này (khóa mã hóa trên máy chủ "
+                "đã đổi). Trên máy cài OGK Phụ huynh, bấm chuột phải vào biểu tượng khiên → “Tắt xác thực "
+                "hai lớp (mất điện thoại)”, rồi đăng nhập lại.",
+            )
         if not (otp or "").strip():
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -157,7 +186,7 @@ def login(
 
     register_successful_login(db, user, form_data.password)
     raw, sess = create_session(db, user, ip=ip)
-    set_session_cookies(response, raw, sess.csrf_token, secure=USE_HTTPS and request.url.scheme == "https")
+    set_session_cookies(response, raw, sess.csrf_token, secure=cookie_secure_for(request))
 
     log_action(
         db,
@@ -207,9 +236,9 @@ def change_password(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if not verify_password(payload.get("old_password") or "", current_user.password_hash):
+    if not verify_password(text_field(payload, "old_password"), current_user.password_hash):
         raise HTTPException(status_code=400, detail="Mật khẩu cũ không đúng")
-    new = payload.get("new_password") or ""
+    new = text_field(payload, "new_password")
     validate_password_strength(new)
     current_user.password_hash = hash_password(new)
     # Đổi mật khẩu => thu hồi mọi phiên khác
@@ -320,7 +349,7 @@ def totp_disable(
     """Tắt: cần CẢ mật khẩu và mã hiện tại (phiên bị lộ không đủ để tắt)."""
     if not current_user.totp_enabled:
         raise HTTPException(status_code=400, detail="Xác thực hai lớp chưa bật")
-    if not verify_password(payload.get("password") or "", current_user.password_hash):
+    if not verify_password(text_field(payload, "password"), current_user.password_hash):
         raise HTTPException(status_code=400, detail="Mật khẩu không đúng")
     step = totp.verify(current_user.totp_secret, payload.get("code"), current_user.totp_last_step)
     if step is None:

@@ -33,21 +33,25 @@ PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Trang bị chặn — OGK</title>
 <style>
- body{{font-family:Segoe UI,Arial,sans-serif;background:#f4f6fb;color:#1f2937;margin:0;padding:16px}}
- .card{{max-width:640px;margin:40px auto;background:#fff;border-radius:12px;padding:28px;
-       box-shadow:0 2px 12px rgba(0,0,0,.08)}}
- h1{{font-size:1.4rem;margin:0 0 12px}} .domain{{font-family:Consolas,monospace;background:#eef2ff;
-       padding:2px 6px;border-radius:4px}} .muted{{color:#6b7280;font-size:.9rem}}
- .sos{{margin-top:20px;padding:12px;background:#fef2f2;border-radius:8px}}
- @media (prefers-color-scheme: dark){{body{{background:#111827;color:#e5e7eb}}
-   .card{{background:#1f2937}} .domain{{background:#312e81}} .sos{{background:#3f1d1d}}}}
+ body{{font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;font-size:15px;line-height:1.5;
+       background:#f5f5f5;color:#242424;margin:0;padding:16px}}
+ .card{{max-width:640px;margin:40px auto;background:#fff;border-radius:8px;padding:28px 32px;
+       box-shadow:0 1px 2px rgba(0,0,0,.10),0 2px 8px rgba(0,0,0,.06)}}
+ h1{{font-size:1.5rem;font-weight:600;margin:0 0 14px}}
+ .domain{{font-family:"Cascadia Mono",Consolas,monospace;background:#f5f5f5;border:1px solid #e0e0e0;
+       padding:1px 6px;border-radius:4px}} .muted{{color:#616161;font-size:.9rem}}
+ .sos{{margin-top:20px;padding:12px 14px;background:#fdf3f4;border:1px solid #eeacb2;border-radius:6px}}
+ @media (prefers-color-scheme: dark){{body{{background:#1a1a1a;color:#fff}}
+   .card{{background:#292929;box-shadow:0 1px 2px rgba(0,0,0,.4),0 2px 8px rgba(0,0,0,.28)}}
+   .domain{{background:#1f1f1f;border-color:#3d3d3d}} .muted{{color:#c2c2c2}}
+   .sos{{background:#3b0509;border-color:#8e192e}}}}
 </style></head><body><div class="card">
-<h1>🛡️ Trang này đang bị chặn</h1>
+<h1><svg width="28" height="28" viewBox="0 0 24 24" aria-hidden="true" style="vertical-align:-6px;margin-right:8px"><path d="M12 2 3.5 5.4v6.2c0 5.2 3.5 9.3 8.5 10.4 5-1.1 8.5-5.2 8.5-10.4V5.4L12 2Z" fill="#107c10"/><path d="m8.3 12 2.5 2.5 4.9-5" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Trang này đang bị chặn</h1>
 <p>Trang <span class="domain">{domain}</span> không mở được trên máy này.</p>
 <p><b>Lý do:</b> {reason}</p>
 <p class="muted">Luật do <b>{owner}</b> đặt{updated}.</p>
 <p>Nếu con nghĩ bị chặn nhầm hoặc cần trang này để học: bấm chuột phải vào biểu tượng
-🛡️ ở khay hệ thống → <b>"Con nghĩ bị chặn nhầm"</b>. Bố mẹ sẽ nhận được yêu cầu.</p>
+chiếc khiên xanh ở khay hệ thống → <b>"Con nghĩ bị chặn nhầm"</b>. Bố mẹ sẽ nhận được yêu cầu.</p>
 <div class="sos">Cần giúp đỡ? Luôn gọi được: <b>111</b> (Tổng đài bảo vệ trẻ em) ·
 <b>113</b> Công an · <b>114</b> Cứu hỏa · <b>115</b> Cấp cứu</div>
 </div></body></html>"""

@@ -31,6 +31,14 @@ def _key(secret: str) -> bytes:
     return base64.b32decode(s + "=" * (-len(s) % 8))
 
 
+def readable(secret: Optional[str]) -> bool:
+    """False nếu bí mật trong DB không giải mã được (khóa dữ liệu của máy chủ đã đổi)."""
+    try:
+        return bool(_key(secret))
+    except ValueError:
+        return False
+
+
 def hotp(secret: str, counter: int) -> str:
     digest = hmac.new(_key(secret), struct.pack(">Q", counter), hashlib.sha1).digest()
     off = digest[-1] & 0x0F
@@ -51,7 +59,7 @@ def verify(
 ) -> Optional[int]:
     """Trả bước thời gian khớp (để lưu chống phát lại) hoặc None nếu sai/đã dùng."""
     code = "".join(ch for ch in str(code or "") if ch.isdigit())
-    if len(code) != DIGITS or not secret:
+    if len(code) != DIGITS or not readable(secret):
         return None
     step = current_step(now)
     for s in range(step - WINDOW, step + WINDOW + 1):

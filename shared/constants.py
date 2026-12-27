@@ -39,7 +39,8 @@ REQUEST_TIMEOUT_SECONDS = 10
 # ==========================================
 RATE_LIMIT_DEFAULT = "100/minute"  # mặc định cho mọi endpoint
 RATE_LIMIT_LOGIN = "5/minute"  # chống brute-force
-RATE_LIMIT_HEARTBEAT = "2/minute"  # chỉ cần 1/phút
+# Đều đặn 1 lần/phút, thêm các nhịp gửi ngay khi khóa / mở / đổi luật / trả lời yêu cầu
+RATE_LIMIT_HEARTBEAT = "10/minute"
 RATE_LIMIT_ENROLL = "3/hour"  # enroll hiếm khi
 RATE_LIMIT_EVENTS = "30/minute"  # batch events
 RATE_LIMIT_REQUESTS = "10/minute"  # con tạo request
@@ -119,12 +120,8 @@ LOCAL_TOKEN_FILE = "local_token.txt"
 # ==========================================
 # Đường dẫn file
 # ==========================================
-AGENT_CONFIG_FILE = "agent/config.json"
 AGENT_LOCAL_DB = "agent/local_cache.db"
 SERVER_DB_FILE = "server/ogk.db"
-SERVER_LOG_FILE = "server/server.log"
-AGENT_LOG_FILE = "agent/agent.log"
-TRAY_STATE_FILE = "agent/tray_state.json"
 
 # ==========================================
 # Roles
@@ -132,7 +129,6 @@ TRAY_STATE_FILE = "agent/tray_state.json"
 ROLE_PARENT = "parent"
 ROLE_ADMIN = "admin"
 ROLE_CHILD_VIEW = "child_view"  # spec F5: vai trò child-view (chỉ đọc)
-ROLES = (ROLE_PARENT, ROLE_ADMIN, ROLE_CHILD_VIEW)
 
 # ==========================================
 # Loại sự kiện (spec F3 - TẬP ĐÓNG, BẮT BUỘC)
@@ -180,6 +176,7 @@ ALERT_LOCAL_DATA_DELETED = "local_data_deleted"
 ALERT_TRAY_UNAVAILABLE = "tray_unavailable"
 ALERT_TRAY_RESTARTED = "tray_restarted"  # khay mất → service tự chạy lại
 ALERT_CHILD_IS_ADMIN = "child_account_admin"  # spec F5: tài khoản của trẻ là Administrators
+ALERT_AGENT_UNINSTALLED = "agent_uninstalled"  # bộ gỡ cài báo trước khi gỡ (máy ảo 17/12)
 ALERT_TYPES = frozenset(
     {
         ALERT_CLOCK_TAMPER,
@@ -189,6 +186,7 @@ ALERT_TYPES = frozenset(
         ALERT_TRAY_UNAVAILABLE,
         ALERT_TRAY_RESTARTED,
         ALERT_CHILD_IS_ADMIN,
+        ALERT_AGENT_UNINSTALLED,
     }
 )
 
@@ -198,6 +196,12 @@ ALERT_TYPES = frozenset(
 REQUEST_PENDING = "pending"
 REQUEST_APPROVED = "approved"
 REQUEST_REJECTED = "rejected"
+# Bố mẹ chưa trả lời kịp (NT3: con vẫn nhận được phản hồi, không treo "đang chờ" mãi)
+REQUEST_EXPIRED = "expired"
+# xin thêm giờ / xin mở khóa: chỉ có nghĩa trong NGÀY gửi → hết hạn lúc nửa đêm
+REQUEST_DAY_BOUND_TYPES = ("extra_time", "unlock")
+# báo chặn nhầm / báo xong nhiệm vụ: còn ý nghĩa vài ngày → hết hạn sau 7 ngày
+REQUEST_MAX_PENDING_DAYS = 7
 
 # ==========================================
 # Offline / fail-closed (spec §2.3 - quyết định của nhóm)
@@ -212,6 +216,9 @@ OFFLINE_FAIL_CLOSED_DAYS = 7
 # Thời hạn lưu trữ dữ liệu (spec F3: 90 ngày, có tác vụ tự động xóa)
 # ==========================================
 DATA_RETENTION_DAYS = 90
+
+# NT5: con xem được cùng các khoảng báo cáo như trang của bố mẹ (ngày)
+CHILD_REPORT_DAYS = (7, 14, 30)
 
 # Chu kỳ chạy tác vụ purge định kỳ (giây) - mặc định 1 lần/ngày
 RETENTION_PURGE_INTERVAL_SECONDS = 24 * 60 * 60

@@ -163,10 +163,31 @@ def revoke_session(db: Session, sess: UserSession) -> None:
     db.commit()
 
 
+def cookie_secure_for(request) -> bool:
+    """Cookie phiên có cờ Secure không (spec F5, S1).
+
+    - HTTPS (điện thoại/máy khác trong LAN) → Secure.
+    - HTTP tới loopback (127.0.0.1 / localhost / ::1 — cửa sổ app "OGK Phụ
+      huynh") → VẪN Secure: trình duyệt coi loopback là ngữ cảnh an toàn nên
+      nhận và gửi lại cookie Secure ở đó (đã kiểm với Edge).
+    - HTTP thường qua mạng (chỉ chế độ dev) → không Secure, nếu không trình
+      duyệt bỏ cookie và không đăng nhập được.
+    """
+    import ipaddress
+
+    if request.url.scheme == "https":
+        return True
+    host = (request.url.hostname or "").strip("[]").lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def set_session_cookies(response, raw_token: str, csrf_token: str, secure: Optional[bool] = None) -> None:
-    """secure=None → theo USE_HTTPS. Router truyền theo giao thức THẬT của yêu cầu:
-    ứng dụng "OGK Phụ huynh" mở dashboard qua http://127.0.0.1 (chỉ loopback),
-    cookie gắn cờ Secure sẽ bị trình duyệt bỏ qua ở đó; qua mạng (https) vẫn Secure."""
+    """secure=None → theo USE_HTTPS. Router truyền `cookie_secure_for(request)`."""
     if secure is None:
         secure = USE_HTTPS
     max_age = SESSION_HOURS * 3600

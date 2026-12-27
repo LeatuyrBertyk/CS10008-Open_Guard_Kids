@@ -1,9 +1,16 @@
 # Bộ kiểm thử F2: 50 tên miền PHẢI bị chặn với chính sách mặc định 6–11 tuổi
-# (chặn nhóm 'Mạng xã hội' + 'Không phù hợp lứa tuổi').
-# Nhóm 'không phù hợp' CHỈ dùng tên miền MÔ PHỎNG trung tính dưới TLD .example
-# (RFC 2606, không bao giờ phân giải được) — KHÔNG có tên miền người lớn thật.
+# (chặn nhóm 'Mạng xã hội' + 'Không phù hợp lứa tuổi'; điểm cuối DoH luôn chặn).
+# Theo nhóm của phụ lục đề bài:
+#   - Mạng xã hội       : 25 (phụ lục gợi ý ≥ 8)
+#   - Tên miền mô phỏng : 20 (phụ lục gợi ý ≥ 10). CHỈ tên TRUNG TÍNH dưới TLD
+#     .example (RFC 2606, không bao giờ phân giải được): không có tên miền người
+#     lớn thật, tên cũng không gợi nội dung
+#   - Điểm cuối DoH     : 5
 # Cố ý có 2 mạng xã hội KHÔNG nằm trong bảng phân loại (mastodon.social, kik.com)
 # để đo tỉ lệ thực tế thay vì tự khớp 100%.
+# Nhóm 'Giáo dục' (20), 'Giải trí phù hợp lứa tuổi' (10) và 'Trò chơi' (7) ở
+# các tệp f2_education.txt, f2_entertainment.txt, f2_games.txt.
+# --- Mạng xã hội (25) ---
 www.facebook.com
 m.facebook.com
 fb.com
@@ -29,6 +36,7 @@ www.linkedin.com
 www.quora.com
 mastodon.social
 www.kik.com
+# --- Tên miền mô phỏng trung tính (20) ---
 khongphuhop-sim-01.example
 khongphuhop-sim-02.example
 khongphuhop-sim-03.example
@@ -49,8 +57,9 @@ khongphuhop-sim-17.example
 khongphuhop-sim-18.example
 khongphuhop-sim-19.example
 khongphuhop-sim-20.example
-www.bao-luc-mo-phong.example
-co-bac-mo-phong.example
-cdn.ruou-bia-mo-phong.example
-thuoc-la-mo-phong.example
-m.noi-dung-18-mo-phong.example
+# --- Điểm cuối DNS-over-HTTPS (5) ---
+dns.google
+cloudflare-dns.com
+dns.quad9.net
+doh.opendns.com
+dns.adguard.com

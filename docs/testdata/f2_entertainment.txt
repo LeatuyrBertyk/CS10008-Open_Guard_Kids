@@ -1,0 +1,14 @@
+# Bộ kiểm thử F2 (phụ lục đề bài): 10 tên miền GIẢI TRÍ PHÙ HỢP LỨA TUỔI.
+# Chính sách mặc định 6–11 tuổi KHÔNG chặn nhóm Giải trí (chỉ tính giờ),
+# nên cả 10 phải được phép (kiểm tra dương tính giả ngoài nhóm giáo dục).
+# Kênh video thiếu nhi, trang truyện tranh / sách thiếu nhi.
+www.youtubekids.com
+www.cartoonnetwork.com
+www.nickjr.com
+www.disney.com
+www.pixar.com
+www.lego.com
+vtv.vn
+vtvgo.vn
+kimdong.com.vn
+comic.vn

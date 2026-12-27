@@ -97,7 +97,7 @@ def get_my_audit_log(
 @router.get("/agent/usage-stats")
 def get_my_usage_stats(
     days: int = Query(7, ge=1, le=30),
-    tz_offset_minutes: int = Query(0, ge=-720, le=840),
+    tz_offset_minutes: Optional[int] = Query(None, ge=-720, le=840),
     db: Session = Depends(get_db),
     device=Depends(get_device_or_401),
 ):

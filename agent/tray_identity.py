@@ -120,6 +120,102 @@ def verify_caller(client_address: Tuple[str, int], server_port: int) -> bool:
     return ok
 
 
+# ==========================================
+# Mỗi phiên đăng nhập chỉ một khay
+# ==========================================
+TRAY_MUTEX = "Local\\OGK-Tray"  # Local\ = riêng từng phiên đăng nhập
+_ERROR_ACCESS_DENIED, _ERROR_ALREADY_EXISTS = 5, 183
+_mutex_handle = None  # giữ tới khi khay thoát
+
+
+def _create_tray_mutex() -> bool:
+    """True nếu khay này là khay đầu tiên của phiên (hoặc không xác định được)."""
+    global _mutex_handle
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateMutexW.restype = wintypes.HANDLE
+        k32.CreateMutexW.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
+        ctypes.set_last_error(0)
+        handle = k32.CreateMutexW(None, False, TRAY_MUTEX)
+        err = ctypes.get_last_error()
+    except Exception as e:
+        logger.debug(f"Không tạo được mutex của khay: {e}")
+        return True
+    if err == _ERROR_ALREADY_EXISTS:
+        k32.CloseHandle(wintypes.HANDLE(handle))
+        return False
+    if not handle:
+        return err != _ERROR_ACCESS_DENIED
+    _mutex_handle = handle
+    return True
+
+
+def _session_of(pid: int) -> Optional[int]:
+    try:
+        import ctypes
+
+        sid = ctypes.c_ulong()
+        if ctypes.windll.kernel32.ProcessIdToSessionId(int(pid), ctypes.byref(sid)):
+            return int(sid.value)
+    except Exception:
+        pass
+    return None
+
+
+def tray_pids(session: Optional[int]) -> List[int]:
+    """PID các khay THẬT đang chạy trong một phiên đăng nhập."""
+    names = {agent_exe().name.lower()} if is_frozen() else {"python.exe", "pythonw.exe"}
+    out = []
+    try:
+        import psutil
+
+        for p in psutil.process_iter(["name", "pid"]):
+            pid = p.info["pid"]
+            if (
+                (p.info["name"] or "").lower() in names
+                and pid != os.getpid()
+                and _session_of(pid) == session
+                and is_genuine_tray(pid)[0]
+            ):
+                out.append(pid)
+    except Exception as e:
+        logger.debug(f"Không liệt kê được khay đang chạy: {e}")
+    return out
+
+
+def other_tray_pids() -> List[int]:
+    return tray_pids(_session_of(os.getpid()))
+
+
+def another_tray_running() -> bool:
+    """Phiên này đã có khay khác chưa (nháy đúp 2 lần, mục Run + service cùng chạy
+    khay lúc máy thức dậy). Tên mutex ai cũng tạo được, nên phải thấy khay thật rồi
+    mới nhường: không để ai chặn được biểu tượng OGK (NT1)."""
+    return not _create_tray_mutex() and bool(other_tray_pids())
+
+
+def _stop_stale_trays(session: int) -> None:
+    """Khay cũ còn chạy mà không báo gì nữa (bị treo): đóng trước, nếu không khay mới
+    thấy đã có khay thì tự thoát."""
+    import psutil
+
+    for pid in tray_pids(session):
+        try:
+            p = psutil.Process(pid)
+            p.terminate()
+            p.wait(timeout=5)
+            logger.warning(f"Đã đóng khay cũ không còn phản hồi (pid={pid})")
+        except psutil.NoSuchProcess:
+            pass
+        except Exception as e:
+            logger.warning(f"Không đóng được khay cũ (pid={pid}): {e}")
+
+
 def launch_tray() -> bool:
     """Chạy lại khay trong phiên của người dùng đang đăng nhập.
 
@@ -136,6 +232,7 @@ def launch_tray() -> bool:
 
             session = win32ts.WTSGetActiveConsoleSessionId()
             if session not in (0, 0xFFFFFFFF) and _in_session0():
+                _stop_stale_trays(session)
                 token = win32ts.WTSQueryUserToken(session)
                 env = win32profile.CreateEnvironmentBlock(token, False)
                 si = win32process.STARTUPINFO()

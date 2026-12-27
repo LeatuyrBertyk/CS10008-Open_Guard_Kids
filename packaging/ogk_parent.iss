@@ -102,6 +102,9 @@ Filename: "{app}\OGK-PhuHuynh.exe"; Description: "{cm:OpenApp}"; Flags: postinst
 [UninstallRun]
 ; Tắt gọn trước (dừng Uvicorn, đóng SQLite), taskkill chỉ là dự phòng
 Filename: "{app}\OGK-PhuHuynh.exe"; Parameters: "--quit --silent"; Flags: runhidden waituntilterminated; RunOnceId: "OGKParentQuit"
+; L17: [Registry] uninsdeletevalue chỉ xóa HKCU của tài khoản chạy bộ gỡ; app tự ghi Run vào HKCU
+; của tài khoản bố mẹ (có thể khác) → xóa ở mọi hồ sơ đang nạp, chỉ mục trỏ tới đúng tệp này
+Filename: "{app}\OGK-PhuHuynh.exe"; Parameters: "--remove-autostart"; Flags: runhidden waituntilterminated; RunOnceId: "OGKParentAutostart"
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im OGK-PhuHuynh.exe"; Flags: runhidden waituntilterminated; RunOnceId: "OGKParentKill"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""OGK Phu huynh"""; Flags: runhidden waituntilterminated; RunOnceId: "OGKParentFirewall"
 

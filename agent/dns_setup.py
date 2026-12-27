@@ -22,6 +22,7 @@ import os
 import re
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
@@ -44,6 +45,17 @@ QUERY_SCRIPT = (
     "static=[string]$reg.NameServer; dhcp=[string]$reg.DhcpNameServer } }); "
     "ConvertTo-Json -InputObject $r -Compress -Depth 3"
 )
+
+
+# Card nào (kể cả đang tắt) còn trỏ về proxy của agent, IPv4 hoặc IPv6 → [chỉ số]
+CHECK_SCRIPT = (
+    "$ErrorActionPreference='SilentlyContinue'; ConvertTo-Json -Compress -InputObject "
+    "@(Get-DnsClientServerAddress | Where-Object { $_.ServerAddresses -contains '127.0.0.1' "
+    "-or $_.ServerAddresses -contains '::1' } | ForEach-Object { [int]$_.InterfaceIndex } "
+    "| Select-Object -Unique)"
+)
+RESTORE_ATTEMPTS = 3
+RESTORE_RETRY_SECONDS = 2
 
 
 # ==========================================
@@ -111,14 +123,16 @@ def original_static(adapter: dict) -> List[str]:
     return [s for s in adapter.get("static") or [] if not is_loopback(s)]
 
 
-def pick_upstream(adapters: List[dict], backup: Dict[str, dict]) -> Optional[str]:
-    """DNS gốc cho proxy: DNS tĩnh cũ (đã lưu) → DNS của DHCP → DNS tĩnh khác loopback."""
+def pick_upstreams(adapters: List[dict], backup: Dict[str, dict]) -> List[str]:
+    """Các DNS gốc cho proxy, theo thứ tự hỏi. Mỗi card: DNS tĩnh cũ (đã lưu) → DNS của
+    DHCP → DNS tĩnh khác loopback."""
+    out: List[str] = []
     for a in adapters:
         saved = (backup.get(a["name"]) or {}).get("static") or []
         for s in saved + a.get("dhcp", []) + original_static(a):
-            if not is_loopback(s) and ":" not in s:
-                return s
-    return None
+            if not is_loopback(s) and ":" not in s and s not in out:
+                out.append(s)
+    return out
 
 
 def _ps_list(items) -> str:
@@ -135,16 +149,18 @@ def build_set_script(indices: List[int]) -> str:
 
 
 def build_restore_script(entries: List[tuple]) -> str:
-    """entries: [(chỉ số card, [DNS tĩnh] hoặc [] = DHCP)]."""
+    """entries: [(chỉ số card, [DNS tĩnh] hoặc [] = DHCP)].
+
+    Luôn đưa về DHCP trước rồi mới đặt DNS tĩnh cũ (IPv4): đặt thẳng DNS IPv4 có thể
+    để sót ::1 ở phần IPv6."""
     parts = []
     for index, servers in entries:
         servers = [s for s in split_servers(servers) if not is_loopback(s)]
+        parts.append(f"Set-DnsClientServerAddress -InterfaceIndex {int(index)} -ResetServerAddresses")
         if servers:
             parts.append(
                 f"Set-DnsClientServerAddress -InterfaceIndex {int(index)} -ServerAddresses {_ps_list(servers)}"
             )
-        else:
-            parts.append(f"Set-DnsClientServerAddress -InterfaceIndex {int(index)} -ResetServerAddresses")
     return "; ".join(parts + ["Clear-DnsClientCache"]) if parts else ""
 
 
@@ -173,6 +189,8 @@ class DnsManager:
     def __init__(self, backup_path: Optional[Path] = None, runner: Callable[[str], str] = _run_ps):
         self.backup_path = Path(backup_path) if backup_path else _default_backup_path()
         self.run = runner
+        self.sleep = time.sleep
+        self.upstreams: List[str] = []  # mọi DNS gốc ở lần apply() gần nhất
         self._lock = threading.Lock()
 
     # ---------- bản lưu DNS gốc ----------
@@ -202,8 +220,17 @@ class DnsManager:
                 if a["name"] not in backup:
                     backup[a["name"]] = {"index": a["index"], "static": original_static(a)}
                     changed = True
-                elif backup[a["name"]].get("index") != a["index"]:
-                    backup[a["name"]]["index"] = a["index"]
+                    continue
+                saved = backup[a["name"]]
+                if saved.get("index") != a["index"]:
+                    saved["index"] = a["index"]
+                    changed = True
+                # Người quản trị vừa đặt DNS tĩnh khác lúc OGK đang chạy: đó mới là DNS phải trả
+                # lại khi gỡ. Card về DHCP thì không đụng bản lưu, vì chính OGK cũng tạm đưa
+                # card về DHCP khi trả DNS không được.
+                now = original_static(a)
+                if now and now == list(a.get("static") or []) and now != saved.get("static"):
+                    saved["static"] = now
                     changed = True
             if changed:
                 self._save_backup(backup)
@@ -212,7 +239,8 @@ class DnsManager:
             if script:
                 self.run(script)
                 logger.info("Đã bật lọc DNS (127.0.0.1) cho: " + ", ".join(a["name"] for a in todo))
-            return pick_upstream(adapters, backup)
+            self.upstreams = pick_upstreams(adapters, backup)
+            return self.upstreams[0] if self.upstreams else None
 
     def restore(self) -> bool:
         """Trả DNS gốc cho mọi card đã đổi. True nếu có việc phải làm."""
@@ -228,15 +256,44 @@ class DnsManager:
             for name, b in backup.items():  # card đang tắt: thử theo chỉ số đã lưu
                 if name not in seen and b.get("index") is not None:
                     entries.append((b["index"], b.get("static") or []))
-            script = build_restore_script(entries)
-            if script:
-                self.run(script)
-                logger.info(f"Đã trả DNS gốc cho {len(entries)} card mạng")
+            if entries and not self._restore_and_check(entries):
+                return True  # giữ bản lưu: lần dừng / bộ gỡ cài sau còn trả lại được
             try:
                 self.backup_path.unlink()
             except OSError:
                 pass
-            return bool(script)
+            return bool(entries)
+
+    def _still_filtered(self) -> Optional[set]:
+        """Chỉ số các card còn trỏ về proxy của agent; None nếu không kiểm được."""
+        try:
+            data = json.loads((self.run(CHECK_SCRIPT) or "").strip())
+            return {int(i) for i in (data if isinstance(data, list) else [data])}
+        except (TypeError, ValueError):
+            return None
+
+    def _restore_and_check(self, entries: List[tuple]) -> bool:
+        """Trả DNS rồi KIỂM LẠI (proxy sắp tắt: card còn trỏ 127.0.0.1 là máy mất mạng).
+        Vẫn chưa được sau vài lần thì đưa về DHCP để máy có mạng. True nếu đã trả đúng."""
+        todo = entries
+        for attempt in range(RESTORE_ATTEMPTS):
+            if attempt:
+                self.sleep(RESTORE_RETRY_SECONDS)
+            self.run(build_restore_script(todo))
+            left = self._still_filtered()
+            if left is None:
+                logger.warning("Đã trả DNS gốc nhưng không kiểm lại được — giữ bản lưu DNS")
+                return False
+            todo = [e for e in entries if e[0] in left]
+            if not todo:
+                logger.info(f"Đã trả DNS gốc cho {len(entries)} card mạng")
+                return True
+            logger.warning(f"Card {[i for i, _ in todo]} vẫn trỏ 127.0.0.1 sau lần trả DNS {attempt + 1}")
+        self.run(build_restore_script([(i, []) for i, _ in todo]))
+        logger.error(
+            f"Không trả được DNS gốc cho card {[i for i, _ in todo]} — giữ bản lưu {self.backup_path}"
+        )
+        return False
 
     def restore_if_needed(self) -> bool:
         """Dọn trạng thái sót (agent trước bị tắt đột ngột khi DNS còn trỏ 127.0.0.1)."""

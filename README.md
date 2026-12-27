@@ -8,8 +8,8 @@
 
 | Yêu cầu | Đã làm |
 |---|---|
-| **F1 Thời gian** | Hạn mức ngày thường/cuối tuần; giờ ngủ; lịch tuần 7×48 ô (30 phút); cảnh báo trước 10/5/1 phút; 60 giây ân hạn; chỉ đếm khi trẻ thực sự dùng máy; đồng hồ tin cậy (giờ server + múi giờ gia đình, chống lùi giờ/đổi múi giờ); **ngân sách theo nhóm** (vd trò chơi 45 phút, học tập không trừ giờ); **nhiệm vụ thưởng giờ** |
-| **F2 Chặn** | Ứng dụng: danh sách chặn **và chế độ danh sách cho phép** (tên + SHA-256 của file .exe; tên hệ thống chỉ được miễn khi nằm trong thư mục Windows); tên miền qua DNS proxy cục bộ (266 mục phân loại thành 6 nhóm); SafeSearch; chặn DNS-over-HTTPS. `scripts/eval_f2.py`: **96%** bị chặn, **0** chặn nhầm trang giáo dục |
+| **F1 Thời gian** | Hạn mức ngày thường/cuối tuần; giờ ngủ; lịch tuần 7×48 ô (30 phút); cảnh báo trước 10/5/1 phút; 60 giây ân hạn; chỉ đếm khi trẻ thực sự dùng máy; đồng hồ tin cậy (giờ server + múi giờ gia đình, chống lùi giờ/đổi múi giờ); **ngân sách theo nhóm**, tính cả ứng dụng lẫn trang web (vd trò chơi 45 phút, học tập không trừ giờ); **nhiệm vụ thưởng giờ** |
+| **F2 Chặn** | Ứng dụng: danh sách chặn **và chế độ danh sách cho phép** (tên + SHA-256 của file .exe; tên hệ thống chỉ được miễn khi nằm trong thư mục Windows); tên miền qua DNS proxy cục bộ (266 mục phân loại thành 6 nhóm, bố mẹ xếp thêm được trang khác vào nhóm); SafeSearch; chặn DNS-over-HTTPS. `scripts/eval_f2.py`: **96%** bị chặn, **0** chặn nhầm trang giáo dục |
 | **F3 Dữ liệu** | Lược đồ sự kiện đóng 5 trường; chỉ lưu eTLD+1; báo cáo ngày, tuần, top 10; tự xóa sau 90 ngày; nút "Xóa toàn bộ dữ liệu của con tôi" (server + máy) |
 | **F4 Quản lý** | Dashboard nhiều trẻ × nhiều máy; ghép đôi bằng mã một lần; lệnh khẩn qua WebSocket < 5 giây; policy ký HMAC riêng từng máy; nhật ký cũ → mới |
 | **F5 Bảo mật** | scrypt; **TOTP hai lớp**; phiên phía server với cookie HttpOnly + CSRF; khóa tài khoản sau 5 lần sai; vai trò child-view chỉ đọc; chống IDOR; AES-256-GCM cho trường nhạy cảm; TLS 1.2+ và chốt chứng chỉ; token thiết bị 15 phút + refresh xoay vòng; bí mật lưu bằng DPAPI; không chế độ ẩn |
@@ -48,6 +48,7 @@ Build bộ cài: `powershell -ExecutionPolicy Bypass -File packaging\build_windo
 ```bash
 python -m pytest -q          # tests/server + tests/agent: unit, e2e với uvicorn thật, F1–F5
 python -m pytest tests/agent # chỉ test agent
+python -m pytest tests/agent/regression tests/server/regression   # chỉ test hồi quy
 python scripts/eval_f2.py    # tiêu chí chặn F2
 ruff check . && ruff format --check .   # kiểm tra định dạng mã (PEP 8, dòng ≤ 110)
 ```
@@ -58,32 +59,41 @@ ruff check . && ruff format --check .   # kiểm tra định dạng mã (PEP 8, 
 |---|---|
 | [docs/installation.md](docs/installation.md) | Cài đặt server, OGK-Setup.exe, ghép đôi, HTTPS + chốt chứng chỉ, build bộ cài |
 | [docs/usage.md](docs/usage.md) | Hướng dẫn cho phụ huynh và cho trẻ |
-| [docs/architecture.md](docs/architecture.md) | Kiến trúc, luồng, module, ánh xạ nguyên tắc |
+| [docs/architecture.md](docs/architecture.md) | **Tài liệu tổng của dự án:** giải pháp (kiến trúc, luồng, nguyên tắc), công nghệ, kĩ thuật mạng/bảo mật/hệ điều hành |
 | [docs/api.md](docs/api.md) | REST, WebSocket, API cục bộ |
 | [docs/security.md](docs/security.md) | Biện pháp bảo mật, chống bypass, hạn chế còn lại |
 | [docs/PRIVACY.md](docs/PRIVACY.md) | Trường dữ liệu ↔ mục đích ↔ thời hạn ↔ ai thấy |
 | [docs/CLASSIFICATION.md](docs/CLASSIFICATION.md) | Bảng phân loại nội dung (sinh tự động) |
 | [docs/LEGAL_USE.md](docs/LEGAL_USE.md) | Phạm vi sử dụng hợp pháp, cơ chế chống lạm dụng |
+| [docs/TEST_PLAN.md](docs/TEST_PLAN.md) | Kế hoạch kiểm thử, đối chiếu từng yêu cầu của đề bài |
 
 ## Cấu trúc
 
 ```
-agent/      OGK Agent (máy của trẻ): service, screentime, app_controller, dns_proxy,
-            dns_setup, block_page, clock, heartbeat, ws_client, local_server, tray_ui,
-            enroll, installer, paths
-packaging/  đóng gói: PyInstaller (ogk.spec, ogk_parent.spec), Inno Setup (ogk.iss,
-            ogk_parent.iss), build_windows.ps1
-parent_app/ ứng dụng OGK Phụ huynh (máy bố mẹ): runner (server 2 cổng), tray, info_window
-server/     OGK Server (FastAPI): routers/, services/, db/, templates/ + static/ (dashboard),
-            auth, tls, totp, crypto_fields
-shared/     dùng chung: hằng số, lược đồ, phân loại, lịch 7×48, ký policy, DPAPI, kho bí mật
-tests/      server/ (API, DB, E2E với uvicorn thật) · agent/ (luật, DNS, đồng hồ, khay)
-scripts/    run_server, run_agent_dev, init_db, gen_cert, install/uninstall_service,
-            set_dns, eval_f2, try_safe_dev
-docs/       tài liệu + testdata/ (danh sách kiểm thử F2, chỉ dùng tên miền .example)
-conftest.py fixture gốc của pytest (cách ly khóa bí mật và dữ liệu agent)
-pyproject.toml   cấu hình pytest + ruff
+agent/        OGK Agent, chạy trên máy của trẻ
+server/       OGK Server (FastAPI + SQLite) và dashboard web
+  routers/      API theo nhóm: auth, children, devices, policies, events, requests, reports, audit, tasks
+  services/     nghiệp vụ: luật, sự kiện, báo cáo, yêu cầu hết hạn, dọn dữ liệu, WebSocket
+  db/           bảng dữ liệu, khởi tạo và nâng cấp lược đồ
+  templates/    trang Jinja2          static/  CSS, JS, biểu tượng SVG
+parent_app/   ứng dụng OGK Phụ huynh: chạy server, biểu tượng khay, cửa sổ ghép máy
+shared/       dùng chung: hằng số, phân loại nội dung, lịch 7×48, ký luật, kho khóa bí mật
+packaging/    đóng gói: PyInstaller (*.spec), Inno Setup (*.iss), build_windows.ps1
+scripts/      công cụ khi phát triển: chạy server/agent, tạo chứng chỉ, đo F2, khôi phục TOTP
+tests/        agent/ và server/ theo tính năng; regression/ trong mỗi thư mục: test hồi quy theo đợt dò lỗi
+docs/         tài liệu; testdata/ là danh sách kiểm F2 (tên miền .example)
 ```
+
+Các module của agent theo nhiệm vụ:
+
+| Nhiệm vụ | Module trong `agent/` |
+|---|---|
+| Khởi động, Windows Service | `main`, `service`, `config`, `paths`, `logs` |
+| Đếm giờ, khóa máy (F1) | `clock`, `screentime`, `activity`, `lock_state`, `remote_lock` |
+| Chặn ứng dụng, chặn web (F2) | `app_controller`, `app_hashes`, `dns_proxy`, `dns_setup`, `conn_reset`, `browser_policy`, `block_page`, `call_apps`, `signature` |
+| Liên lạc với server (F3, F4) | `client`, `heartbeat`, `ws_client`, `net_watch`, `events`, `local_cache` |
+| Khay của trẻ | `tray_ui`, `tray_identity`, `local_server`, `notifications` |
+| Ghép máy, cài, gỡ | `enroll`, `enroll_gui`, `installer`, `uninstaller`, `privileges` |
 
 ## Biến môi trường
 

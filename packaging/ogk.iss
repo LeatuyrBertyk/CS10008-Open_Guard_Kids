@@ -101,7 +101,7 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\OGK-GhepDoi.exe"; Description: "{cm:OpenEnroll}"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
-Filename: "{app}\OGK.exe"; Parameters: "--cleanup"; Flags: runhidden waituntilterminated; RunOnceId: "OGKCleanup"
+Filename: "{app}\OGK.exe"; Parameters: "--cleanup --uninstalling"; Flags: runhidden waituntilterminated; RunOnceId: "OGKCleanup"
 
 [Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;

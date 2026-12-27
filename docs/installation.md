@@ -146,14 +146,14 @@ Không cần chạy script nào. Khi service chạy và DNS proxy mở được 
 - service lưu DNS gốc của từng card mạng vào `C:\ProgramData\OGK\dns_backup.json`;
 - đặt DNS của mọi card đang bật thành `127.0.0.1` / `::1`; truy vấn hợp lệ được chuyển tới DNS gốc của mạng (tự theo khi trẻ đổi Wi-Fi);
 - cứ 60 giây áp lại cho card mạng mới bật;
-- đặt 2 chính sách máy cho Edge và Chrome (`HKLM\SOFTWARE\Policies\Microsoft\Edge`, `...\Google\Chrome`): `QuicAllowed = 0` và `DnsOverHttpsMode = off`, để trình duyệt không đi vòng qua bộ lọc và trang vừa bị chặn mất kết nối ngay. Giá trị cũ được lưu trong `C:\ProgramData\OGK\browser_policy.json`. Vì vậy trình duyệt hiện dòng "do tổ chức của bạn quản lý"; trẻ cũng được báo điều này ở tab "Phần mềm này làm gì?" trên khay;
-- khi service dừng (gỡ cài đặt, tắt service, hoặc tự dừng vì không có khay) thì **trả lại DNS gốc** và **trả lại 2 chính sách trình duyệt** như trước khi cài, để trẻ không bị mất mạng.
+- đặt 3 chính sách máy cho Edge và Chrome (`HKLM\SOFTWARE\Policies\Microsoft\Edge`, `...\Google\Chrome`): `QuicAllowed = 0`, `DnsOverHttpsMode = off` và `BuiltInDnsClientEnabled = 1`, để trình duyệt không đi vòng qua bộ lọc và nhận luật mới sau tối đa 15 giây. Giá trị cũ được lưu trong `C:\ProgramData\OGK\browser_policy.json`. Vì vậy trình duyệt hiện dòng "do tổ chức của bạn quản lý"; trẻ cũng được báo điều này ở tab "Phần mềm này làm gì?" trên khay;
+- khi service dừng (gỡ cài đặt, tắt service, hoặc tự dừng vì không có khay) thì **trả lại DNS gốc** và **trả lại 3 chính sách trình duyệt** như trước khi cài, để trẻ không bị mất mạng.
 
 ### 4.4 Kiểm tra
 
 - `services.msc`: **OGK Agent** ở trạng thái Running, Startup type Automatic.
 - Biểu tượng 🛡️ có ở khay; khi khởi động hiện thông báo "Phần mềm quản lý của bố mẹ đang chạy". Đăng nhập bằng tài khoản Standard của trẻ cũng thấy.
-- Bấm vào biểu tượng: cửa sổ có 6 tab (Bây giờ / Nhiệm vụ / Hôm nay em đã dùng gì / 7 ngày qua / Bố mẹ đã thay đổi gì / Phần mềm này làm gì?). Tab cuối ghi phiên bản.
+- Bấm vào biểu tượng: cửa sổ có 6 tab (Bây giờ / Nhiệm vụ / Hôm nay em đã dùng gì / Những ngày qua / Bố mẹ đã thay đổi gì / Phần mềm này làm gì?). Tab cuối ghi phiên bản.
 - Trên dashboard, máy hiện "trực tuyến". Bấm "Khóa ngay" thì máy khóa trong vòng 5 giây.
 - Kiểm tra chặn web: `nslookup <tên miền bị chặn>` phải trả về `127.0.0.2` (trang chặn đang chạy) hoặc `0.0.0.0` (server: `localhost`).
 - Log: service ghi `C:\ProgramData\OGK\agent.log`; khay ghi `%LOCALAPPDATA%\OGK\tray.log` của từng tài khoản.
@@ -163,7 +163,7 @@ Không cần chạy script nào. Khi service chạy và DNS proxy mở được 
 **Settings → Apps → Installed apps → OGK → Uninstall** (hoặc Control Panel → Programs). Bộ gỡ:
 - dừng và xóa service `OGKAgent`, tắt khay, xóa khóa tự chạy;
 - **trả DNS về như trước khi cài**;
-- **trả 2 chính sách Edge/Chrome (`QuicAllowed`, `DnsOverHttpsMode`) về như trước khi cài** (kiểm tra: `edge://policy` không còn 2 dòng này);
+- **trả 3 chính sách Edge/Chrome (`QuicAllowed`, `DnsOverHttpsMode`, `BuiltInDnsClientEnabled`) về như trước khi cài** (kiểm tra: `edge://policy` không còn 3 dòng này);
 - hỏi có xóa dữ liệu trong `C:\ProgramData\OGK` không (chọn "Không" nếu định cài lại và giữ ghép đôi).
 
 **Gỡ khi máy đang khóa** (giờ ngủ, hết giờ, bố mẹ khóa từ xa): bấm **"Gỡ cài đặt OGK (cần mật khẩu quản trị của bố mẹ)"** ở cuối màn khóa. Windows hỏi mật khẩu Administrator; nhập đúng thì màn khóa thu nhỏ và bộ gỡ chạy như bình thường. Trẻ dùng tài khoản Standard không gỡ được vì không có mật khẩu này.
@@ -236,12 +236,12 @@ Kiểm thử bộ cài: xem mục "Bộ cài OGK-Setup.exe" trong [TEST_PLAN.md]
 | Bộ cài báo "chưa khởi động được service OGKAgent (mã lỗi …)" | Khởi động lại máy. Nếu vẫn lỗi, xem `C:\ProgramData\OGK\agent.log` và Event Viewer → Application. Thường do phần mềm diệt virus chặn exe chưa ký: thêm ngoại lệ cho `C:\Program Files\OGK` rồi cài lại |
 | DNS proxy không khởi động (`agent.log`: "Không mở được DNS proxy … cổng đang bị chương trình khác dùng") | Cổng 53 đang bị chương trình khác giữ. Tìm bằng `netstat -ano \| findstr :53`, tắt dịch vụ đó (vd Internet Connection Sharing: `net stop SharedAccess`). Khi đó service **không** đổi DNS, máy vẫn vào mạng bình thường nhưng không lọc web |
 | Không vào được web nào | Service bị dừng đột ngột (vd tắt nguồn giữa chừng) nên chưa kịp trả DNS: khởi động lại service, hoặc gỡ cài đặt (bộ gỡ trả DNS theo `dns_backup.json`) |
-| Khay không hiện, agent tự dừng | Đúng thiết kế (F5): không có chế độ ẩn. Đăng xuất rồi đăng nhập lại; kiểm tra khóa `HKLM\Software\Microsoft\Windows\CurrentVersion\Run\OGKTray` và `%LOCALAPPDATA%\OGK\tray.log` |
+| Khay không hiện, agent tự dừng | Đúng thiết kế (F5): không có chế độ ẩn. Khởi động lại máy, vì service đã tự dừng chỉ chạy lại khi máy khởi động; kiểm tra khóa `HKLM\Software\Microsoft\Windows\CurrentVersion\Run\OGKTray` và `%LOCALAPPDATA%\OGK\tray.log` |
 | Hiện thông báo "Phần mềm OGK chưa sẵn sàng trên máy này" | Máy chưa ghép đôi hoặc service chưa chạy: mở **Ghép đôi OGK** trong Start menu và ghép đôi |
 | Máy bị khóa "fail-closed" | Máy offline quá 7 ngày hoặc luật lưu trên máy bị sửa. Kết nối lại server, hoặc phụ huynh bấm "Mở khóa"; vẫn gọi được số khẩn cấp |
-| `429 Too Many Requests` | Vượt rate-limit, chờ 1 phút |
+| `429 Too Many Requests` | Vượt rate-limit. Chờ đúng thời gian ghi trong thông báo: thường dưới 1 phút, riêng ghép máy sai 3 lần thì có thể tới 1 giờ |
 | OGK Phụ huynh báo "Cổng 8000 … đang bị chương trình khác dùng" | Đang chạy server bằng lệnh (`python -m server.main`) hoặc có chương trình khác giữ cổng. Tìm bằng `netstat -ano \| findstr :8000`, tắt nó rồi mở lại ứng dụng |
-| Máy con không kết nối được tới máy bố mẹ (OGK Phụ huynh) | Trên máy con, mở `https://<IP>:8000/api/health` bằng trình duyệt. Nếu không mở được: kiểm tra hai máy cùng mạng, IP máy bố mẹ có đổi không (menu khay → Ghép máy của con), luật tường lửa "OGK Phu huynh" còn không. Mạng bị Windows xếp là *Public* vẫn dùng được (luật áp cho mọi profile nhưng chỉ nhận máy cùng mạng con) |
+| Máy con không kết nối được tới máy bố mẹ (OGK Phụ huynh) | Trên máy con, mở `https://<IP>:8000/api/health` bằng trình duyệt. Nếu không mở được: kiểm tra hai máy cùng mạng (Wi-Fi ở quán, trường học thường chặn các máy thấy nhau: phát Wi-Fi từ điện thoại cho cả hai máy, hoặc thử dòng **Địa chỉ khác**), IP máy bố mẹ có đổi không (menu khay → Ghép máy của con), luật tường lửa "OGK Phu huynh" còn không. Mạng bị Windows xếp là *Public* vẫn dùng được (luật áp cho mọi profile nhưng chỉ nhận máy cùng mạng con) |
 | Đã đóng cửa sổ OGK Phụ huynh nhưng trang web vẫn vào được | Đúng thiết kế: đóng cửa sổ không tắt máy chủ. Tắt hẳn: chuột phải biểu tượng khiên → **Tắt OGK Phụ huynh (dừng máy chủ)**, hoặc Start menu → **Tắt OGK Phụ huynh** |
 | Mất điện thoại có ứng dụng xác thực, không đăng nhập được | Trên máy bố mẹ: chuột phải biểu tượng khiên → **Tắt xác thực hai lớp (mất điện thoại)**, đăng nhập bằng mật khẩu rồi bật lại với điện thoại mới |
 | Đăng ký từ điện thoại báo "Chỉ tạo được tài khoản phụ huynh ngay trên máy cài OGK Phụ huynh" | Đúng thiết kế: đăng ký trên máy bố mẹ, rồi đăng nhập trên điện thoại |

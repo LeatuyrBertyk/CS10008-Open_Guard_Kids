@@ -18,13 +18,11 @@ Chữ ký tính trên JSON canonical (sort_keys, bỏ trường policy_signature
 import hashlib
 import hmac
 import json
-import os
 from typing import Optional, Union
 
 ENV_POLICY_SIGNING_KEY = "OGK_POLICY_SIGNING_KEY"
 
 _SIGNED_FIELD = "policy_signature"
-_VERSION_FIELD = "policy_version"
 
 
 def master_key() -> bytes:
@@ -38,11 +36,6 @@ def device_key(device_id: int, master: Optional[bytes] = None) -> str:
     """Khóa ký riêng của 1 thiết bị (hex)."""
     master = master if master is not None else master_key()
     return hmac.new(master, f"ogk-policy-device:{int(device_id)}".encode(), hashlib.sha256).hexdigest()
-
-
-def get_signing_key() -> Optional[str]:
-    """(Tương thích) khóa từ biến môi trường, nếu có."""
-    return os.environ.get(ENV_POLICY_SIGNING_KEY)
 
 
 def _resolve_key(policy: dict, key: Optional[Union[str, bytes]]) -> bytes:

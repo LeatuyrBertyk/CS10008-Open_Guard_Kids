@@ -6,9 +6,10 @@ gọi được kênh này.
 
 GET  /state                trạng thái hiện tại (giờ còn lại, khóa, luật...)
 GET  /today                "Hôm nay em đã dùng gì" (tính cục bộ)
-GET  /usage-stats          báo cáo 7 ngày (cùng dữ liệu phụ huynh thấy — NT5)
+GET  /usage-stats?days=7   báo cáo 7 / 14 / 30 ngày (cùng dữ liệu phụ huynh thấy — NT5)
 GET  /audit-log            nhật ký thay đổi luật (NT5)
 GET  /notifications        thông báo chặn kèm lý do + ai đặt luật (NT4)
+GET  /site-info?domain=x   trang x thuộc nhóm nào, có đang bị chặn không (NT4)
 POST /notifications/read   đánh dấu đã xem
 POST /activity             Tray gửi mẫu rảnh tay / khóa phiên / tiến trình tiền cảnh
 POST /tray-status          Tray báo có hiển thị được biểu tượng hay không (F5)
@@ -23,6 +24,8 @@ import json
 import logging
 import secrets
 import threading
+import time
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Callable, Optional
@@ -33,6 +36,8 @@ from agent.local_cache import LocalCache
 from shared.constants import LOCAL_IPC_HOST, LOCAL_IPC_PORT, LOCAL_TOKEN_FILE
 
 logger = logging.getLogger("ogk.agent.local_server")
+
+STATS_FRESH_SECONDS = 45  # báo cáo "Những ngày qua" cũ hơn mức này thì xin bản mới khi con mở
 
 
 def token_path() -> Path:
@@ -53,6 +58,9 @@ def ensure_token() -> str:
 
 
 class LocalStateProvider:
+    on_stats_viewed: Optional[Callable[[], None]] = None
+    _stats_asked: Optional[float] = None
+
     def __init__(self, cache: LocalCache, get_status_func: Callable[[], dict]):
         self.cache = cache
         self.get_status = get_status_func
@@ -62,6 +70,7 @@ class LocalStateProvider:
         self.on_task_done: Optional[Callable[[dict], dict]] = None
         self.on_activity: Optional[Callable[[dict], None]] = None
         self.on_tray_status: Optional[Callable[[dict], None]] = None
+        self.on_site_info: Optional[Callable[[str], dict]] = None
         self.verify_caller: Optional[Callable[[tuple], bool]] = None
 
     def get_full_state(self) -> dict:
@@ -73,10 +82,12 @@ class LocalStateProvider:
 
     def get_today(self) -> dict:
         act = self.cache.get_today_activity()
-        apps = sorted(
-            ({"name": k, "minutes": round(v / 60)} for k, v in act["apps"].items()),
-            key=lambda x: -x["minutes"],
-        )
+        # Làm tròn như báo cáo của bố mẹ (0,1 phút): làm tròn tới phút thì ứng dụng dùng dưới
+        # 30 giây biến mất ở máy con mà vẫn có trên trang của bố mẹ (25/12)
+        apps = [
+            {"name": k, "minutes": round(v / 60, 1)}
+            for k, v in sorted(act["apps"].items(), key=lambda x: -x[1])
+        ]
         domains = sorted(
             ({"name": k, "visits": v} for k, v in act["domains"].items()), key=lambda x: -x["visits"]
         )
@@ -90,7 +101,8 @@ class LocalStateProvider:
         }
 
     def get_usage_stats(self, days: int = 7) -> dict:
-        cached = self.cache.get_state("usage_stats_7d")
+        cached = self.cache.get_state(f"usage_stats_{days}d")
+        self._refresh_if_old(cached)
         if cached:
             return cached
         today = self.get_today()
@@ -102,6 +114,22 @@ class LocalStateProvider:
             "daily": [],
             "offline": True,
         }
+
+    def _refresh_if_old(self, cached: Optional[dict]) -> None:
+        """Con đang xem báo cáo mà bản lưu đã cũ: xin bản mới từ server, trả bản lưu trước
+        (khay tự hỏi lại sau vài giây). Trước đây bản lưu cũ tới 5 phút."""
+        if self.on_stats_viewed is None:
+            return
+        now = time.monotonic()
+        if self._stats_asked is not None and now - self._stats_asked < STATS_FRESH_SECONDS:
+            return
+        try:
+            age = (datetime.utcnow() - datetime.fromisoformat((cached or {})["computed_at"])).total_seconds()
+        except (KeyError, TypeError, ValueError):
+            age = -1  # chưa có bản nào / không rõ lúc nào
+        if not 0 <= age < STATS_FRESH_SECONDS:
+            self._stats_asked = now
+            self.on_stats_viewed()
 
     @staticmethod
     def get_block_notifications() -> list:
@@ -153,8 +181,14 @@ def make_handler(provider: LocalStateProvider, expected_token: str):
                     return self._send_json(200, provider.get_usage_stats(int(qs.get("days", [7])[0])))
                 if url.path == "/audit-log":
                     return self._send_json(200, provider.get_audit_log())
+                if url.path == "/site-info" and provider.on_site_info:
+                    return self._send_json(200, provider.on_site_info(qs.get("domain", [""])[0][:300]))
                 if url.path in ("/notifications", "/block-notifications"):
                     return self._send_json(200, {"items": notifications.list_recent(20)})
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError) as e:
+                # khay hết thời gian chờ và tự đóng kết nối (máy đang bận): không phải lỗi
+                logger.debug(f"LocalServer GET {url.path}: khay đã đóng kết nối ({e})")
+                return None
             except Exception as e:
                 logger.error(f"LocalServer GET {url.path}: {e}")
                 return self._send_json(500, {"error": str(e)})
@@ -193,6 +227,9 @@ def make_handler(provider: LocalStateProvider, expected_token: str):
                     return self._send_json(200, provider.on_request_unlock(body) or {"ok": True})
                 if path == "/task-done" and provider.on_task_done:
                     return self._send_json(200, provider.on_task_done(body) or {"ok": True})
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError) as e:
+                logger.debug(f"LocalServer POST {path}: khay đã đóng kết nối ({e})")
+                return None
             except Exception as e:
                 logger.error(f"LocalServer POST {path}: {e}")
                 return self._send_json(502, {"ok": False, "error": str(e)})
@@ -214,6 +251,8 @@ class LocalServer:
         on_tray_status: Optional[Callable[[dict], None]] = None,
         port: int = LOCAL_IPC_PORT,
         verify_tray_caller: bool = False,
+        on_stats_viewed: Optional[Callable[[], None]] = None,
+        on_site_info: Optional[Callable[[str], dict]] = None,
     ):
         self.token = ensure_token()
         self.provider = LocalStateProvider(cache, get_status_func)
@@ -223,6 +262,8 @@ class LocalServer:
         self.provider.on_task_done = on_task_done
         self.provider.on_activity = on_activity
         self.provider.on_tray_status = on_tray_status
+        self.provider.on_stats_viewed = on_stats_viewed
+        self.provider.on_site_info = on_site_info
         self.provider.verify_caller = None
         from agent.block_page import ExclusiveHTTPServer
 

@@ -89,14 +89,67 @@ def test_grant_unlocks_quota_lock(tmp_path):
     assert not lock_state.is_locked(cache)
 
 
-def test_parent_override_suppresses_auto_lock(tmp_path):
+def test_parent_override_suppresses_quota_lock(tmp_path):
     cache, st = _st(tmp_path)
     st.set_policy(_policy())
-    night = MON.replace(hour=22)
-    lock_state.set_override_today(cache, night)
-    st.check_quota(used=500, now_dt=night)
-    st.check_quota(used=500, now_dt=night.replace(minute=5))
+    day = MON.replace(hour=15)
+    lock_state.set_override_today(cache, day)
+    st.check_quota(used=500, now_dt=day)
+    st.check_quota(used=500, now_dt=day.replace(minute=5))
     assert not lock_state.is_locked(cache)
+
+
+def test_quota_override_does_not_skip_bedtime(tmp_path):
+    """L19: miễn hạn mức hôm nay KHÔNG được bỏ giờ đi ngủ tối nay."""
+    cache, st = _st(tmp_path)
+    st.set_policy(_policy())
+    lock_state.set_override_today(cache, MON.replace(hour=15))
+    st.check_quota(used=500, now_dt=MON.replace(hour=22))
+    assert lock_state.reasons(cache) == [lock_state.SCHEDULE]
+
+
+def test_schedule_override_only_until_end_of_blocked_interval(tmp_path):
+    """L19: mở khóa giờ ngủ lúc 00:20 → dùng được tới 06:00; hạn mức trong ngày
+    và giờ ngủ 21:30 tối đó vẫn áp dụng."""
+    from shared.schedule import minutes_until_allowed
+
+    cache, st = _st(tmp_path)
+    p = _policy()
+    st.set_policy(p)
+    t0 = MON.replace(hour=0, minute=20)
+    assert minutes_until_allowed(p, t0) == 5 * 60 + 40
+    lock_state.set_schedule_override(cache, MON.replace(hour=6))
+    st.check_quota(used=0, now_dt=t0)
+    assert not lock_state.is_locked(cache)
+    st.check_quota(used=500, now_dt=MON.replace(hour=15))
+    st.check_quota(used=500, now_dt=MON.replace(hour=15, minute=2))
+    assert lock_state.reasons(cache) == [lock_state.QUOTA]
+    lock_state.remove(cache, lock_state.QUOTA)
+    st.check_quota(used=0, now_dt=MON.replace(hour=22))
+    assert lock_state.SCHEDULE in lock_state.reasons(cache)
+
+
+def test_unlock_schedule_lock_sets_override_until_allowed(tmp_path):
+    """Lệnh 'Mở khóa' khi đang khóa giờ ngủ: miễn lịch tới lúc được dùng lại, KHÔNG miễn hạn mức."""
+    from datetime import timedelta
+
+    from agent import clock
+
+    cache, st = _st(tmp_path)
+    now = clock.local_now().replace(second=0, microsecond=0)
+    # giờ ngủ bao trùm "bây giờ", kết thúc sau 90 phút
+    end = now + timedelta(minutes=90)
+    p = _policy(bedtime_start=f"{(now - timedelta(minutes=30)):%H:%M}", bedtime_end=f"{end:%H:%M}")
+    cache.set_state("current_policy", p)
+    lock_state.add(cache, lock_state.SCHEDULE, "Giờ ngủ")
+    notes = []
+    _unlock(cache, _fake_core(cache, notes))
+    assert not lock_state.is_locked(cache)
+    assert not lock_state.override_active(cache)
+    assert lock_state.schedule_override_until(cache) == end
+    assert lock_state.schedule_override_active(cache, now)
+    assert not lock_state.schedule_override_active(cache, end)
+    assert f"tới {end:%H:%M}" in notes[-1][1]
 
 
 def _fake_core(cache, notes=None):
@@ -109,6 +162,7 @@ def _fake_core(cache, notes=None):
         cache=cache,
         _notify=lambda *a: notes.append(a),
         _sync_lock=lambda: None,
+        _quota_grace_status=lambda: None,
         remote_lock=RemoteLockCountdown(cache, on_locked=lambda by: None),
     )
 
@@ -163,7 +217,11 @@ def test_unlocking_quota_lock_overrides_rest_of_day(tmp_path):
     lock_state.add(cache, lock_state.QUOTA, "Hết giờ")
     _unlock(cache)
     assert lock_state.override_active(cache)
-    st.check_quota(used=500)
+    assert lock_state.schedule_override_until(cache) is None
+    from agent import clock
+
+    # 10:00 hôm nay (ngoài giờ ngủ) để test không phụ thuộc giờ chạy
+    st.check_quota(used=500, now_dt=clock.local_now().replace(hour=10, minute=0))
     assert not lock_state.is_locked(cache)
 
 
@@ -299,11 +357,14 @@ def test_revoked_agent_purges_unsent_events_on_stop(tmp_path, monkeypatch):
     cache = LocalCache(db_path=tmp_path / "r.db")
     cache.save_event("app_start", MON, subject="bai_tap")
     assert cache.count_pending() == 1
-    stub = SimpleNamespace(stop=lambda: None, flush_now=lambda: None)
+    stub = SimpleNamespace(stop=lambda: None, flush_now=lambda timeout: None)
     fake = SimpleNamespace(
         stopped=threading.Event(),
+        _stop_lock=threading.Lock(),
         logger=logging.getLogger("t"),
         _ws_stop=threading.Event(),
+        _ws_wake=threading.Event(),
+        net_watch=stub,
         app_controller=stub,
         screentime=stub,
         heartbeat=stub,
@@ -314,6 +375,7 @@ def test_revoked_agent_purges_unsent_events_on_stop(tmp_path, monkeypatch):
         _purge_on_stop=True,
     )
     fake._purge_after_revoke = lambda: AgentCore._purge_after_revoke(fake)
+    fake._stop_parts = lambda: AgentCore._stop_parts(fake)
     AgentCore.stop(fake)
     assert fake.stopped.is_set()
     assert cache.count_pending() == 0
