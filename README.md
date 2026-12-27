@@ -4,6 +4,8 @@ Hệ thống hỗ trợ phụ huynh quản lý thời gian và nội dung sử d
 
 > Phạm vi sử dụng hợp pháp: phần mềm chỉ dành cho cha, mẹ hoặc người giám hộ hợp pháp cài đặt trên máy tính của trẻ vị thành niên và phải thông báo công khai cho trẻ. Hệ thống không cung cấp chế độ chạy ẩn; nếu biểu tượng khay hệ thống không thể hiển thị, tiến trình agent sẽ tự động dừng. Xem chi tiết tại [docs/LEGAL_USE.md](docs/LEGAL_USE.md).
 
+![Tổng quan kiến trúc và hệ sinh thái OGK Parental Control](docs/assets/project-overview.svg)
+
 ## Tổng quan tính năng
 
 Hệ thống đáp ứng đầy đủ năm nhóm chức năng F1-F5 cùng sáu nguyên tắc minh bạch và an toàn NT1-NT6.
