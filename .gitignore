@@ -41,6 +41,8 @@ ENV/
 *.swp
 *.swo
 *~
+.~lock.*#
+~$*
 .DS_Store
 Thumbs.db
 

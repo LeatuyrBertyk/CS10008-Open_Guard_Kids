@@ -19,6 +19,7 @@ name = "ogk-parental-control"
 version = "1.0.0"
 description = "Đồ án CS10008 — Hệ thống hỗ trợ quản lý việc sử dụng máy tính của trẻ em (OGK Parental Control)"
 readme = "README.md"
+license = {file = "LICENSE"}
 requires-python = ">=3.11"
 dependencies = [
     # Khung web, máy chủ ASGI và giao tiếp mạng
