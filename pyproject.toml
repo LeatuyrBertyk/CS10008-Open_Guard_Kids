@@ -1,0 +1,95 @@
+# Cấu hình dự án, phụ thuộc và công cụ phát triển cho OGK Parental Control.
+#
+# Cài đặt môi trường phát triển:
+#   python -m venv .venv
+#   pip install -e ".[dev]"
+#
+# Lệnh kiểm thử và kiểm tra chất lượng mã:
+#   python -m pytest                 toàn bộ bộ kiểm thử (tests/server + tests/agent)
+#   python -m pytest tests/agent     chỉ kiểm thử agent
+#   python -m pytest -m "not slow"   bỏ qua kiểm thử chạy chậm
+#   ruff check . && ruff format .    kiểm tra và định dạng mã (PEP 8)
+
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ogk-parental-control"
+version = "1.0.0"
+description = "Đồ án CS10008 — Hệ thống hỗ trợ quản lý việc sử dụng máy tính của trẻ em (OGK Parental Control)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    # Khung web, máy chủ ASGI và giao tiếp mạng
+    "fastapi>=0.100.0",
+    "uvicorn[standard]>=0.22.0",
+    "websockets>=11.0",
+    "requests>=2.31.0",
+    "sqlalchemy>=2.0.0",
+    "jinja2>=3.1.0",
+    "python-multipart>=0.0.5",
+    # Xác thực, mật mã và bảo vệ tần suất
+    "bcrypt>=4.0.0",
+    "python-jose[cryptography]>=3.3.0",
+    "segno>=1.6",
+    "slowapi>=0.1.9",
+    # Giám sát hệ thống, lọc DNS và giao diện khay (Agent & Ứng dụng phụ huynh)
+    "psutil>=5.9.0",
+    "pywin32>=306; sys_platform == 'win32'",
+    "dnslib>=0.9.0",
+    "pystray>=0.19.0",
+    "pillow>=10.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4.0",
+    "pytest-cov>=4.1.0",
+    "httpx>=0.24.0",
+    "pytest-asyncio>=0.21.0",
+    "ruff>=0.6.0",
+]
+packaging = [
+    "pyinstaller>=6.10.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["agent*", "server*", "parent_app*", "shared*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+markers = [
+    "unit: Unit test - chạy nhanh, không cần network",
+    "integration: Integration test - cần server chạy",
+    "slow: Test chạy chậm",
+]
+addopts = "-ra --strict-markers"
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+extend-exclude = [".secrets"]
+
+[tool.ruff.lint]
+# pycodestyle (E, W), pyflakes (F), sắp xếp import (I)
+select = ["E", "W", "F", "I"]
+ignore = [
+    "E402",  # import sau sys.path.insert ở script/test chạy trực tiếp
+    "E501",  # dòng dài: đã để ruff format xử lý; chuỗi tiếng Việt dài được giữ nguyên
+    "E731",  # lambda gán biến dùng trong test
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["agent", "server", "shared", "tests"]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]
+
+[tool.ruff.format]
+quote-style = "double"
+line-ending = "auto"
