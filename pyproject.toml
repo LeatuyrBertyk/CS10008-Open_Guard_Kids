@@ -19,7 +19,7 @@ name = "ogk-parental-control"
 version = "1.0.0"
 description = "Đồ án CS10008 — Hệ thống hỗ trợ quản lý việc sử dụng máy tính của trẻ em (OGK Parental Control)"
 readme = "README.md"
-license = {file = "LICENSE"}
+license = { file = "LICENSE" }
 requires-python = ">=3.11"
 dependencies = [
     # Khung web, máy chủ ASGI và giao tiếp mạng
@@ -51,9 +51,7 @@ dev = [
     "pytest-asyncio>=0.21.0",
     "ruff>=0.6.0",
 ]
-packaging = [
-    "pyinstaller>=6.10.0",
-]
+packaging = ["pyinstaller>=6.10.0"]
 
 [tool.setuptools.packages.find]
 include = ["agent*", "server*", "parent_app*", "shared*"]
@@ -80,9 +78,9 @@ extend-exclude = [".secrets"]
 # pycodestyle (E, W), pyflakes (F), sắp xếp import (I)
 select = ["E", "W", "F", "I"]
 ignore = [
-    "E402",  # import sau sys.path.insert ở script/test chạy trực tiếp
-    "E501",  # dòng dài: đã để ruff format xử lý; chuỗi tiếng Việt dài được giữ nguyên
-    "E731",  # lambda gán biến dùng trong test
+    "E402", # import sau sys.path.insert ở script/test chạy trực tiếp
+    "E501", # dòng dài: đã để ruff format xử lý; chuỗi tiếng Việt dài được giữ nguyên
+    "E731", # lambda gán biến dùng trong test
 ]
 
 [tool.ruff.lint.isort]

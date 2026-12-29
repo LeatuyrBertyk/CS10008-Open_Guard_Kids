@@ -1,13 +1,13 @@
 # Báo cáo đồ án cuối kỳ môn CS10008-Mạng máy tính: Hệ thống quản lý sử dụng máy tính cho trẻ em Open Guard Kids {#sec-report-title}
 
-| Thông tin đồ án      | Chi tiết                                            |
-| -------------------- | --------------------------------------------------- |
-| Tên hệ thống         | OGK Parental Control - phiên bản `1.0.0`            |
-| Học phần             | CS10008 - Mạng máy tính                             |
-| Giảng viên hướng dẫn | Đỗ Hoàng Cường                                      |
-| Nhóm thực hiện       | Phan Gia Lộc, Nguyễn Cao Quốc Thắng, Đặng Ngọc Sang |
-| Thời gian thực hiện  | Học kỳ I, năm học 2026-2027                                                                                                   |
-| Mã nguồn             | [https://github.com/LeatuyrBertyk/CS10008-Open_Guard_Kids](https://github.com/LeatuyrBertyk/CS10008-Open_Guard_Kids)          |
+| Thông tin đồ án      | Chi tiết                                                     |
+| -------------------- | ------------------------------------------------------------ |
+| Tên hệ thống         | OGK Parental Control - phiên bản `1.0.0`                     |
+| Học phần             | CS10008 - Mạng máy tính                                      |
+| Giảng viên hướng dẫn | Đỗ Hoàng Cường                                               |
+| Nhóm thực hiện       | Phan Gia Lộc, Nguyễn Cao Quốc Thắng, Đặng Ngọc Sang          |
+| Thời gian thực hiện  | Học kỳ I, năm học 2026-2027                                  |
+| Video demo           | [https://youtu.be/PpEcwymNRbU](https://youtu.be/PpEcwymNRbU) |
 
 ## Tóm tắt {#sec-abstract}
 
